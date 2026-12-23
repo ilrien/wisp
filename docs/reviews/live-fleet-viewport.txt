@@ -1,0 +1,5 @@
+WORKER STATE             TURNS SETTLED FAILED DENIED NOTE
+s-0    done              2     2       0      0      -
+s-1    running           -     -       -      -      -
+s-2    queued            -     -       -      -      -
+s-3    waiting-for-human 1     0       0      1      wisp fleet promote --dir /tmp/fvcap/fleet s-3

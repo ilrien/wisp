@@ -1,0 +1,207 @@
+# Wisp readiness tasklist · 2026-11-28
+
+The [readiness audit](../audit-2026-11-28.md) establishes the evidence. This is
+the delivery order for a polished local coding harness. The existing
+[WISP roadmap](../roadmap.md) owns the serialized work and protocol contracts.
+Use the IDs here to track readiness outcomes across those items.
+
+## Exit gates
+
+| Gate | Required end-to-end evidence |
+| --- | --- |
+| **Install** | Fresh Linux x86-64 artifact and profile in a scratch project. The documented install and bare `wisp` start work with all first-party coding tools. An offline loopback provider drives the edit/test/review/resume flow from both regular install channels. Capture the terminal and assert filesystem contents separately. |
+| **Daily use** | Cover first setup, project trust, model selection, ranked command and file search, an approved edit, a failing then successful check, review, interruption, resume, and selective recovery. Exercise clean and dirty repositories and short and wide panes. Keep prompt text, focus, pending decisions and journal outcomes consistent through redraw and reopening. |
+| **Unattended use** | A scripted caller can distinguish model success, demo mode, failed verification, missing credentials, refusal, interruption, and incomplete usage. Exit statuses, structured output, and journal boundaries agree. Fixtures exercise failure at provider, tool, storage and process boundaries. |
+| **Supported surface** | Record native evidence for each advertised platform and provider flow. Keep the locked/offline gates and fixture runs reproducible. Keep paid, live-provider and quiet-host measurement separate from offline conformance. |
+
+Run the probes as suites from the real binaries and packaged layout. Keep
+lower-level goldens for rendering and failure isolation. An operator should
+be able to run the acceptance matrix without manually checking individual
+commands.
+
+## Installed CLI audit · 2026-11-29
+
+The stock Linux x86-64 development install can open a coding session,
+edit files, run checks, and replay the results. Both local install layouts
+passed the packaged loopback journey. The gaps below are where that
+working loop falls short as a daily driver. Probes used disposable
+projects and profiles, including a dirty Git tree, private terminal panes
+at 44×16 and 80×24, and a loopback provider. The scope was the installed
+worktree binary. Live provider behavior, native non-Linux installs, and
+large-repository responsiveness still need separate evidence.
+
+The Linux coding journey is working. The daily-driver and unattended
+gates are still open. The terminal fixture proves that the operator can
+complete the workflow at two pane sizes. It leaves mixed-success parallel
+tool output, scroll anchoring, resize during a modal, and monochrome
+state cues to separate acceptance cases. Those are the remaining visual
+checks for the compact, keyboard-driven workflow used as the design
+reference. Fresh sessions use Allow, and the exec help now describes that
+default and the `/policy ask` override.
+
+| Order | Gap | Evidence and completion bar |
+| --- | --- | --- |
+| 1 | **Finish review and recovery (RD-19–RD-21).** | `wisp review [path]` now prints the selected unstaged diff, `/changes` opens the fullscreen diff viewer without duplicating the patch in the transcript, `/edit` writes a bounded recovery receipt, and `/recover` previews or reverses it after reopening. `/undo` reports that it changes transcript view state while `/recover` changes files. The executable loopback fixture now runs a failing check, requests a fresh tool-free diff review, verifies the finding by path and line, rejects a finding outside the patch, reopens, and passes the check after selective recovery. It compares the Git index byte-for-byte and checks the unrelated file contents. The remaining review gaps include agent-edit attribution and broader selection coverage. [Edit and recovery contract](../design/plain-cli-v0.md#selective-file-recovery) · [Existing worker handoff review](../design/subagent-fanout-v0.md) · [Codex review](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-review) · [Claude Code rewind](https://code.claude.com/docs/en/checkpointing) |
+| 2 | **Make resumed context and current capabilities legible (RD-14, RD-22, RD-23).** | A loopback provider recorded two turns in the same root. After removing a shell denial, the resumed request correctly offered `bash/run` and `tool/shell` again. The next provider request now receives a current Wisp capability message with the effective policy and available tools, so earlier assistant claims do not stand alone. The picker supplies ID, name, a current marker, activity age from the journal files, and the last recorded run phase when it fits within the picker’s replay budget. It still needs saved project and branch provenance, outcomes for long and older sessions, and provider request checks after resume, fork, and compaction. [Resume picker](../../crates/cli/src/session.rs#L15686) · [OpenCode session navigation](https://opencode.ai/docs/cli/tui/) |
+| 3 | **Give scripts a final result contract (RD-09, RD-25, RD-26).** | Fresh-profile `wisp exec --format json hello` exited 1 with two journal events. A shell command that exited 7 also returned 1, with call output and settlement events. A locked session returned 1 with empty stdout. Invalid argv returned 2 with empty stdout. Demo mode succeeded with a journal receipt. `--format final-json` now emits one `eve/final-result-v0` object with outcome, session ID, event range, a demo flag, and either the reply or an error. It emits a failure object for session-root creation and provider-discovery errors. It includes physical provider and model when resolved, plus a session-scoped run ID derived from the event range. The executable fixtures cover a provider output limit, SIGINT during a provider stream, and SIGINT during a shell that ignores ordinary termination signals. Both interruption cases verify that the next run can reopen the journal. Caller-supplied schema validation, incomplete usage reporting, and equivalent cancellation across plugin, queue, and fleet paths remain open. [Exec receipt implementation](../../crates/cli/src/main.rs#L2712) · [Codex CLI output options](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-exec) |
+| 4 | **Make file discovery work at repository scale (RD-12, RD-31, RD-34).** | In a private PTY, `@search-hit` offered both a tracked source file and a generated file verified by `git check-ignore`. The mention picker now consults Git ignore rules before offering project files. `/find --files` reports paths and lines from tracked and non-ignored untracked files. Seven Linux x86-64 debug CLI runs on a temporary 6,000-file Git fixture with about 8 MB of text took 141–160 ms including startup, with a median of 145 ms. In a 44×16 tmux pane on a separate 6,000-file fixture, five submit-to-visible-result measurements took 135–138 ms, with a median of 137 ms. The default coding session now offers `tool/search`. The loopback fixture verifies paths and lines in the model’s correlated result and excludes ignored, binary, and secret-shaped files. A 44×16 PTY fixture cancels an in-flight search with Escape and completes the next query. With cancellation enabled, seven debug CLI runs on a separate 6,000-file, roughly 8 MB Git fixture took 141–210 ms including startup, with a median of 161 ms while the workspace gate was running. Quiet-host and narrow-pane picker latency remain open. [Default loadout](../../dist/loadout/default.json) · [OpenCode file context](https://opencode.ai/docs/cli/tui/#context) |
+| 5 | **Close provider recovery and interaction coverage (RD-04, RD-15–RD-18, RD-30, RD-32).** | The packaged journey proves keyless loopback setup, a real edit, a failed check, recovery, and resume. The recovery fixture exercises expired OAuth renewal at startup, masked key replacement after HTTP 401, a removed model, and a dropped catalog connection. It verifies the effective model and draft on the next request, resizes the picker and masked prompt from 44×16 to 80×24, and checks terminal restoration. Broader provider failure coverage, paid checks, and native platform evidence remain open. [Installed terminal fixture](../../crates/cli/tests/pty_surface.rs) · [OpenCode provider setup](https://opencode.ai/docs/cli/providers/) |
+
+The dirty-tree journey now has executable loopback coverage. The
+terminal and unattended acceptance gates also need provider recovery,
+resume context checks, and cancellation coverage from installed binaries.
+
+## Work in progress
+
+- **RD-01 and RD-02.** The native archive and POSIX source installer now
+  stage all four executables. The distribution smoke exercises the same
+  loopback edit, shell check, Git status, and resume fixture from both
+  installed layouts. It verifies diagnostics when a companion is missing
+  or cannot handshake. The smoke also opens bare `wisp` in a terminal
+  from each layout to approve one command and refuse a changed command.
+  A clean source archive from an isolated Git index built and packaged
+  both artifacts offline. Both installed layouts passed smoke on Linux
+  x86-64. The package gate also passed the terminal coding journey
+  at 44×16 and 80×24 in both layouts.
+  [Local install and smoke](../../dist/README.md)
+- **RD-03.** `wisp doctor` checks config, credentials, tool paths, writer
+  locks, and terminal availability before session startup. It reports
+  multiple failures at once and supports a versioned JSON report with
+  blocking status. [Offline diagnostics](../design/plain-cli-v0.md#offline-startup-diagnostics)
+- **RD-04, RD-05, and RD-09.** On provider discovery failure, bare
+  `wisp` opens a picker. On an empty profile, bare `wisp` shows a
+  connection hint. Both paths keep the draft until a model is selected. Exec requires a provider for model prompts, supports explicit
+  demo receipts, and accepts unambiguous prompts and a named session root.
+  The installed Linux binaries were tested from an empty profile at
+  44×16 and 80×24. They retained the draft across cancellation, corrected
+  an invalid URL in place, fetched the keyless model catalog, applied the
+  first model edit after approval, and displayed the provider reply.
+  Masked and OAuth first-use acceptance, interactive fallback migration,
+  and the wider argv matrix remain open. [Exec fixtures](../../crates/cli/tests/exec.rs)
+- **RD-06 and RD-07.** Fresh sessions use Allow. Saved Ask policies
+  request approval for each call and fail headless when a call needs
+  an answer. `/policy ask` and `/policy deny` revoke remembered grants.
+  Legacy Allow values migrate to Ask and observed per-tool grants still
+  restore. The full project-trust and worker-policy matrix remains open.
+  [Tool approval contract](../design/safety-yolo-v0.md)
+- **RD-09.** Help and completion teach bare `wisp`. The old terminal
+  spelling still resolves for scripts that use it.
+  [Registry checks](../../crates/cli/tests/command_registry.rs)
+- **RD-08.** A strict ceiling refuses provider requests. The estimated
+  threshold remains available, with its between-request scope stated in
+  exec help and diagnostics. Legacy outstanding reservations still
+  block capped runs on replay. [Spend controls](../design/plain-cli-v0.md#headless-spend-controls)
+- **RD-10, RD-11, and RD-12.** Narrow panes retain the connection and send hints
+  when completions open. Model shorthand ranks base IDs ahead of tied
+  variants, and a single adjacent-letter swap can recover an otherwise
+  empty result. Command queries rank partial aliases and recover common
+  adjacent-letter swaps. File mentions and path completion rank leaf
+  names within the typed directory and clamp the visible list after
+  sorting. The command palette gives setup and daily actions priority.
+  Narrow pickers show details for the highlighted item. Empty results
+  identify the search source, and free-form arguments leave the
+  completion area clear. The model and file fixtures drive selection
+  through real terminal input. [Picker cases](../../crates/frontend/tests/palette.rs)
+- **RD-19.** `/changes` shows working-tree status and
+  paginates staged or unstaged patches. A literal path narrows the
+  review. Process fixtures cover renames, conflicts, binary changes,
+  and truncation, and check that review preserves the index and files.
+  The terminal journey reaches the last patch row in a dirty repo.
+  Agent-edit attribution remains open.
+  [Working-tree review](../design/plain-cli-v0.md#working-tree-review)
+- **RD-20.** Verified first-party text edit receipts support preview
+  and selective recovery. Process fixtures refuse an overlapping edit
+  and an unanswered headless approval. Recovery preserves the index,
+  an untracked file, and later edits outside the recorded lines.
+  [Selective file recovery](../design/plain-cli-v0.md#selective-file-recovery)
+- **RD-21.** Provider-requested `bash/run` retains a failed check
+  in the journal and reports failure to the model and process.
+  `!command` records a failed exit or timeout with its output and
+  reports the failure in fullscreen, the line interface, and text or
+  JSON exec. The terminal fixture also cancels a running shell command
+  and approves a subsequent command in the same session. The executable coding fixture sends the selected patch to a tool-free
+  reviewer and checks the journaled finding against the changed file.
+  The packaged smoke passed this flow through the native archive and
+  source-install layouts, including model review at 44×16 and 80×24.
+  [Loopback coding fixture](../../crates/cli/tests/coding_session.rs)
+  [Shell escape behavior](../design/plain-cli-v0.md#supported-interaction)
+- **RD-22 and RD-24.** The terminal fixture drives bare `wisp` from
+  a blank profile through model selection, approval, edit, failed
+  verification, patch and model review, reopen, recovery, and a passing check.
+  It interrupts a streamed reply and verifies the next process sends
+  committed history. The reopened session shows the recorded failed
+  call count and the history shortcut. The fixture checks process
+  status, journal order, terminal restoration, and preserved work.
+  [Terminal acceptance fixture](../../crates/cli/tests/pty_surface.rs)
+- **RD-26.** Shell cancellation and fatal plugin exit now synchronize
+  with child startup. The shell fixture checks that cancellation before
+  startup prevents side effects. [Shell regressions](../../crates/bash/tests/sh.rs)
+
+## P0 · Local install, first result, and execution decisions
+
+| ID | Task | Depends on | Acceptance |
+| --- | --- | --- | --- |
+| RD-01 | Package the complete default coding loadout in each documented install channel. | R1 | Archive and source install resolve `wisp-fs`, `wisp-bash`, and `wisp-git` with no checkout, tool build directory, or prior Wisp installation visible. Declare and test any host Git requirement. Launch opens the coding catalog. |
+| RD-02 | Upgrade distribution smoke and validate export inputs. | RD-01 | Package from tracked source in a clean checkout. The extracted package runs a loopback prompt, file change, test command, and Git status. Removing or mismatching a companion produces a targeted preflight error and a nonzero exit. Keep notice and WASM checks. |
+| RD-03 | Add an offline preflight entry independent of session construction. | RD-01 | An argv diagnostic reports paths and fixes for missing tools, Git, invalid config, credentials, a locked state root, or unusable terminal. Case or JSON output is scriptable and fixtures verify redaction and exit status. |
+| RD-04 | Ship an obvious provider setup path in bare `wisp`. | R2 | Start with zero credentials in a 44×16 and an 80×24 pane. The first action leads to provider selection, masked/keyless or OAuth setup as supported, model selection, and a real loopback reply. Several configured providers with no default lead to selection in the app. Back/cancel retains the draft. No networking is required to open or inspect the app. |
+| RD-05 | Make live, disconnected, and demo states explicit. | R2 | On a blank profile a scripted coding prompt without a provider returns a distinct failure. Explicit demo mode has a labeled result in text and structured formats. Document and test migration for scripts relying on echo mode. Revoke or expire a selected credential mid-session and verify the recovery state. |
+| RD-06 | Decide and implement first-run approval defaults per surface. | R4 | Record the decision in the authority contract. A clean profile identifies its trust and approval posture. Allow runs tools unattended, and Ask and Deny are selectable. Existing deliberate per-session settings are covered by migration fixtures. |
+| RD-07 | Bound what an approval grants and display the effective rule. | RD-06 | Fixtures exercise one call, a durable grant, denied calls, changed arguments, a reopened session, and revocation. Command preview, stored policy, and journal agree about tool identity, scope, and decision source. |
+| RD-08 | Correct claims for paid strict admission and keep it fail-closed. | R3 | Unsupported billing categories, endpoint/credential changes, unknown or stale tariff, and uncertain request bounds cannot use a paid hard cap. The estimated stop flow identifies its semantics in help, events and terminal output. Fixtures refuse canonical paid and advertised zero-price routes under strict caps and cover legacy outstanding reservations. |
+| RD-09 | Establish a versioned argv and outcome contract for common commands. | RD-05 | A table tests shortcuts, aliases, malformed flags, nonterminal routing, and one-word, multiword, stdin and hyphen-prefixed prompts. Resolve the optional `exec` root ambiguity with a named form and a compatibility decision. Command-specific errors show the pertinent usage. Bare `wisp` is the documented fullscreen entry and the help/catalog contract accounts for legacy names. |
+
+## P1 · The daily-driver workflows
+
+| ID | Task | Depends on | Acceptance |
+| --- | --- | --- | --- |
+| RD-10 | Make startup, composer, status and menu share a responsive layout. | RD-04 | Golden and PTY cases at 44×16, 80×24, and 120×36 keep the first action, active provider/model, and input visible. Startup and recurring session chrome use context-specific hints. Open menus reserve space for the draft and pertinent transcript. |
+| RD-11 | Organize command discovery around user actions. | RD-09, RD-10 | An empty query surfaces setup, model, resume, review and help actions by state. Aliases reach the same action ID. Categories and row descriptions fit or expose selected-row details. Test empty results, multiple pages, resize, exact command arguments, and Escape back to the draft. |
+| RD-12 | Tune picker relevance with a shared ranked corpus. | RD-11 | Curated command, model and path tables cover mixed separators/case, word order across fields, duplicates across providers, aliases, `minimax3`, common transpositions, exact lookup and zero results. Pin relevant top-three rankings and exact-hit precedence. Cases include later contiguous matches and guarded typo fallback. Real PTY selection dispatches the visible ID. |
+| RD-13 | Unify picker interaction and stale-result handling. | RD-12 | Arrows, Page Up/Down, Enter, Tab and Escape have documented behavior in each picker. Catalog refresh, filtering and resize cannot move Enter to an unexpected item. Tests exercise stale selection, key repeats, cancellation and draft restoration for command, model, provider, theme and file pickers. |
+| RD-14 | Make tool-heavy turns legible from start to finish. | RD-10 | One fixture emits streaming answer, multiple parallel calls, noisy output, a failed check and a successful follow-up. Assert compact settled rows, a readable failed result, contextual expand/collapse, scroll anchoring while new output arrives and a return-to-live affordance. Capture short and wide terminal views. |
+| RD-15 | Finish the composer and modal boundary. | RD-10 | PTY fixtures cover Unicode graphemes and cell width, multiline paste/undo, editor cancellation, resize, and interrupted permission/login/picker prompts. Only the active input owner acts. Terminal echo, cursor, paste and alternate-screen modes restore on exit and recoverable errors. |
+| RD-16 | Make essential states readable without color. | RD-10, RD-14 | Role, selection, approval, failure, active phase and truncation remain distinguishable in monochrome. Test limited-color terminals, unsupported image/clipboard protocols, Unicode and plain fallback, and discoverability of navigation shortcuts. |
+| RD-17 | Build a guided provider recovery flow. | RD-04, RD-05 | Mock expired OAuth, invalid API key, offline refresh, rate limit, removed model, and custom endpoint errors. Show last usable catalog and freshness. A failed change retains the last valid selection or clearly marks the disconnected state. Log and render no key material. |
+| RD-18 | Harden local credential source resolution. | RD-17 | Document precedence for user env, file, OAuth and opt-in bridge. Validate and size-bound the opened file. Tests cover non-regular entries, source changes, corrupt data, credential expiry, redacted errors, and canonical routing of borrowed keys. |
+| RD-19 | Add a first-class working-tree review view and command. | RD-14 | Show base, staged, unstaged, untracked, binary and renamed paths where applicable. Paginate diffs, find paths, label agent-owned edits distinctly where recorded, and keep view/journal diagnostics reachable under their own action. Test conflicts, non-Git projects and large patches. |
+| RD-20 | Separate journal restore from selective file recovery in the experience. | RD-07, RD-19 | Revert a recorded agent edit without dropping staged changes, untracked files or later user edits. On overlap, present a preview and refuse automatic recovery. Checkpoint and restore labels distinguish journal state from working-tree impact, including shell side effects. |
+| RD-21 | Deliver an agent review-and-verification loop. | RD-19 | Run a known check, retain command/output/status, then review the selected change set in fresh context. A seeded defect produces a finding with location. A command failure remains visible after resume. Reuse worktree conflict and dirty-state fixtures for the isolated review path. |
+| RD-22 | Make resume and branch selection ordinary navigation. | RD-14 | A pickable session list shows project, branch, age and previous terminal outcome. Reopening after crash shows interrupted streams, pending decisions, uncertain tool work and queued items with repair actions. Writer conflicts produce a useful error without replaying a mutation. |
+| RD-23 | Surface context provenance and compact predictably. | RD-22 | Report active instruction, memory, attachment, agent and loadout sources. The provider fixture checks the next request after compaction, fork, or project change for required context, correct tool call pairing and applicable byte/token bounds. Canceled compaction leaves the prior context usable. |
+| RD-24 | Run the installed PTY and loopback journey in the gate. | RD-02, RD-12, RD-14, RD-20, RD-22 | A new profile can launch, connect, search, edit, inspect a failed check, correct it, interrupt, resume and review/recover in a dirty repo. Exercise real frames, terminal outcomes and journal order. Keep a line/headless counterpart and an artifact capture on failure. |
+
+## P1 · Reliable headless execution
+
+| ID | Task | Depends on | Acceptance |
+| --- | --- | --- | --- |
+| RD-25 | Expose a typed final result alongside journal receipts. | RD-05, RD-09 | Versioned fields identify session, run, provider/model, terminal outcome and event range. Optional schema input validates the final result before successful exit. Fixtures pin stdout/stderr, invalid result, partial output and backwards compatibility of the existing receipt format. |
+| RD-26 | Standardize cancel, timeout and shutdown. | RD-25 | Provider stream, child tool, plugin, queue, and fleet handle interruption using common outcome semantics. Test late events, an uncooperative fixture process and journal finalization on supported hosts. A second run can acquire the old session after cleanup. |
+| RD-27 | Verify one authority model across discovery and dispatch. | RD-06, RD-07 | Table-driven fresh/trusted/forgotten/reopened project tests cover instructions, skills, templates, plugins, agents, memory, and external resources. Every supported entry point checks policy before calling a tool, and persisted grants carry their scope. Scope fixtures document the boundaries of supported sandbox paths. |
+| RD-28 | Prove or constrain paid reservations per physical route. | RD-08, RD-25 | Admission and settlement share a recorded tariff snapshot and supported request shape. Fixtures cover provider overhead, images/tools, cache rates, thinking, plan identity, route changes and crash windows. Validate a claimed paid ceiling against the documented provider billing model and controlled reconciliation evidence. |
+| RD-29 | Define queue and fleet recovery semantics for actual tools. | RD-26, RD-27 | Fault fixtures inject worker loss before and after a journaled side effect, verify which items retry, surface uncertain effects and bound concurrency. Promotion preserves the worker result and destination worktree changes. Repeat cancellation and recovery under the same supervisor contract as exec. |
+
+## P2 · Ship confidence and intentional composition
+
+| ID | Task | Depends on | Acceptance |
+| --- | --- | --- | --- |
+| RD-30 | Validate native platform and terminal support. | RD-24, RD-26 | Record package, install, coding, cancellation, owner-only storage behavior and terminal evidence on every advertised host. Track Windows terminal/smoke gaps explicitly. Add Linux ARM64 evidence before adding support claims. |
+| RD-31 | Establish quiet-host responsiveness and durability budgets. | RD-24, RD-29 | Measure cold launch, keystroke-to-frame lag, large-project search, full transcript redraw/replay and bounded tool/fleet load. Record dataset, target, percentiles and resource metrics. Set thresholds from reproducible baselines and keep a smaller deterministic regression run in CI. |
+| RD-32 | Turn provider conformance into a support matrix. | RD-17, RD-18, RD-25 | Mark tested wire shape, auth, model discovery, streaming, tools, image, cancellation and usage per supported provider. Failures preserve the selected state and report which capability is unavailable. Keep opt-in live checks out of locked/offline verification. |
+| RD-33 | Expose the effective loadout and make local composition predictable. | RD-03, RD-27 | The CLI explains the source, trust, capabilities, and compatibility of each enabled member. Conflicts are deterministic. Local profiles can select composition, preview changes and activate atomically. An invalid update preserves the active catalog and a previous journal still replays. Keep ABI v0 conformance green. |
+| RD-34 | Finish first-party project search and file navigation. | RD-12, RD-27, RD-33 | Bounded search works on an ordinary Git project, respects ignores and configured exclusions, returns paths/line numbers, and remains cancelable on large or binary-heavy trees. Test picker selection and agent use through the active loadout. |
+| RD-35 | Make local plugins diagnosable through the lifecycle. | RD-26, RD-33 | Fixture plugins cover install, approval, contribution discovery, crash, restart, update, rollback, removal and failed handshake. Report the member and lifecycle stage. Preserve supervision bounds, ambient-authority wording and local distribution. |
+| RD-36 | Give agents, skills, memory and orchestration usable defaults. | RD-23, RD-29, RD-33 | Show what each local profile contributes, how memory is sourced and removed, and what a worker inherits. Demonstrate a small isolated review fan-out with result handoff, work ownership, capability boundaries and cancellation. |
+| RD-37 | Extract tested session seams incrementally. | RD-24, RD-25 | Move provider selection, authority, context building, terminal projection and headless outcomes behind focused interfaces as their acceptance cases land. Each step preserves journal and CLI compatibility. |
+| RD-38 | Validate optional built-ins through the same coding workflow. | RD-30 through RD-36 | Start with a bounded diagnostics/code-navigation capability when it removes measured friction. Prove initialization, restart, context cost, local authority and graceful fallback with a real project. Sequence DAP and additional provider integrations after a separate workflow case. |
+
+## Release sequencing
+
+1. Close P0 and run the installed first-edit journey early. RD-01 through
+   RD-05 determine whether a newcomer can get to real work. RD-06 through
+   RD-09 determine what authority and outcome the app communicates.
+2. Build the daily-driver and headless P1 work around that journey. Approve
+   a beta-readiness claim only after both the terminal and unattended gates.
+3. Expand platform and provider support, composition, and built-ins as
+   their P2 evidence lands. Keep the frozen protocol v0, local distribution,
+   and locked/offline build inputs throughout.

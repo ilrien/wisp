@@ -1,0 +1,111 @@
+wisp-m0 v0.1.0 (/home/dev/wisp/crates/m0)
+├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib)
+│   └── fs2 v0.4.3
+│       └── libc v0.2.189
+├── wisp-frontend v0.1.0 (/home/dev/wisp/crates/frontend)
+│   └── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+├── wisp-loop v0.1.0 (/home/dev/wisp/crates/looplib)
+│   ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│   └── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi)
+│       └── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+├── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+├── wisp-tui v0.1.0 (/home/dev/wisp/crates/tuilib)
+│   ├── wisp-frontend v0.1.0 (/home/dev/wisp/crates/frontend) (*)
+│   ├── ratatui v0.29.0
+│   │   ├── bitflags v2.13.2
+│   │   ├── cassowary v0.3.0
+│   │   ├── compact_str v0.8.2
+│   │   │   ├── castaway v0.2.4
+│   │   │   │   └── rustversion v1.0.23 (proc-macro)
+│   │   │   ├── cfg-if v1.0.5
+│   │   │   ├── itoa v1.0.18
+│   │   │   ├── rustversion v1.0.23 (proc-macro)
+│   │   │   ├── ryu v1.0.23
+│   │   │   └── static_assertions v1.1.0
+│   │   ├── crossterm v0.28.1
+│   │   │   ├── bitflags v2.13.2
+│   │   │   ├── mio v1.2.3
+│   │   │   │   ├── libc v0.2.189
+│   │   │   │   └── log v0.4.34
+│   │   │   ├── parking_lot v0.12.5
+│   │   │   │   ├── lock_api v0.4.14
+│   │   │   │   │   └── scopeguard v1.2.0
+│   │   │   │   └── parking_lot_core v0.9.12
+│   │   │   │       ├── cfg-if v1.0.5
+│   │   │   │       ├── libc v0.2.189
+│   │   │   │       └── smallvec v1.16.1
+│   │   │   ├── rustix v0.38.44
+│   │   │   │   ├── bitflags v2.13.2
+│   │   │   │   └── linux-raw-sys v0.4.15
+│   │   │   ├── signal-hook v0.3.18
+│   │   │   │   ├── libc v0.2.189
+│   │   │   │   └── signal-hook-registry v1.4.8
+│   │   │   │       ├── errno v0.3.14
+│   │   │   │       │   └── libc v0.2.189
+│   │   │   │       └── libc v0.2.189
+│   │   │   └── signal-hook-mio v0.2.5
+│   │   │       ├── libc v0.2.189
+│   │   │       ├── mio v1.2.3 (*)
+│   │   │       └── signal-hook v0.3.18 (*)
+│   │   ├── indoc v2.0.7 (proc-macro)
+│   │   │   [build-dependencies]
+│   │   │   └── rustversion v1.0.23 (proc-macro)
+│   │   ├── instability v0.3.1 (proc-macro)
+│   │   │   ├── quote v1.0.47
+│   │   │   │   └── proc-macro2 v1.0.107
+│   │   │   │       └── unicode-ident v1.0.26
+│   │   │   └── syn v2.0.119
+│   │   │       ├── proc-macro2 v1.0.107 (*)
+│   │   │       ├── quote v1.0.47 (*)
+│   │   │       └── unicode-ident v1.0.26
+│   │   ├── itertools v0.13.0
+│   │   │   └── either v1.18.0
+│   │   ├── lru v0.12.5
+│   │   │   └── hashbrown v0.15.5
+│   │   │       ├── allocator-api2 v0.2.21
+│   │   │       ├── equivalent v1.0.2
+│   │   │       └── foldhash v0.1.5
+│   │   ├── paste v1.0.15 (proc-macro)
+│   │   ├── strum v0.26.3
+│   │   │   └── strum_macros v0.26.4 (proc-macro)
+│   │   │       ├── heck v0.5.0
+│   │   │       ├── proc-macro2 v1.0.107 (*)
+│   │   │       ├── quote v1.0.47 (*)
+│   │   │       ├── rustversion v1.0.23 (proc-macro)
+│   │   │       └── syn v2.0.119 (*)
+│   │   ├── unicode-segmentation v1.12.0
+│   │   ├── unicode-truncate v1.1.0
+│   │   │   ├── itertools v0.13.0 (*)
+│   │   │   ├── unicode-segmentation v1.12.0
+│   │   │   └── unicode-width v0.1.14
+│   │   └── unicode-width v0.2.0
+│   └── unicode-width v0.2.0
+└── ratatui v0.29.0 (*)
+[dev-dependencies]
+├── wisp-bash v0.1.0 (/home/dev/wisp/crates/bash)
+│   ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│   ├── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+│   └── libc v0.2.189
+├── wisp-conformance v0.1.0 (/home/dev/wisp/crates/conformance)
+│   ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│   ├── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+│   └── wisp-supervise v0.1.0 (/home/dev/wisp/crates/supervise)
+│       ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│       └── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+├── wisp-fs v0.1.0 (/home/dev/wisp/crates/fs)
+│   ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│   └── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+├── wisp-git v0.1.0 (/home/dev/wisp/crates/git)
+│   ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│   └── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+├── wisp-hooks v0.1.0 (/home/dev/wisp/crates/hooks)
+│   ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│   ├── wisp-loop v0.1.0 (/home/dev/wisp/crates/looplib) (*)
+│   ├── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+│   └── wisp-supervise v0.1.0 (/home/dev/wisp/crates/supervise) (*)
+├── wisp-provider-host v0.1.0 (/home/dev/wisp/crates/provider-host)
+│   ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+│   ├── wisp-loop v0.1.0 (/home/dev/wisp/crates/looplib) (*)
+│   ├── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)
+│   └── wisp-supervise v0.1.0 (/home/dev/wisp/crates/supervise) (*)
+└── wisp-supervise v0.1.0 (/home/dev/wisp/crates/supervise) (*)

@@ -1,0 +1,31 @@
+[package]
+name = "m0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+looplib = { path = "../looplib" }
+frontend = { path = "../frontend" }
+
+[dev-dependencies]
+conformance = { path = "../conformance" }
+providerhost = { path = "../providerhost" }
+hooks = { path = "../hooks" }
+supervise = { path = "../supervise" }
+fs = { path = "../fs" }
+bash = { path = "../bash" }
+git = { path = "../git" }
+install = { path = "../install" }
+config = { path = "../config" }
+provider = { path = "../provider" }
+mcps = { path = "../mcps" }
+testsupport = { path = "../testsupport" }
+sha2 = "0.10"
+
+[lints]
+workspace = true

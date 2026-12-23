@@ -1,0 +1,9 @@
+7337b8bde64411a777c09a71b8fc6010777ff6bb0d866f696956a0308c0aeda2  ../../core-agent-loop-v0.md
+b822142c096f3ab8600346b04f91f8b1e47c4b295079b589bab6baa4d52861d0  ../../../../crates/looplib/src/lib.rs
+dcaaa69f50987fd3787db81beed01431ebbc9d360a51da4b9faa04e38e29cf0c  ../../../../crates/looplib/Cargo.toml
+9df5d1bc053809069779f6c00436d36c3f0a528f4c5549dbe639bcbae29e1be2  ../../../../crates/looplib/tests/loop.rs
+94dcebc1647d2b2568955a9ab68b6bcf8bae2c3985ce5d843b11107e7f7b2e0c  ../../../../Cargo.toml
+09e015ed65921d228faf38e013826903774c0ce53be38b9fe262de5ba4191cd5  ../eve19-review.md
+07c674b8b4ce9db0a9731a885c99d86b033228d210a1bc3eb58a1a49d4e94f28  ../eve19-validation.md
+5a14151bad90a6be0fd8cd54b1c56aa61ceb21e0a2b96db2945ce41924982c58  gates.log
+1a469ebf147032eca7ad18893cba26e69bbd70289f3cf464be4ddc46c71f8091  gates-traced.log

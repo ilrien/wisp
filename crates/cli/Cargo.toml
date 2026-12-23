@@ -1,0 +1,81 @@
+[package]
+name = "cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wisp"
+path = "src/main.rs"
+
+[features]
+# The fullscreen terminal surface. Default-on, because the human
+# surface is what an operator opens; a `--no-default-features` build
+# still produces the line binary with no terminal crate in its graph,
+# which keeps the offline-first, std-only thesis available for CI and
+# constrained hosts rather than quietly abandoning it.
+default = ["tui"]
+tui = ["dep:tuilib", "dep:ratatui", "dep:crossterm"]
+
+[dependencies]
+config = { path = "../config" }
+corelib = { path = "../corelib" }
+provider = { path = "../provider" }
+conformance = { path = "../conformance" }
+install = { path = "../install" }
+pluginapi = { path = "../pluginapi" }
+frontend = { path = "../frontend" }
+looplib = { path = "../looplib" }
+# The fullscreen terminal surface: the renderer, the frame buffer and
+# the terminal's own event source. The plain line surface names none
+# of them - it is the contract for pipes and scripts, and it writes
+# no escape sequence ever. Behind the `tui` feature so a
+# `--no-default-features` build has no terminal crate in its graph.
+tuilib = { path = "../tuilib", optional = true }
+ratatui = { version = "0.29", optional = true }
+crossterm = { version = "0.28.1", optional = true }
+# The provider-over-subprocess driver: a contributed provider is a
+# plugin the session's turns go to, and the driver is what speaks to
+# it.
+providerhost = { path = "../providerhost" }
+mcps = { path = "../mcps" }
+share = { path = "../share" }
+skills = { path = "../skills" }
+commands = { path = "../commands" }
+supervise = { path = "../supervise" }
+fs = { path = "../fs" }
+bash = { path = "../bash" }
+git = { path = "../git" }
+goals = { path = "../goals" }
+fanoutlib = { path = "../fanoutlib" }
+fleet = { path = "../fleet" }
+queue = { path = "../queue" }
+eval = { path = "../eval" }
+subagents = { path = "../subagents" }
+# Tool admission interposition: configured permission hooks answer
+# before the executor's dispatch arms, through the loadout's own
+# registry and supervisor.
+hooks = { path = "../hooks" }
+# Headless SIGINT for `wisp fanout`: the keyboard cancel path lived in
+# the retired TUI driver; the CLI's only signal need is the headless
+# stop flag, and `signal-hook` is the vendor-kept crate the lock file
+# already points at. The handler raises the fan-out's local stop flag;
+# the supervision layer's `stop_fanout_watch` thread inside `fanout::run`
+# does the rest.
+signal-hook = "0.3"
+rustix = { version = "1.1.5", features = ["fs", "process"] }
+libc = "0.2"
+
+[dev-dependencies]
+testsupport = { path = "../testsupport" }
+# The SIGINT-cancel test only needs the `libc::SIGINT` constant for its
+# exit-status assertion; the signal itself is delivered by a one-shot
+# `kill -INT <pid>` shell child because the workspace `unsafe_code =
+# "forbid"` lint forbids calling `libc::kill` directly. Vendored
+# already and pulled in by the lock file, so adding it here is a
+# no-op for the offline build.
+
+[lints]
+workspace = true

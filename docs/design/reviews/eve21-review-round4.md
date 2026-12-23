@@ -1,0 +1,15 @@
+## EVE-21 round-4 review — narrow-width tag-skip fix (read-only)
+
+Authority: READ ONLY. No edits, writes, or execution. Verified by reading `crates/tuilib/src/chat.rs` and `crates/tuilib/tests/chat.rs`; gate pass claims not re-run.
+
+## Review
+
+- Correct: skip branch is complete — no remaining backwards slice. `chat.rs:404-431`: `joint = tag + text`, `tag_len = 5` for all ASCII tags (`chat.rs:23-28` `"you: "/"wisp: "/"sys: "`). Three slice sites only: (1) `first && end <= tag_len` → `joint[start..end]` with `start <= end <= tag_len`; (2) `first && start < tag_len` (implies `end > tag_len` by prior-branch negation, first piece starts at 0) → `joint[start..tag_len]` + `joint[tag_len..end]` with `start < tag_len < end`; (3) `end <= tag_len → continue`; (4) else implies `end > tag_len`, so `text_start = start.max(tag_len) <= end` and `joint[text_start..end]` is forward. `start <= end` invariant holds from `visual_rows` (`chat.rs:303-362`, pushes only forward ranges); `width.max(1)` (`:304`, plus transcript `width = transcript_area.width.max(1)`) covers width 0; empty text gives `joint == tag`, so only branches (1)/(3) are reachable. All cut points are `char_indices`-derived plus ASCII `tag_len = 5`, so every slice is on a char boundary.
+- Correct: `continue` does not corrupt the `first` flag. Branch (3) is unreachable when `first == true` (first piece takes branch 1 if `end <= tag_len`, else branch 2 since `start = 0 < tag_len`), so skipping `first = false` on `continue` preserves the already-`false` value. Per-line `let mut first = true` reset is intact.
+- Correct: skipped pieces keep counter and renderer consistent. There is no separate transcript height estimate; layout uses leftover `transcript_h`, then `total = rows.len()` post-skip and `offset = total.saturating_sub(height).saturating_sub(...)` with `rows.into_iter().skip(offset)` (`chat.rs:~433-438`). Skipped pieces carry zero text bytes (fully inside the 5-cell tag), so only redundant tag styling is dropped; input height (`draft_pieces`/`cursor_y`, `chat.rs:~368-376`) is unaffected. Offset addresses the exact drawn rows by construction.
+- Correct: narrow-width test exercises the panic path. `tests/chat.rs:267-286` `narrower_than_tag_never_panics` pushes `"hi"` (joint `"you: hi"`, `tag_len = 5`) and draws at `(4,12),(2,12),(1,8)` via `draw()` → `render` → `expect("render never fails")`. Pre-fix continuation `joint[start.max(tag_len)..end]` panics on any continuation piece with `end <= 5`, which widths 2 and 1 necessarily produce (tag alone needs 3–5 pieces); the test would therefore fail pre-fix by panic, not just by its border-presence assertion. Assertion (`┌`/`│` present) is weak but sufficient as an input-survival probe alongside panic-freedom. Suite counts 15× `#[test]` (`tests/chat.rs` grep), matching the 14+1 claim.
+- No issues found.
+
+- Merge verdict: OK (round-3 P0 resolved; no new reachable slice path).
+
+BLOCKERS: none.

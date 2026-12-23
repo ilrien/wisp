@@ -1,0 +1,23 @@
+[package]
+name = "provider"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Provider contracts and OpenAI-compatible streaming adapter (host-side)"
+
+[lints]
+workspace = true
+
+[dependencies]
+# TLS for `https://` endpoints, offline-resolvable: pure-Rust handshake
+# plus a Mozilla root bundle. The C toolchain requirement comes from
+# the crypto provider (aws-lc-rs via rustls defaults); documented in
+# docs/design/provider-matrix-v0.md.
+rustls = "0.23"
+webpki-roots = "0.26"
+# PEM parsing for `WISP_TLS_EXTRA_ROOTS` (test roots, operator roots).
+rustls-pemfile = "2"
+
+[dev-dependencies]
+

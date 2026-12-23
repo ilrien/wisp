@@ -1,0 +1,14 @@
+package eve:plugin@1.0.0;
+
+interface invocation {
+  invoke: func(method: string, params: list<u8>) -> result<list<u8>, string>;
+}
+
+interface host-log {
+  log: func(level: u32, text: string);
+}
+
+world guest {
+  export invocation;
+  import host-log;
+}

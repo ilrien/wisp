@@ -1,0 +1,103 @@
+name: Quality gates
+# Definition only: remote execution requires separate operator authorization.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    # Job bound must EXCEED the sum of this job's per-step bounds, or the job
+    # value is the one that actually bites and the per-step `timeout` values
+    # are unreachable decoration. Steps sum to 180 + 180 + 600 + 5100 + 4200
+    # + 590 = 10850s over all six steps, including the tmux install, so 20
+    # minutes made the 5100s/4200s gates below unreachable and SIGKILLed a
+    # full-suite run that the per-gate budgets say should fit.
+    timeout-minutes: 190
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provision declared toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --kill-after=5s 180s rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          timeout --kill-after=5s 180s rustup toolchain install 1.95 --profile minimal
+      # The pty smoke test drives the real binary through tmux. It is not
+      # optional: without a pty there is no way to see what the terminal
+      # does, and a gate that quietly skips itself is the failure this
+      # repository keeps warning about.
+      - name: Install tmux (pty smoke gate)
+        timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Workspace quality gates
+        run: timeout --kill-after=5s 5100s bash scripts/verify.sh
+      - name: Failure propagation fixtures
+        run: timeout --kill-after=5s 4200s bash scripts/test-gates.sh
+      - name: Beta smoke (Linux runner)
+        run: timeout --kill-after=5s 590s bash dist/runners/linux.sh "${{ runner.temp }}/wisp71-runner"
+  macos:
+    runs-on: macos-15
+    # Job bound must EXCEED the sum of this job's per-step bounds.
+    # The steps sum to 180 + 180 + 300 + 590 = 1250s, so 20 minutes
+    # (1200s) was already under the sum once the GNU-tool step was
+    # added, and the job bound is what actually bites.
+    timeout-minutes: 25
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provision declared toolchains
+        shell: bash
+        # No `timeout` here: this step runs BEFORE `coreutils` is
+        # installed, so on a stock macos runner the binary is absent
+        # (`gtimeout` arrives two steps later). rustup bounds itself, and
+        # the step's own `timeout-minutes` is the deadline.
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          rustup toolchain install 1.95 --profile minimal
+      - name: Provision GNU tools (the packaging scripts need GNU sha256sum, stat and tar)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          # macOS ships BSD `stat` and BSD `tar` and has no
+          # `sha256sum`; Homebrew installs the GNU ones under a `g`
+          # prefix, and `dist/gnu-tools.sh` resolves those names.
+          #
+          # `coreutils` provides these as `gtimeout`/`gstat`/`gsha256sum`,
+          # NOT under the GNU names: Homebrew only adds the `gnubin`
+          # directory to PATH when the user opts in, and a CI runner has
+          # not. The step below therefore uses `gtimeout`, which is what
+          # this command actually installs. `docs/development.md` states
+          # the same rule for operators.
+          brew install coreutils gnu-tar
+      - name: Beta smoke (macOS runner)
+        shell: bash
+        run: gtimeout --kill-after=5s 590s bash dist/runners/macos.sh "${{ runner.temp }}/wisp71-runner"
+  windows:
+    runs-on: windows-2025
+    # deadline-check: no-step-bounds — the steps below are pwsh, so this job
+    # carries the job bound alone; recorded here so the gate reads a declared
+    # gap instead of skipping the job silently.
+    timeout-minutes: 30
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provision declared toolchains
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          rustup toolchain install 1.95 --profile minimal
+      - name: Beta smoke (Windows runner)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\dist\runners\windows.ps1 -WorkDir "$env:RUNNER_TEMP\wisp71-runner"

@@ -1,0 +1,1 @@
+compile_error!("WISP_EXPECTED_COMPILE_FAILURE");

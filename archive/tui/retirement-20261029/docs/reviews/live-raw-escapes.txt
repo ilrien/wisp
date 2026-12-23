@@ -1,0 +1,27 @@
+# Every escape sequence family the shipped binary put on the
+# wire. Produced by scripts/tui_pty_capture.py.
+#
+# The surface is the fullscreen one, driven for one turn, then
+# told to /copy. The /copy is the control: it is the one command
+# that writes an OSC, so a census that shows OSC 52 proves the
+# capture reads OSC sequences off the wire at all — which is what
+# makes the OSC 133 count evidence rather than a missing capture.
+#
+# The CSI families are listed as present. Their counts are not:
+# the surface repaints as the provider streams, so how many
+# repaints land in the capture window depends on the host's
+# timing. The families themselves do not vary. OSC 52 arrives
+# exactly once per /copy; the OSC 133 count moves with how many
+# repaints fit in the capture window.
+#
+# families: 5
+
+     -  CSI h       set a mode
+     -  CSI H       cursor position
+     -  CSI m       SGR (colour and attributes)
+  1215  OSC 133     the terminal's prompt zone
+     1  OSC 52      the clipboard write
+
+# The two the audit asks about:
+#   OSC 133      1215   OSC 133 — the terminal's prompt zone (both emit it)
+#   OSC 52          1   OSC 52 — the clipboard write (Wisp's /copy emits it)

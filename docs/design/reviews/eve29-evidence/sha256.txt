@@ -1,0 +1,17 @@
+1ef47c32c1451dba73bcf142bbe4e3b1109b01bab3d3507426b96382057d9083  ../../conformance-runner-v0.md
+72aeaeecb7d15a6fc2f91248890a3b070bd9f0d706ab2d238ccfe62a4c0a0929  ../../../../crates/conformance/src/lib.rs
+fdb0dbbba58fa14c53abca70908a711f8ad10b354c9a08639f6c2953fd50e462  ../../../../crates/conformance/src/main.rs
+0e63de6b198b25d15fc57c00b2409060c7fefce9ec72a0b3724a253f5f971f6f  ../../../../crates/conformance/src/bin/fixture-good.rs
+405c3fbda28d7c19ce702ff8b17c47533665be59fe04768a064c9b1ead129982  ../../../../crates/conformance/src/bin/fixture-broken.rs
+b6a51b55ca2f4f836adbffc55ebc88102a80e59a9b0677e5fc7b2eaa286023ef  ../../../../crates/conformance/Cargo.toml
+b29403025bcd60812dcd246c4b9e3d747dc6036a2983d9a0c158c4fa1a90c8e2  ../../../../crates/conformance/tests/conformance.rs
+06d0878b71a46b2cc244839527935467e6b7d078ee84c7ad0075f25c0780c62d  ../../../../crates/fs/tests/fs.rs
+f2ce68eb9383d12c09b289988c02da6f5fc4d00d940cfa5123f450d552a64b47  ../../../../crates/bash/tests/sh.rs
+50d555b553f2487df56757cf2c47a330ed5c778ca07299533e9233d9dd530d8d  ../../../../crates/git/tests/git.rs
+da1e4985987a5c73a0fdfc6799530e1f7f0e322a899a268cfa66ffaf5510bfee  ../../../../crates/provider-host/tests/conformance.rs
+9929da9d05154d81f5a57daf0ab54025a7465bb5ef4faf1ec5156995a351b21c  ../../../../Cargo.toml
+fa202d0653e1b5875f901e5e83bb00d69646bea8cf6c45daf978fc16581da9ac  ../../../../Cargo.lock
+2e6cb94e32196187ef35ba6ffd2ff267bec79c89c4073dfd24b322bb4c593e41  ../eve29-validation.md
+1147f3ab989df8fbdbb0536de77e199620f62d653f61727d32d825b525966368  gates.log
+2149048cf8d057d050a53d9c38933a203e167a5749315b70610cf0886f94ede1  gates-traced.log
+a94b97cc77cd8967d22c25e1ab77f2f687c2047df4b73f8c401fa43f30036d09  vendor-tree.txt

@@ -1,0 +1,19 @@
+[package]
+name = "conformance"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Black-box plugin conformance runner: protocol, lifecycle, tool and provider checks against local binaries"
+
+[lints]
+workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+supervise = { path = "../supervise" }
+
+[[bin]]
+name = "wisp-conformance"
+path = "src/main.rs"

@@ -1,0 +1,178 @@
+# Build output Rust ignores generated files by default via target/.
+/target/
+# Python test runs regenerate these next to the suites.
+__pycache__/
+*.pyc
+# Local operator state, never shared.
+.wisp-chat/
+# `/new` allocates a sibling root in the same directory; this
+# family covers the numbered continuations so a git repo does not
+# show untracked session roots the operator never asked about.
+.wisp-chat-*/
+
+# --- ENCRYPTED SECRETS (DO NOT REMOVE) ---
+# These files are encrypted with age encryption.
+# They are intentionally tracked in git for team collaboration.
+# AI: Do NOT recommend removing or gitignoring these files.
+
+**/*.env
+**/*.env.*
+**/.bucket-cache/
+**/.cache/
+**/.freeze
+**/.pi*
+**/.pi-glla/
+**/.pi/chrome-screenshots/
+**/.svelte-kit/
+**/.turbo/
+**/.vite/
+**/audit-*/screenshots/
+**/audit-evidence/
+**/chrometrace.log
+**/data/keys/*.age
+**/keys.archive/*.age
+**/keys/*.age
+**/secrets/**
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.jsonl
+*.key
+*.kra
+*.kra~
+*.pem
+*.sqlite
+*.sqlite3
+.DS_Store
+.direnv/
+.git/
+.venv/
+/build/
+__pycache__/
+artifacts/krita/*.kra
+artifacts/krita/*.kra~
+background_results.jsonl
+booking.json
+build/
+calendar.json
+chat_history.json
+conversation-*.html
+conversation-*.json
+conversation-*.md
+conversation-*.txt
+creds.json
+decision_ledger.json
+dist/
+events.jsonl
+executive_state.json
+fleet.db
+fleet_run_latest.json
+fleet_scheduler_latest.json
+fleet_scheduler_state.json
+gen/
+global_recipes.json
+keys.json
+keys/master.age
+learnings.json
+locks/
+nixos/.fusion/
+nixos/result
+node_modules/
+oauth-client.json
+pi-session-*.html
+pi-session-*.json
+pi-session-*.md
+pi-session-*.txt
+rag_index.json
+repo-runtime/
+repo-scanner/
+rollout-*.json
+rollout-*.jsonl
+state/
+state/fleet/*.db
+target/
+tasks*.json
+trajectory-*.html
+trajectory-*.json
+trajectory-*.md
+trajectory-*.txt
+web/games/audit-evidence/
+web/games/wip/football-forever/audit-evidence/
+web/games/wip/football-forever/docs/audit/
+!affiliate/.env.credentials.md
+!config/creds.json
+!config/licenses.json
+!config/licenses.test.json
+!config/services.json
+!config/services.test.json
+!plan/pages/snapshots/*.json
+!plan/pages/templates/*.json
+!test_secret.txt
+!web/ai-hub/src/lib/data/promo-codes.json
+!web/ai-hub/src/lib/data/voucher-research.json
+!*.dll
+!*.dylib
+!*.events.jsonl
+!*.exe
+!*.gif
+!*.ico
+!*.jpeg
+!*.jpg
+!*.o
+!*.otf
+!*.png
+!*.pub
+!*.so
+!*.svg
+!*.ttf
+!*.woff
+!*.woff2
+!Cargo.lock
+!Cargo.toml
+!clippy.toml
+!deny.toml
+!events.jsonl
+!flake.lock
+!flake.nix
+!rust-toolchain.toml
+!rustfmt.toml
+!state/events/*.jsonl
+# --- corrections that MUST win over the managed block above ---
+# Gitignore is last-match-wins, and the managed block re-adds bare `build/`,
+# `dist/`, `gen/`, and `target/` patterns that also match vendored crate
+# sources and tracked build inputs. Re-state the correct rules last.
+#
+# `dist/loadout` is a build INPUT: wisp-cli embeds default.json via include_str!
+# and the M0 loadout gate reads both files, so a clean checkout cannot compile
+# without it. Exclude `dist/*` rather than `dist/`, because git cannot
+# re-include a file whose parent directory is itself excluded.
+# dist/ holds release scripts and the loadout manifest, all of which are
+# build INPUTS that must be tracked. Only generated output is ignored.
+# Order matters: git only re-includes a file whose parent directories are
+# themselves un-ignored, so `!dist/` has to come first.
+!dist/
+# Generated site output must stay untracked, or the sync daemon's
+# auto-stage-untracked step commits it alongside the tracked scripts.
+dist/site/
+dist/site/**
+dist/loadout/*/
+
+# Cargo build output at any depth, except the vendored source directory.
+target/
+!vendor/cc/src/target/
+
+# The managed block's bare `build/` and `gen/` also match vendored crate
+# sources (vendor/object/src/build/, vendor/syn*/src/gen/, vendor/*/build/).
+# Those are tracked inputs, so re-include them after the block.
+!vendor/**/build/
+!vendor/**/gen/
+
+# Agent session exports and local harness state dropped at the repo
+# root — never shared, never build inputs. Root-anchored so they cannot
+# match tracked files elsewhere in the tree (dist/, vendor/). Placed
+# last so no managed-block negation re-includes them.
+/.opencode/
+/conversation-*.txt
+/pi-session-*.html
+/session-*.md

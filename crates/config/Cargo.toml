@@ -1,0 +1,14 @@
+[package]
+name = "config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+
+[lints]
+workspace = true

@@ -1,0 +1,481 @@
+# Wisp roadmap: from alpha to Codex/Pi parity and beyond
+
+Current product direction is to keep the CLI and terminal surfaces first-class
+while making a local browser companion the visual workspace for projects and
+sessions. The active contract is
+[`design/web-companion-v0.md`](design/web-companion-v0.md).
+
+Standing rule: **take aggressively from the best, reimplement cleanly.**
+Ideas, protocols, and UX patterns are fair game; verbatim code is not —
+check licenses before porting, and keep every take behind Wisp's own
+contracts and gates. When Codex, Pi, or anyone else ships something
+better, the response is a roadmap row and a conformance test, not envy.
+
+Status: alpha verified on `x86_64-unknown-linux-gnu` (see
+`docs/release/alpha-readiness.md`). EVE-01–EVE-52 done: durable
+journal core, subprocess plugin protocol + conformance, fixture
+frontend parity, starter templates, community guide, observability,
+bounded soak harness, local packaging + smoke, provider auth +
+model catalog.
+
+The [2026-11-28 readiness audit](audit-2026-11-28.md) and
+[prioritized tasklist](reviews/readiness-tasklist.md) set the delivery
+order for install, first run, and daily coding workflows.
+The browser parity audit and implementation order live in
+[`reviews/web-competitive-audit-2026-12-14.md`](reviews/web-competitive-audit-2026-12-14.md).
+
+## Coding-harness vertical slice (shipped seam)
+
+The first Pi-like coding slice is documented in
+`docs/design/pi-coding-harness-v0.md`. The named `coding` loadout is a
+compatibility profile over the existing ABI-v0 `dist/loadout/default.json`
+bundle; it is strictly preflighted and transactionally activated, then
+its active catalog feeds the provider schema adapter and the existing
+`AgentLoop` approval/executor/journal/replay/usage path. One typed command
+registry serves `wisp` argv and interactive slash commands. The human
+interface has two primary surfaces: a bare `wisp` on a terminal starts the
+**local browser companion** on a unique loopback URL, while `wisp tui` opens
+the fullscreen terminal surface explicitly. Every other path — `wisp chat`, a
+pipe, a redirect, a script — runs the line-oriented prompt loop, while
+`wisp exec` is the pipe-safe one-shot path.
+
+The fullscreen renderer and its CLI driver were retired on 2026-10-29 and
+restored on 2026-11-12; source, tests, captures, and TUI-specific design
+artifacts remain recorded under `archive/tui/retirement-20261029/` with
+pre-cut provenance, and the restored surface is specified in
+`docs/design/tui-return-v0.md`. The frozen `FrontendKind::Tui` v2 tag still
+serves compatibility fixtures. The local browser companion now ships its
+first shell, project/session discovery, journal replay and prompt submission
+under `docs/design/web-companion-v0.md`. See
+`docs/design/plain-cli-v0.md` for CLI behavior and
+`docs/design/safety-yolo-v0.md` for the current approval posture.
+
+The human surface is no longer the gap. The line CLI carries the field's
+standard conveniences only as bytes — the fullscreen surface is where
+transcript search, the visible mid-turn queue, the `@`-path picker, images
+and a rebindable key set live. What is still behind the field is the
+single-session ergonomics list in `docs/reviews/pi-gap-tasklist.md`, and
+that is sequenced after the surface, one increment at a time.
+
+The current slice journals provider responses, approved tool plans and
+their results. It returns structured tool results in bounded follow-up
+rounds. Subprocess tools run with ambient user authority. LSP/DAP
+remains in the backlog, and hosted distribution and remote execution
+remain outside the local program. [Model follow-up contract](design/model-followup-v0.md)
+
+1. **Model follow-up contract (implemented):** structured tool results
+   return to the provider through the durable loop under ABI v0.
+2. **Provider strategy:** retain one OpenAI-compatible contract while
+   adding cached model switching, explicit timeout/budget policy, and
+   recorded per-model evals.
+3. **Resource trust and discovery:** extend the explicit project-trust
+   seam to repo-local skills/templates/plugins, then add scoped recursive
+   `AGENTS.md` discovery.
+4. **UX depth:** the fullscreen renderer shipped live status, tool
+   rows, approvals, completion, themes, and transcript presentation, was
+   retired in 2026-10, and returned on 2026-11-12 under
+   `docs/design/tui-return-v0.md`; its source and captures remain in
+   `archive/tui/retirement-20261029/`. The line CLI stays a supported
+   surface with its prompt/result and pipe-safe contracts unchanged
+   (`docs/design/plain-cli-v0.md`). The local browser companion ships under
+   `docs/design/web-companion-v0.md`; hosted web remains out of scope.
+5. **Orchestration:** bounded background tasks, fresh-context review,
+   and session-owned goal/checkpoint workflows over the existing journal.
+
+## Where Wisp stands vs the field (honest, Sept 2026)
+
+- **Codex (Rust) — the pace car.** Ahead on everything a daily
+driver touches: multi-provider auth, model switching, streaming
+render, slash commands, approvals UX, `exec` mode for CI, and
+project docs. Wisp's answers: EVE-53–EVE-62 close the chat gap one
+contract at a time — EVE-53's streaming target is the
+headless/terminal projections (the "web" half of the original
+"web/headless" phrasing is retired with the workbench in
+`docs/design/web-retirement.md`); Wisp's edge to build is the durable
+journal underneath (every turn replayable, every byte budgeted) —
+Codex can't reconstruct what it didn't record.
+- **Pi (this harness) — the orchestration bar.** Subagents,
+skills, hooks, checkpoints, long-run supervision. Wisp's
+plugin protocol + conformance rig is arguably *stricter* than
+Pi's extension story; what's missing is the agent layer on top
+(EVE-63–EVE-70). Take the patterns (bounded handoffs,
+frontmatter skill manifests, fresh-context review),
+reimplement the loaders.
+- **DeepSeek / Grok harnesses — model shops.** They compete on
+weights and price behind thin clients. Lesson, not threat:
+providers are interchangeable commodities, so Wisp must make
+swapping one a config change, not a migration (EVE-54 matrix
++ EVE-76 evals pin behavior per model).
+- **Wisp's unfair advantages to press:** the journal (replay,
+audit, resume for free), the conformance culture (fixture
+frontends, negative gates), offline-first std-only builds.
+Nobody else can `replay` a Tuesday. Double down there while
+closing the chat gap.
+
+## The capability comparison — where the gap is
+
+[`docs/research/cli-capability-comparison.md`](../research/cli-capability-comparison.md)
+compares Wisp against pi, Claude Code, Codex CLI, Aider, OpenCode and
+Goose, from each project's own documentation. With the fullscreen surface
+restored (`docs/design/tui-return-v0.md`), the gap moves from "there is no
+fullscreen transcript UI" to "the restored surface does not yet draw every
+shipped capability". Several are now built and in the graph:
+
+- Ahead: the journal under everything (replay, resume, export, audit
+  and the cost ledger read one record), one command registry for both
+  command surfaces, a frozen plugin ABI with a conformance runner, an
+  offline-first build with no distribution, and honesty about what the
+  harness is not.
+- Composer and transcript: both surfaces have word motion, undo, an
+  external editor, and an `@` path picker. The fullscreen surface draws
+  the queue and inline images on supporting terminals, and provides a
+  transcript-search chord and a command palette. Fullscreen Ctrl+V
+  stages clipboard PNGs on Linux through Wayland or X11.
+- Deliberately not: hosted surfaces (web, desktop, IDE, cloud) and a
+  long provider list. The offline-first thesis is the point.
+
+Both surfaces support rebindable keys and mask login input. Session
+branching records a journal boundary.
+
+### The gap to Pi, measured against the version that runs
+
+The ranking above is the September reading, and it is a comparison
+against a **field**. Since then the gap to Pi itself has been measured
+against the Pi the operator actually runs — **1.4.0**
+(`pi --version`) — in
+[`docs/reviews/pi-gap-tasklist.md`](../reviews/pi-gap-tasklist.md).
+It carries seventeen ranked historical gaps. The header's retirement
+note was superseded on 2026-11-12: the fullscreen surface returned under
+`docs/design/tui-return-v0.md`, so the TUI rows below describe a surface
+that ships again, not a retired one. Three findings change the
+picture:
+
+- **The gap to Pi is wider than the September record says.** Pi 1.4.0
+  registers **90** rebindable key actions (47 `tui.*`, 43 `app.*`),
+  not the 72 an earlier reading counted; and it ships transcript
+  search (`ctrl+shift+f`), which the record never saw.
+- **MCP is parity, not an advantage.** Pi 1.4.0 bundles MCP as a
+  built-in extension, so Wisp's `mcps` matches it rather than
+  beating it. The old "Pi has no MCP" reading is retracted.
+- **A gap the field comparison missed: compaction.** Both compact, so
+  the row looked like parity — but Wisp's compaction policy makes no
+  model call and elides the covered history's payload, so the model is
+  left knowing only how many bytes it can no longer read, while Pi's
+  summary names the goal, the decisions and the next steps. It is the
+  one gap here that can lose a session's meaning rather than its
+  convenience.
+
+### The adjustment: scale first
+
+The ranking above answers "where is Wisp behind Pi in a coding session".
+That is not the operator's workload. The real one is **a hundred
+autonomous agents on one machine**, and the machine struggles at
+thirty to fifty — the goal engine is already solved (that is Wisp), and
+the bottleneck is the **gigabytes per active agent**, not the
+interface.
+
+Both conversations the operator pointed at agree on the shape of the
+fix, and the tasklist has been re-ranked to match:
+
+1. **The event stream** — the substrate. A hundred headless workers
+   with no way to say what they are doing is a hundred processes to
+   poll. Shipped for the queue: `wisp queue run --events <path>` writes
+   one JSON object per record, one line each, as the run journals it.
+   Shipped for a session: `wisp events --dir <session-root> --session
+   <id> [--after <sequence>]` writes the session's own durable record
+   in the same grammar, with `--after` as the resync point. Both are
+   views of a journal, never a second truth
+   (`docs/design/headless-queue-run-v0.md`,
+   `docs/design/session-event-stream-v0.md`).
+   The **live half** ships too: `wisp events --follow` keeps the stream
+   open and prints what the session journals as it runs. It tails the
+   journal — the only channel across the process boundary, and the
+   truthful one — waits rather than failing on a torn head, and asks
+   the journal's *shape* before every read, so an idle session costs a
+   listing and a stat per segment rather than a replay of its whole
+   history. That is what makes watching a hundred sessions affordable.
+2. **Per-worker memory** — the diagnostic that says which runtime is
+   actually costing the gigabytes. Shipped: a settled queue item
+   carries the resident bytes of the tree that ran it, measured through
+   `observe`, and the number is absent — never zero — when that
+   tree could not be measured.
+3. **One fleet viewport** — a row per worker with its state, and a key
+   that promotes a worker that needs a human into an interactive
+   session without leaving the table. Shipped: `wisp fleet status
+   --table` renders one aligned row per worker with its state
+   (`queued`, `cancelled`, `running`, `verifying`, `waiting-for-human`, `done`,
+   `failed`), and `wisp fleet promote` opens the session that worker
+   actually ran — its own root, its own journal. The table is **live**:
+   every session is a row from the first moment, and `wisp fleet run`
+   writes the rows file as the fleet moves, so a supervisor in another
+   shell watches the fleet it has now and not only the workers that
+   have finished. The viewport can be watched too:
+   `wisp fleet status --table --follow` repaints the table in place as
+   the fleet moves — and appends each changed table on a pipe, where an
+   escape would break a contract — and it ends on the fleet's own
+   `done` marker rather than waiting to be interrupted.
+4. **A bounded fleet** — the pool width is the lever that turns "how
+   many agents can I run" from a question about the machine's memory
+   into a question about the operator's patience. Shipped:
+   `--concurrency` is how many workers may run at once; the briefs
+   queue and a worker takes the next one when it finishes, so the
+   fleet's resident cost is the pool's and not the session count's.
+   The fleet *uses* it now: `wisp fleet run --project <repo>` puts each
+   session on its own worktree (branch `wisp/<session>`, beside the
+   repository) with an executor rooted at that tree — `fs/*` calls
+   dispatch to the file tools, everything else is unavailable — and
+   each finished branch merges back under one fleet-wide merge lock.
+   Ctrl+C cancels queued briefs and stops active loops at their
+   cancellation checkpoints. The fleet joins all workers before
+   writing the final snapshot and exiting with status 1.
+   Without `--project` the pool's workers stay the scripted fixtures
+   that never touch a repository.
+5. **The visible mid-turn queue:** the archived TUI showed and edited a
+   bounded queue while a turn ran (T14, recorded under
+   `../archive/tui/retirement-20261029/docs/design/pi-terminal-parity.md`).
+   The fullscreen surface draws that row again in a later increment of
+   `docs/design/tui-return-v0.md` — the view model already carries
+   `InputKey::RecallQueue` and the session already owns the bounded queue,
+   so the row is a projection, not new queue machinery. Until then, input
+   typed during a turn on the line surface becomes the next prompt after
+   the current turn settles. External `wisp steer` remains a separate
+   prompt inbox, not a substitute for a visible local queue.
+6. **A supervisor that can speak** — the write side of the tower. The
+   session's own queue lives in the session's memory, so a supervisor in
+   another shell could watch a run but never say anything to it. Shipped:
+   `wisp steer --dir <session-root> --session <id> <message>` writes into an
+   addressed, append-only **inbox** in the session root
+   (`<root>/steer.inbox`), and the running session reads it while the turn
+   runs: a message that arrives mid-turn rides the follow-up chain's next
+   model request, so the model sees it while the turn is still working. The
+   journal is the **receipt** — the delivery is recorded with the message's
+   token, so a session that restarts does not deliver the same message
+   twice, and a message it never delivered is still owed. A steered message
+   is a prompt, never a command. (`docs/design/steer-inbox-v0.md`.)
+7. **One working tree per agent** — a hundred agents on one repository do not
+   merely overwrite each other's files; they contend for the same index, the
+   same `.git/index.lock` and the same branch, and the contention shows up as
+   an agent's commit failing for a reason that has nothing to do with the
+   agent's work. Shipped: `wisp worktree add|list|merge|remove` gives each
+   agent its own working tree **beside** the repository (a directory inside it
+   is untracked noise in its own status), on its own `wisp/<name>` branch, and
+   merges the work back — refused before it starts over uncommitted changes,
+   aborted and named when it conflicts, so the repository is left as it was
+   found. `wisp fanout --worktrees` gives each of a fan-out's workers its own
+   tree, named after the worker's own identity. (`docs/design/worktree-v0.md.`)
+8. **A branch in the session itself** — a hundred agents do not only
+   contend for one repository; they also need to *try a different approach*
+   to the same task without destroying the first one. A snapshot is not that:
+   a snapshot restores, a branch continues from. Shipped: a turn marker now
+   carries a **parent pointer** — the journal sequence of the turn it
+   descends from — so the turns of a session are a tree read out of the
+   journal, with no second file to keep in step. `/tree` shows the turns,
+   which one the session continues on and which are on a branch it left;
+   `/fork <turn>` moves the session's tip and **rewrites nothing**, so the
+   abandoned path keeps its own turns and the original path stays
+   reachable. The branch that is left is summarised — what was asked on it
+   and what came back — and the summary rides the next turn, so the model
+   knows what the session walked away from. The summary is a ledger of the
+   journal's own facts; Pi writes it with the model, and that is the next
+   piece. (`docs/design/session-branch-v0.md`.)
+9. **A supervisor that can drive** — watching an agent and speaking to it
+   are not the same as driving it. Shipped: `wisp cmd --dir <session-root>
+   --session <id> <command>` sends the session's **own command language**
+   into a session that is already running — `/tree`, `/fork 2`,
+   `/checkpoint manual` — dispatched through the same handler a typed line
+   goes through. The steer channel carries *prompts* and this one carries
+   *commands*, and they are separate files under separate schemas on
+   purpose: a prompt is data the model reads, a command is control the
+   session executes, and one must not be able to smuggle the other. A
+   command that needs a human — the registry's approval seam — or that
+   cannot be taken back — the registry's destructive marker — is refused by
+   name, because there is nobody at the other end of the inbox to answer
+   the question or undo it. The journal is the receipt, so a command runs
+   at most once across restarts. (`docs/design/command-inbox-v0.md`.)
+10. **A model that remembers** — a worker that forgets its own decision is a
+    worker that repeats it, and a request that carried one message could not
+    remember anything. Shipped: a turn's request now carries the exchanges
+    that came before it, as real provider messages — the operator's lines and
+    the model's own answers, oldest first — bounded so the request still fits
+    the model's window: this turn's question and the tool schemas take their
+    share first, and what is left is what the earlier turns may have,
+    admitted newest-exchange-first and whole, because half an exchange is a
+    conversation that starts in the middle. The conversation is the
+    **journal's**, so a resumed session gives the model its history too. And
+    the **summary is the model's own account**: written against a fixed
+    template, carried forward from the one before, and given to the model
+    *instead of* the turns it covers — so what the model loses when the
+    conversation no longer fits is what it can still read. The **budget**
+    landed with it: the separate compaction budget is gone, and the session
+    summarises when the conversation it measured does not fit the model's
+    window. The bound names the range it could not hold, that range is what
+    the summary covers, and the account is written *before* the turn — so
+    there is no turn in which the model is given a gap and nothing in its
+    place. A tool's output is not part of the conversation the model reads,
+    so a tool-heavy worker no longer pays a summary call per turn.
+    (`docs/design/model-context-v0.md`.)
+
+The full re-ranking, with the conversations' own numbers, is in
+[`docs/reviews/pi-gap-tasklist.md`](../reviews/pi-gap-tasklist.md)
+under "The adjustment: scale first, not ergonomics".
+
+## Phase 1 — Providers are real (EVE-53–EVE-55, EVE-52 done)
+
+- **EVE-52 (done): provider auth + model catalog.** Key storage
+  with tight permissions, `wisp login/logout/models`, per-provider
+  model list on the OpenAI HTTP/SSE bones. Keys never in logs.
+- **EVE-53: real chat completions.** Streaming POST, SSE parsing
+  into the headless projections (the "web side" of the original
+  phrasing is retired with the workbench in
+  `docs/design/web-retirement.md`; headless stays), retries with
+  backoff, timeouts, per-model context budgets. Manual-key first,
+  catalog-driven right after.
+- **EVE-54: provider matrix.** OpenAI-compatible base + Anthropic,
+  DeepSeek, xAI (Grok), Gemini mappings. Take: Codex's provider
+  table approach — one auth shape, per-provider request shaping.
+  **Shipped, past the table:** a provider that wants its own request
+  shape is now a **plugin**, not a release — the session's turn path
+  asks a `TurnSource` for a stream, so an endpoint pushes and a
+  contributed provider is pulled
+  (`docs/design/provider-subprocess-v0.md`). The matrix includes
+  the keyless local llama.cpp endpoint. The OpenCode Go and MiniMax
+  Token Plan adapters can borrow an explicitly selected OpenCode API
+  key for the canonical endpoint. Resource-specific endpoints and
+  vendor-specific auth follow the credential designs listed in the
+  matrix. [Provider matrix](design/provider-matrix-v0.md)
+- **EVE-55: cost/latency ledger.** Per-call usage, cache counts and
+  latency are journaled. `wisp usage`, session `/usage` and the footer
+  share context inputs. Strict headless admission currently refuses
+  provider requests. The estimated threshold checks spend between
+  requests and records each attempt and settlement. [Headless controls](design/plain-cli-v0.md#headless-spend-controls)
+
+## Phase 2 — Chat parity with Codex (EVE-56–EVE-62)
+
+- Slash commands (`/model`, `/compact`, `/resume`, `/diff`,
+  `/undo`), `@`-file mentions, `!` shell escapes.
+- Streaming markdown cells, diff view for edits, approval prompts
+  wired to the existing Allow/Ask/Deny policy (the policy exists —
+  take Codex's *presentation*, keep Wisp's *semantics*).
+- Model switcher fed by the EVE-52 catalog, project docs
+  (`AGENTS.md`-style context files), checkpoint/restore of session
+  state, non-interactive `exec` mode for CI (take: `codex exec`).
+- Optional future containment work may explore Linux namespaces or
+  containers; no shipped subprocess tool is sandboxed.
+
+## Phase 3 — Orchestration depth vs Pi (EVE-63–EVE-70)
+
+- A named session agent can carry an exact tool allowlist. It narrows
+  tool offers and dispatch through the normal approval gate. A
+  restricted turn's marker points to a durable copy of the allowlist.
+  [Named-agent contract](design/plain-cli-v0.md#project-memory-and-named-agents)
+- `/fanout review` opens a fresh, tool-free provider context for a
+  completed worker. The parent handoff journal records the verdict
+  and `/fanout status` reads it alongside the worker's own outcome.
+  [Fresh review contract](design/subagents-v0.md#fresh-review)
+
+- Subagents with bounded handoffs and fresh-context review, and the
+  session-driven fan-out on top of them (see
+  `docs/design/subagent-fanout-v0.md`): `fanout` starts one
+  supervised worker process per brief through the existing supervision
+  layer, journals one spawn fact and exactly one terminal per worker in
+  the session's own handoff journal, and the CLI/terminal surface
+  carries each outcome (the retired workbench's
+  `GET /api/v1/workers` route is documented in
+  `docs/design/web-retirement.md`). A killed worker settles as
+  `failed`; it is never left open. Depth stamping and per-worker brief
+  templating have shipped, and so has parent-ledger budget carving:
+  a fan-out with `FanoutConfig::parent_budget` reserves each child's
+  full budget up front, refuses an over-budget batch before anything is
+  journaled, reconciles measured spend at settle, and charges a dead
+  worker in full (see `docs/design/orchestration-v0.md`).
+- Headless queue runs over ordered work (see
+  `docs/design/headless-queue-run-v0.md`): `wisp queue run` drives a
+  queue file through the existing headless turn — one turn per item in
+  the session's own transcript — journals one start and exactly one
+  terminal per attempt in the session's queue journal, and a resumed
+  run continues at the first unsettled item instead of restarting. An
+  interrupted attempt is settled `unknown` before its retry; a changed
+  queue file is refused rather than resumed.
+- Skills system (EVE-64 implemented in `skills`: directory-scoped
+  capabilities, bounded frontmatter manifests, local atomic install,
+  and approval-catalog projection).
+- EVE-65 implemented in `hooks` and `tasks`: session lifecycle
+  hooks and a bounded, session-owned background task manager (see
+  `docs/design/hooks-tasks-v0.md`). The shipped CLI dispatches hooks:
+  user-config `hooks.<name>` subscriptions preflight at loop open and
+  answer every tool call pre-dispatch (deny fails the call with the
+  hook's verdict text in the settle); `tasks` stays library-only.
+  The MCP client now ships (`mcps`, `wisp mcp probe`).
+- Session persistence + resume across restarts (EVE-67 transcript
+  rebuild on reopen), session-owned goal ledger with journal import
+  (R3 in `goals`: open/report/complete/block over
+  `eve/goal-ledger-v0`, `/goal` in the CLI — what Pi's GLLA does for
+  long runs, on the journal substrate), and durable named checkpoints
+  (`<root>/checkpoints/`, so `/restore` survives restarts).
+
+## Phase 4 — Ecosystem (EVE-71–EVE-76)
+
+- Plugin SDK polish per language, WASM tools stable, signed
+  catalog sharing between operators (still no central registry).
+- Headless fleet mode: many sessions, one observer.
+- Evals: recorded-fixture regression per provider/model so a
+  model swap can't silently regress behavior (EVE-70 loop replay
+  plus the R4 committed `*.eval` corpus, corpus gate, and
+  `wisp eval run` operator surface).
+
+## Phase 5 — Beta exit (EVE-77–EVE-80)
+
+- Cross-platform runners (aarch64 Linux, macOS, Windows) with the
+  same smoke contract; the 8-hour soak for real; docs site;
+  `cargo install --path crates/cli` from a local checkout as
+  the headline channel (no crates.io publication — see
+  `docs/design/beta-exit-v0.md`).
+
+## Phase 6 — Plugin program follow-ups (EVE-81+)
+
+Decided in the plugin-loadout program (`docs/design/plugin-loadout-v0.md`,
+Units 1–11 shipped): the v0 ABI is frozen with SDK-first authoring, the
+default loadout is core + fs/bash/git/provider/skills behind the
+public ABI, fresh sessions allow tools by default, with exact hard denials and
+project trust, and the
+core is hardened (workspace lints, O_EXCL placement, bounded reads,
+0600-atomic secret stores, 1.95 MSRV). Left for owners:
+
+- **EVE-81: Wisp license (done).** The tracked `LICENSE` is
+  MIT; the workspace manifest declares `MIT`, every
+  member crate inherits it, and `license_gate` refuses any crate
+  without (or contradicting) the declaration. Four stale
+  MIT/Apache scaffold lines were unified to the workspace license.
+- **EVE-82: WASM authoring tier.** SDK-shaped guest authoring over
+  the proven v0 semantics (fuel/memory/allowlist caps exist in
+  `pluginwasm`; the minutes-to-working story does not). This is
+  future work, not an available plugin-authoring workflow today.
+- **EVE-83: trust for repo-local skills, templates, and community
+  plugins.** The project trust decision already gates foreign docs and
+  contributed commands. The current worktree also gates project memory
+  and named agent briefs. Repo-local skills, templates and community
+  plugins need the same resource review. The installed-plugin
+  allowlist controls whether a local subprocess copy may start.
+- **EVE-84: recursive discovery.** `AGENTS.md` per subdirectory and
+  glob includes, arriving with sandbox scoping (deferred by
+  `docs/design/project-docs-v0.md`).
+- **EVE-85: destructive classification beyond shell (done).**
+  Shape classification is available through `destructive_class` in
+  `pluginapi`. It informs the prompt badge and read-only tool
+  scoping. The loop's shape-based Ask gate is optional. The production
+  CLI starts at Allow for eligible tools, with exact configured
+  hard denials and explicit `/policy ask`.
+  [Shipping approval policy](design/safety-yolo-v0.md)
+- **EVE-86: LSP/DAP tools.** Backlog item only — needs design +
+  conformance before any implementation.
+- Guardrail (standing): any hosted marketplace, registry/index/upload,
+  or network-distribution work stays out of scope and needs separate
+  authorization plus a provenance, revocation, licensing, and offline
+  design. The shipped local plugin catalog is not a marketplace.
+
+## Non-goals (standing)
+
+No hosted marketplace or registry, no network distribution, no security
+certification claims, no silent auto-update, and no analytics/telemetry
+without explicit opt-in. Subprocess plugins retain ambient user
+authority and are not sandboxed.

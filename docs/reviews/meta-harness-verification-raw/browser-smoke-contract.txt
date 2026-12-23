@@ -1,0 +1,2 @@
+Wisp browser smoke passed
+exit_status=0

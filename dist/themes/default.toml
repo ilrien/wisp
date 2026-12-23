@@ -1,0 +1,87 @@
+# Wisp default theme — a dark semantic theme with a teal primary accent.
+#
+# The canvas is the terminal's own dark ground; nothing paints it. Every
+# role is a foreground on that ground, and the colours carry meaning
+# rather than decoration: teal marks what is interactive (the operator's
+# words, a call in flight, the card's brand and labels), green is success,
+# yellow is attention, red is danger, grey is context, and white is
+# content. The raised fields — the operator's message, the approval
+# question, the palette's selected and destructive rows — carry explicit
+# colour pairs, so their meaning survives a quick glance.
+#
+# Grammar: one `role = { key = value, ... }` per line.
+# Keys: bold, italic, dim, underline, reverse (true/false), fg, bg.
+# Colors: black red green yellow blue magenta cyan white gray darkgray
+#         lightred lightgreen lightyellow lightblue lightmagenta lightcyan
+#         teal lightteal reset (the terminal's own default — "no color at all")
+#         or an exact colour as `#rrggbb`
+#
+# The named colours are the terminal's own palette slots, and a palette
+# is the terminal's business: on the Rose Pine ground the cyan slot is
+# a rose, so a theme that asked for "cyan" got a rose. An exact colour
+# is painted exactly, as a 24-bit colour, so a theme that means teal
+# gets teal on every terminal that can show it. The accent below is
+# one such colour; `teal` and `lightteal` remain as the palette-slot
+# names for terminals without 24-bit colour.
+#
+# `fg`/`bg` are per-field overlays: a role that omits the key keeps the
+# color above. `reset` is the escape that removes one, so a monochrome
+# theme can say `fg = "reset"` where a theme would otherwise just leave
+# the key out and inherit this file's colors.
+
+# Transcript — the operator's words wear the teal accent, the assistant's
+# are plain white, and the system's are muted grey. The black inset field
+# keeps a long operator message visibly grouped.
+user = { bold = true, fg = "#2dd4bf", bg = "black" }
+assistant = { fg = "white" }
+system = { italic = true, fg = "gray" }
+
+# Feedback banners
+error = { bold = true, fg = "lightred" }
+cancelled = { bold = true, italic = true, fg = "yellow" }
+
+# Tool status row — running/done/failed each get their own color
+# so a glance at the tool row tells you the state without reading.
+tool_running = { bold = true, fg = "#2dd4bf" }
+tool_done = { fg = "lightgreen" }
+# Pure red is dim on a dark ground, so the failed row carries lightred:
+# a glance at the tool row still tells you the state without reading.
+tool_failed = { bold = true, fg = "lightred" }
+
+# Tool calls share the teal interaction accent.
+call = { fg = "#2dd4bf" }
+
+# Approval prompt — black text on bright attention yellow.
+approval_prompt = { reverse = false, bold = true, fg = "black", bg = "lightyellow" }
+
+# Status strip — one row, always present, deliberately quiet.
+status_strip = { fg = "gray" }
+
+# Command palette — selected and destructive rows use dark text on
+# their semantic fields, rather than swapped terminal colors.
+palette_current = { reverse = false, bold = true, fg = "black", bg = "#2dd4bf" }
+palette_destructive = { reverse = false, bold = true, fg = "black", bg = "lightred" }
+# Dark gray is near-invisible on a dark ground; foreign rows stay quiet
+# with plain gray instead of disappearing entirely.
+palette_foreign = { fg = "gray" }
+
+# Generic banner base — bright content on a raised dark field.
+banner = { bold = true, fg = "white", bg = "black" }
+
+# Start card — the boxed first paint of the plain line surface.
+#
+# The four roles are the card's hierarchy: the brand leads in the
+# accent, the frame recedes so it never competes with the words, the
+# field names sit in the accent without the brand's weight, and the
+# values are the brightest thing on screen because they are the facts
+# the card exists to deliver.
+#
+# A theme that names none of these inherits `system` for the title,
+# border and labels and `assistant` for the values — which is exactly
+# what the card painted before the roles existed. Naming them here,
+# in the shipped default, is how the default card gets its hierarchy
+# without every other theme inheriting it.
+card_title = { bold = true, fg = "#2dd4bf" }
+card_border = { fg = "gray" }
+card_label = { fg = "#2dd4bf" }
+card_value = { bold = true, fg = "white" }

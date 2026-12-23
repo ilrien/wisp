@@ -1,0 +1,344 @@
++ set -euo pipefail
+++ dirname -- scripts/verify.sh
++ cd -- scripts/..
++ seconds=120
++ [[ ! 120 =~ ^[1-9][0-9]{0,2}$ ]]
++ ((  seconds > 600  ))
++ command -v timeout
++ timer=timeout
++ ((  0 > 1  ))
++ [[ all == all ]]
++ for name in fmt check clippy test msrv
++ gate fmt
++ case "$1" in
++ run fmt cargo fmt --check
++ local name=fmt status
++ shift
++ echo 'GATE fmt (deadline 120s + 5s kill grace)'
+GATE fmt (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo fmt --check
++ echo 'PASS fmt'
+PASS fmt
++ for name in fmt check clippy test msrv
++ gate check
++ case "$1" in
++ run check cargo check --workspace --locked --offline
++ local name=check status
++ shift
++ echo 'GATE check (deadline 120s + 5s kill grace)'
+GATE check (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo check --workspace --locked --offline
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
++ echo 'PASS check'
+PASS check
++ for name in fmt check clippy test msrv
++ gate clippy
++ case "$1" in
++ run clippy cargo clippy --workspace --all-targets --locked --offline -- -D warnings
++ local name=clippy status
++ shift
++ echo 'GATE clippy (deadline 120s + 5s kill grace)'
+GATE clippy (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
++ echo 'PASS clippy'
+PASS clippy
++ for name in fmt check clippy test msrv
++ gate test
++ case "$1" in
++ run test cargo test --workspace --locked --offline
++ local name=test status
++ shift
++ echo 'GATE test (deadline 120s + 5s kill grace)'
+GATE test (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo test --workspace --locked --offline
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/main.rs (target/debug/deps/eve_cli-187dc7d77f34a3a6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_core-b77d678e2cec00da)
+
+running 25 tests
+test envelope::tests::canonical_bytes_are_stable_and_field_ordered ... ok
+
+running 1 test
+test envelope::tests::payload_is_base64_in_wire_form ... ok
+test envelope::tests::round_trip_preserves_all_fields ... ok
+test envelope::tests::invalid_inputs_are_typed_not_panics ... ok
+test errors::tests::error_fields_are_validated ... ok
+test errors::tests::tags_round_trip ... ok
+test envelope::tests::unknown_members_are_forward_compatible ... ok
+test envelope::tests::schema_gate_is_enforced_at_decode ... ok
+test errors::tests::unknown_tags_are_explicit_none ... ok
+test ids::tests::accepts_printable_ascii_within_cap ... ok
+test ids::tests::different_id_types_do_not_unify ... ok
+test ids::tests::rejects_empty_overlong_and_excluded_bytes ... ok
+test versioning::tests::schema_version_compatibility_matrix ... ok
+test versioning::tests::ordering_and_equality_are_numeric ... ok
+test versioning::tests::sequence_rules ... ok
+test versioning::tests::version_displays_as_major_dot_minor ... ok
+test tests::session_id_compares_by_value ... ok
+test spine::tests::counter_exhaustion_refuses_before_fanout_and_recovers_after_drain ... ok
+test tests::core_contract_version_is_reported ... ok
+test lock::tests::corrupt_metadata_is_bounded_and_preserved ... ok
+test lock::tests::crash_child ... ok
+test lock::tests::process_exit_releases_lock_without_unlink_or_pid_guessing ... ok
+test lock::tests::stale_identity_never_overrides_live_kernel_lock ... ok
+test lock::tests::second_writer_refused_and_heartbeat_round_trips_exactly ... ok
+test spine::tests::bounded_storage_and_gap_coverage_after_every_operation ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.93s
+
+     Running tests/admission.rs (target/debug/deps/admission-81fa22fa2aa2e195)
+
+running 11 tests
+test admitted_call_settles_within_reservation ... ok
+test exhaustion_rejects_dispatch_before_any_effect ... ok
+test journal_failure_marks_unknown_and_replay_never_redispatches ... ok
+test terminal_frame_fits_bound_with_max_length_ids ... ok
+test abort_releases_everything_and_state_machine_holds ... ok
+test fail_call_validates_reason_before_releasing ... ok
+test oversize_output_fails_closed_then_terminal_failure ... ok
+test terminal_frame_decodes_through_shared_codec ... ok
+test unknown_survives_drop_and_recover_with_reemit ... ok
+test unknown_terminal_journaled_when_writable ... ok
+test output_triggered_rollover_stays_within_earmark ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/contracts.rs (target/debug/deps/contracts-c091c4d2f780eec7)
+
+running 7 tests
+test bad_base64_and_noncanonical_numeric_fields_are_rejected ... ok
+test branch_ancestry_round_trips_and_rejects_future_parent ... ok
+test error_validation_is_private_and_machine_readable ... ok
+test bounded_decode_rejects_large_and_deep_inputs ... ok
+test unknown_number_grammar_and_json_controls ... ok
+test unicode_escapes_require_four_ascii_hex_digits ... ok
+test payload_byte_values_and_padding_round_trip ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/journal.rs (target/debug/deps/journal-e5042152ed8f41d8)
+
+running 8 tests
+test successful_sync_precedes_live_delivery_and_live_failure_keeps_receipt ... ok
+test complete_unacknowledged_tail_is_reconciled_not_auto_retried ... ok
+test create_refuses_existing_history_and_replay_io_failure_poisoning_is_explicit ... ok
+test original_custom_bytes_branch_parent_and_dense_order_survive_reopen ... ok
+test malformed_versions_lengths_tails_and_order_refuse_reopen_without_repair ... ok
+test validation_rejections_do_not_write_acknowledge_or_poison ... ok
+test write_flush_sync_failures_never_ack_or_publish_and_poison_writer ... ok
+test real_file_round_trip_reopen_and_create_new_preserve_original_bytes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/quota.rs (target/debug/deps/quota-d45f938519741602)
+
+running 7 tests
+test overhead_rule_is_deterministic ... ok
+test ledger_reserve_release_is_exact ... ok
+test rejects_allocations_before_budget_exceeded ... ok
+test rollover_needing_a_new_file_is_refused_without_side_effects ... ok
+test foreign_file_refuses_open ... ok
+test restart_accounting_includes_crash_leftovers ... ok
+test growth_across_block_boundary_never_exceeds_budget ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/recovery.rs (target/debug/deps/recovery-2510675bec0d0b3a)
+
+running 5 tests
+test corrupt_complete_frames_and_failed_intent_creation_do_not_truncate ... ok
+test interrupted_repair_remains_visible_in_every_subsequent_replay ... ok
+test recovered_tail_is_ordered_before_first_post_repair_record ... ok
+test interruption_between_intent_and_truncation_retries_with_full_evidence ... ok
+test every_torn_final_frame_preserves_acknowledged_prefix_and_records_recovery ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.93s
+
+     Running tests/resync.rs (target/debug/deps/resync-1e3ec3078615b27b)
+
+running 6 tests
+test foreign_session_aborts_the_cycle ... ok
+test incompatible_snapshot_falls_back_to_full_replay ... ok
+test snapshot_seeds_tail_only_replay ... ok
+test new_custom_projection_rebuilds_from_raw_entries ... ok
+test repeated_gaps_converge ... ok
+test lagging_reducer_matches_uninterrupted_consumer ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests/segments.rs (target/debug/deps/segments-328123703d635fc7)
+
+running 7 tests
+test incompatible_versions_fail_visibly ... ok
+test rejected_inputs_leave_no_empty_segments ... ok
+test gap_refuses_open ... ok
+test oversized_first_frame_is_admitted_without_sealing_an_empty_head ... ok
+test incremental_replay_stops_between_segments_and_stays_usable ... ok
+test reopen_continues_dense_history_across_rollover ... ok
+test rollover_is_lossless_and_byte_exact_across_segments ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/snapshots.rs (target/debug/deps/snapshots-d5edbaa16faa4e1a)
+
+running 8 tests
+test terminal_outcome_rejects_non_terminal_frames ... ok
+test empty_history_reduces_to_nothing_and_loads_nothing ... ok
+test corrupted_snapshot_falls_back_to_replay ... ok
+test oversize_payload_skips_before_any_io ... ok
+test old_new_temp_allocations_charge_one_budget ... ok
+test incompatible_snapshot_falls_back_to_replay ... ok
+test publish_load_roundtrip_matches_journal ... ok
+test failed_publication_keeps_prior_snapshot_and_journal ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/spine.rs (target/debug/deps/spine-136949e2eb09ba41)
+
+running 13 tests
+test byte_cap_bounds_ring_and_oversize_events_are_marked_dropped ... ok
+test close_lifecycle_high_water_and_single_session ... ok
+test control_is_observed_independently_of_bulk_and_reaches_every_subscriber ... ok
+test control_overflow_fanout_is_atomic_when_only_one_subscriber_is_full ... ok
+test foreign_tokens_and_sessions_are_rejected ... ok
+test control_signals_stay_responsive_under_bulk_flood ... ok
+test marker_pressure_coalesces_across_holes_and_bridging_normalizes ... ok
+test oversized_rejection_at_full_ring_preserves_combined_cap ... ok
+test mixed_fitting_and_oversized_events_keep_exact_ordered_markers ... ok
+test publisher_never_blocks_and_subscribers_are_isolated ... ok
+test terminal_sequence_and_bridging_drops_normalize_without_overflow ... ok
+test slow_consumer_allocation_stays_bounded_and_gaps_are_exact ... ok
+test subscriber_limit_and_invalid_limits_are_refused ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/writer.rs (target/debug/deps/writer-656d6b7e92058d51)
+
+running 10 tests
+test every_partial_v2_header_is_rejected_and_unknown_metadata_is_typed ... ok
+test byte_threshold_and_explicit_group_each_sync_once ... ok
+test flushed_record_cannot_fabricate_group_durable ... ok
+test literal_v1_fixture_and_v2_metadata_never_probe_frame_bytes ... ok
+test failed_group_sync_preserves_prior_acknowledged_prefix_and_poisoning ... ok
+test group_receipt_is_opaque_to_application_code ... ok
+test relaxed_thresholds_reopen_and_durable_high_water_are_distinct ... ok
+test facade_create_refuses_orphan_sidecar_and_syncs_namespace ... ok
+test facade_refuses_partial_or_invalid_recovery_evidence ... ok
+test locked_facade_second_writer_preserves_acknowledged_prefix ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_plugin_api-687df4f9e0f2abb8)
+
+running 2 tests
+test tests::protocol_version_is_semver_like ... ok
+test tests::frame_cap_is_exact_protocol_v0_value ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/framing.rs (target/debug/deps/framing-7d8b377ec74e88ee)
+
+running 8 tests
+test handshake_version_order_and_correlation ... ok
+test malformed_and_unknown_fields_use_production_decoder ... ok
+test output_limit_boundary_cumulative_overflow_and_dispatch ... ok
+test real_dispatch_returns_unknown_error_with_exact_id ... ok
+test public_fields_cannot_bypass_encoder_validation ... ok
+test real_incremental_decoder_at_every_split_and_coalesced ... ok
+test exact_cap_and_oversize_are_fail_closed ... ok
+test canonical_json_rpc_roundtrip_all_kinds_and_base64_lengths ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/registry.rs (target/debug/deps/registry-b61ccd386f09dd43)
+
+running 7 tests
+test activate_commits_and_unregister_disposes_reverse ... ok
+test name_collision_disposes_staged_and_keeps_owner ... ok
+test partial_activation_rolls_back_without_ghosts ... ok
+test failed_activation_kills_started_children_reverse ... ok
+test manifest_shape_refused_before_any_activation ... ok
+test disposal_failure_removes_ghosts_and_reports_provenance ... ok
+test double_activation_is_refused_without_orphans ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_test_support-b728e9893b4e76cc)
+
+running 6 tests
+test model::tests::streaming_success_and_clock_wait ... ok
+test model::tests::cancellation_and_transport_death_are_terminal ... ok
+test persistence::tests::failed_sync_does_not_acknowledge_and_fault_is_one_shot ... ok
+test persistence::tests::append_failure_and_partial_tail_reproduce_without_touching_disk ... ok
+test clock::tests::deadlines_are_explicit_and_overflow_is_atomic ... ok
+test model::tests::rejects_invalid_and_oversized_scripts ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/bin/fixture-child.rs (target/debug/deps/eve_fixture_child-be26a005bd0c2b82)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/scenarios.rs (target/debug/deps/scenarios-1510544583b3d660)
+
+running 4 tests
+test scripted_stream_and_persistence_faults_replay_identically ... ok
+test clock_model_and_store_recover_after_crash_without_sleeps ... ok
+test spawn_validation_and_drop_cleanup ... ok
+test subprocess_stream_cancel_and_death_are_acknowledgement_driven ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_tui-7a2d1f939faa12c6)
+
+running 1 test
+test tests::frontend_name_is_stable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_plugin_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_test_support
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_tui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ echo 'PASS test'
+PASS test
++ for name in fmt check clippy test msrv
++ gate msrv
++ case "$1" in
++ run msrv cargo +1.75.0 check --workspace --locked --offline
++ local name=msrv status
++ shift
++ echo 'GATE msrv (deadline 120s + 5s kill grace)'
+GATE msrv (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo +1.75.0 check --workspace --locked --offline
+    Finished dev [unoptimized + debuginfo] target(s) in 0.11s
++ echo 'PASS msrv'
+PASS msrv

@@ -1,0 +1,27 @@
+# Twenty echo-fallback exchanges on the fullscreen surface: history
+# reaches past the 24-row window, so the transcript carries the
+# scrollbar in its right column (the track ends and the thumb).
+wisp: echo: scroll check number 11 (run wisp login for live chat)                ↑
+you: scroll check number 12                                                    ║
+wisp: echo: scroll check number 12 (run wisp login for live chat)                ║
+you: scroll check number 13                                                    ║
+wisp: echo: scroll check number 13 (run wisp login for live chat)                ║
+you: scroll check number 14                                                    ║
+wisp: echo: scroll check number 14 (run wisp login for live chat)                ║
+you: scroll check number 15                                                    ║
+wisp: echo: scroll check number 15 (run wisp login for live chat)                █
+you: scroll check number 16                                                    █
+wisp: echo: scroll check number 16 (run wisp login for live chat)                █
+you: scroll check number 17                                                    █
+wisp: echo: scroll check number 17 (run wisp login for live chat)                █
+you: scroll check number 18                                                    ║
+wisp: echo: scroll check number 18 (run wisp login for live chat)                ║
+you: scroll check number 19                                                    ║
+wisp: echo: scroll check number 19 (run wisp login for live chat)                ║
+you: scroll check number 20                                                    ║
+wisp: echo: scroll check number 20 (run wisp login for live chat)                ↓
+┌──────────────────────────────────────────────────────────────────────────────┐
+│Ask anything…  ·  / for commands  ·  Enter to send                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+~/project · (main)
+trust undecided · policy allow+destructive-ask · echo/local

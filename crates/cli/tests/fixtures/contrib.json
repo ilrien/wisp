@@ -1,0 +1,6 @@
+[
+  {"owner":"echo-tool","name":"summary","kind":"panel","title":"Lint Panel","body":"<script>window.__wispXss=1</script>0 warnings"},
+  {"owner":"echo-tool","name":"badge","kind":"status-item","title":"Lint: OK","body":"clean"},
+  {"owner":"echo-tool","name":"ask","kind":"prompt-widget","title":"Prompt Widget","body":"ungranted"},
+  {"owner":"echo-tool","name":"future","kind":"custom-html","title":"Future Widget","body":"<b>bad</b>"}
+]

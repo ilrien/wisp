@@ -1,0 +1,35 @@
+# The shipped binary's own frame with no live provider, in a project
+# that has an AGENTS.md: the echo fallback answers, and it quotes the
+# operator's request. The provider's envelope and the project's own
+# docs are not in the transcript — they are the provider's context,
+# not the operator's words.
+┌ wisp 0.1.0 ───────────────────────────────────────────────────────────────────────────────────────┐
+│ ask how to use or extend Wisp — it explains its own features                                      │
+│ model  no provider yet — run `wisp login <provider>` for a real AI                                │
+│ keys   type to prompt · / commands · Tab completes · ↑/↓ pick · Ctrl+L model · Ctrl+O help ·     │
+│        Ctrl+T expand · Ctrl+D leaves · `y`/`n` approves                                          │
+│ note   Wisp is not a sandbox — run untrusted repos in a container                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+you: hello there
+wisp: echo: hello there (run wisp login for live chat)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Ask anything…  ·  / for commands  ·  Enter to send                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+~/project · (main)
+trust undecided · policy allow+destructive-ask · echo/local

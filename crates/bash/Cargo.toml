@@ -1,0 +1,27 @@
+[package]
+name = "bash"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.wisp-audit]
+unsafe-exception = "setsid/killpg are isolated in the Unix process-group cleanup path"
+
+[dependencies]
+rustix = { version = "1.1.5", features = ["process", "fs"] }
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+libc = "0.2"
+
+[dev-dependencies]
+supervise = { path = "../supervise" }
+conformance = { path = "../conformance" }
+
+[[bin]]
+name = "wisp-bash"
+path = "src/main.rs"

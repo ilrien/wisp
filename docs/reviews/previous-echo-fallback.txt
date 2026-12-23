@@ -1,0 +1,36 @@
+# The previous binary's own frame under the echo fallback, in a
+# project that has an AGENTS.md: the echo quoted the whole
+# provider-bound context, so the operator's transcript carried the
+# provider's envelope and the project's own rules. Captured from the
+# binary built at 2615f6de, the commit before the fix; the current
+# binary's frame is docs/reviews/live-echo-fallback.txt.
+┌ wisp 0.1.0 ───────────────────────────────────────────────────────────────────────────────────────┐
+│ ask how to use or extend Wisp — it explains its own features                                      │
+│ model  no provider yet — run `wisp login <provider>` for a real AI                                │
+│ keys   type to prompt · / commands · Tab completes · ↑/↓ pick · Ctrl+L model · Ctrl+O help ·     │
+│        Ctrl+T expand · Ctrl+D leaves · `y`/`n` approves                                          │
+│ note   Wisp is not a sandbox — run untrusted repos in a container                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+you: hello there
+wisp: echo: <project-docs>
+<doc name="AGENTS.md"># Project rules
+
+- Use tabs always.
+- Be brief in the answer.
+</doc>
+</project-docs>
+
+hello there (run wisp login for live chat)
+
+
+
+
+
+
+
+
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Ask anything…  ·  / for commands  ·  Enter to send                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+~/project · (main)
+trust undecided · policy allow+destructive-ask · echo/local

@@ -1,0 +1,51 @@
+{
+  "bundle": "default",
+  "abi": "v0",
+  "members": [
+    {
+      "name": "core",
+      "crate": "corelib",
+      "version": "0.1.0",
+      "kind": "library"
+    },
+    {
+      "name": "fs",
+      "crate": "fs",
+      "binary": "wisp-fs",
+      "version": "0.1.0",
+      "kind": "subprocess",
+      "args": ["<root>"],
+      "methods": ["fs/read", "fs/list", "fs/write", "fs/edit"]
+    },
+    {
+      "name": "bash",
+      "crate": "bash",
+      "binary": "wisp-bash",
+      "version": "0.1.0",
+      "kind": "subprocess",
+      "args": [],
+      "methods": ["bash/run"]
+    },
+    {
+      "name": "git",
+      "crate": "git",
+      "binary": "wisp-git",
+      "version": "0.1.0",
+      "kind": "subprocess",
+      "args": ["<git-binary>"],
+      "methods": ["git/status", "git/diff", "git/log"]
+    },
+    {
+      "name": "provider",
+      "crate": "provider",
+      "version": "0.1.0",
+      "kind": "library"
+    },
+    {
+      "name": "skills",
+      "crate": "skills",
+      "version": "0.1.0",
+      "kind": "library"
+    }
+  ]
+}

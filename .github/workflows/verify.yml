@@ -1,0 +1,50 @@
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.97.1
+          rustup toolchain install 1.95 --profile minimal
+          rustup target add wasm32-unknown-unknown
+          rustup component add rust-src
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Run the workspace gates (fmt, check, clippy, msrv, lints)
+        run: |
+          bash scripts/verify.sh fmt
+          bash scripts/verify.sh check
+          bash scripts/verify.sh clippy
+          bash scripts/verify.sh msrv
+          bash scripts/verify.sh lints
+
+      - name: Prepare runner sandbox and git identity
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo git config --system user.email "ci@wisp.invalid"
+          sudo git config --system user.name "Wisp CI"
+
+      # Ledger-attribution probes are skipped on the fresh-history root: the
+      # pre-takeover commits they cite no longer resolve (see test-gates.sh).
+      - name: Run the negative gate fixtures
+        run: bash scripts/test-gates.sh

@@ -1,0 +1,15 @@
+[package]
+name = "skills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pluginapi = { path = "../pluginapi" }
+corelib = { path = "../corelib" }
+rustix = { version = "1.1.5", features = ["process"] }

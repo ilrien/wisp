@@ -1,0 +1,10 @@
+1490312f4bc9cb008d0ddc1add278fbb19eeeffd9c7f6afd8b3b95ab54b499a7  ../../../../crates/pluginapi/src/approval.rs
+7525dbb5497d2ffcdabe52a67fe7ef11f16a75fef3809475047575073d9ed06d  ../../../../crates/pluginapi/src/registry.rs
+d2ba3ffa16404f975a97e472564f260ead4c42f5aa5499160115972824352e27  ../../../../crates/pluginapi/src/json.rs
+733cae2a4c150730daf51b54c8383f70807f4ed853e40217fe58a648c76d3acd  ../../../../crates/pluginapi/src/lib.rs
+e723f65bf1f8cc9fe5293869bafa15987f4c9ab3d3b1d34ec52f3c66402aa264  ../../../../crates/pluginapi/tests/approval.rs
+a5630490b711b8ba9d1837abb80964447a88a885d2d2fe5d8c014e3de4921da6  ../../../../docs/design/tool-approval-v0.md
+31ee8516535d735d91fbad718091923d5c1fbe2abdf54bb884b3fcae9864d007  ../eve18-review.md
+13c3876963a1ddfff791ec4b69767e21dc102df729307a3b3910c1524eb5b863  ../eve18-validation.md
+b0add121c790310215db2430c66fea296c72a2ab57492c2ebb315c5c2465ce55  gates.log
+5ae8bc4f5e9dc6bef7b96f81858c9231ca7f2f93aa77d56ef8c309f4c3e71a83  gates-traced.log

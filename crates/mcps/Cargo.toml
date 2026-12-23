@@ -1,0 +1,22 @@
+[package]
+name = "mcps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.wisp-audit]
+unsafe-exception = "setsid/killpg are isolated in the stdio process-group cleanup path"
+
+[dependencies]
+rustix = { version = "1.1.5", features = ["process"] }
+pluginapi = { path = "../pluginapi" }
+provider = { path = "../provider" }
+libc = "0.2"
+
+[dev-dependencies]
+corelib = { path = "../corelib" }

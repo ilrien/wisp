@@ -1,0 +1,10 @@
+── seeding a real session: 120 turns ──
+
+── measuring the whole session (no provider, no network) ──
+would send 240 frame(s), 3599 KB, in one request to subq/subq-savant-latest
+recall · 1 request · 240 frame(s) #2-#598 · 3599 KB · no chunking, no retrieval, no summary · subq/subq-savant-latest
+
+── offline measurement only ──
+This is what the judges' criterion 1 is about: the size above is the
+whole session, and it goes out as ONE request. Re-run with --live and a
+stored SubQ key (`wisp login subq`) to see the answer and its receipt.

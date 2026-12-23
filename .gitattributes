@@ -1,0 +1,123 @@
+* filter=secrets
+*.png -filter
+*.PNG -filter
+*.jpg -filter
+*.JPG -filter
+*.jpeg -filter
+*.JPEG -filter
+*.gif -filter
+*.GIF -filter
+*.webp -filter
+*.WEBP -filter
+*.avif -filter
+*.bmp -filter
+*.tiff -filter
+*.tif -filter
+*.ico -filter
+*.ICO -filter
+*.heic -filter
+*.psd -filter
+*.mp4 -filter
+*.mov -filter
+*.mkv -filter
+*.webm -filter
+*.avi -filter
+*.mp3 -filter
+*.wav -filter
+*.flac -filter
+*.ogg -filter
+*.m4a -filter
+*.zip -filter
+*.gz -filter
+*.tgz -filter
+*.bz2 -filter
+*.xz -filter
+*.7z -filter
+*.tar -filter
+*.zst -filter
+*.pdf -filter
+*.wasm -filter
+*.so -filter
+*.dylib -filter
+*.dll -filter
+*.exe -filter
+*.bin -filter
+*.o -filter
+*.a -filter
+*.class -filter
+*.jar -filter
+*.pyc -filter
+*.sqlite -filter
+*.db -filter
+**/*.env filter=secrets diff=secrets merge=secrets
+**/*.env.* filter=secrets diff=secrets merge=secrets
+**/data/keys/*.age filter=secrets diff=secrets merge=secrets
+**/keys.archive/*.age filter=secrets diff=secrets merge=secrets
+**/keys/*.age filter=secrets diff=secrets merge=secrets
+**/secrets/** filter=secrets diff=secrets merge=secrets
+*.key filter=secrets diff=secrets merge=secrets
+*.pem filter=secrets diff=secrets merge=secrets
+affiliate/.env.credentials.md filter=secrets diff=secrets merge=secrets
+apis/services/auth-api/.env.dev filter=secrets diff=secrets merge=secrets
+apis/services/billing-api/.env.dev filter=secrets diff=secrets merge=secrets
+apis/services/email-api/.env.dev filter=secrets diff=secrets merge=secrets
+config/creds.json filter=secrets diff=secrets merge=secrets
+config/licenses.json filter=secrets diff=secrets merge=secrets
+config/licenses.test.json filter=secrets diff=secrets merge=secrets
+config/services.json filter=secrets diff=secrets merge=secrets
+config/services.test.json filter=secrets diff=secrets merge=secrets
+conversation-*.html filter=secrets diff=secrets merge=secrets
+conversation-*.json filter=secrets diff=secrets merge=secrets
+conversation-*.md filter=secrets diff=secrets merge=secrets
+conversation-*.txt filter=secrets diff=secrets merge=secrets
+creds.json filter=secrets diff=secrets merge=secrets
+keys.json filter=secrets diff=secrets merge=secrets
+oauth-client.json filter=secrets diff=secrets merge=secrets
+pi-session-*.html filter=secrets diff=secrets merge=secrets
+pi-session-*.json filter=secrets diff=secrets merge=secrets
+pi-session-*.md filter=secrets diff=secrets merge=secrets
+pi-session-*.txt filter=secrets diff=secrets merge=secrets
+plan/pages/snapshots/*.json filter=secrets diff=secrets merge=secrets
+plan/pages/templates/*.json filter=secrets diff=secrets merge=secrets
+rollout-*.json filter=secrets diff=secrets merge=secrets
+rollout-*.jsonl filter=secrets diff=secrets merge=secrets
+test_secret.txt filter=secrets diff=secrets merge=secrets
+trajectory-*.html filter=secrets diff=secrets merge=secrets
+trajectory-*.json filter=secrets diff=secrets merge=secrets
+trajectory-*.md filter=secrets diff=secrets merge=secrets
+trajectory-*.txt filter=secrets diff=secrets merge=secrets
+web/ai-hub/src/lib/data/promo-codes.json filter=secrets diff=secrets merge=secrets
+web/ai-hub/src/lib/data/voucher-research.json filter=secrets diff=secrets merge=secrets
+*.dll -filter
+*.dylib -filter
+*.events.jsonl -filter
+*.exe -filter
+*.gif -filter
+*.ico -filter
+*.jpeg -filter
+*.jpg -filter
+*.o -filter
+*.otf -filter
+*.png -filter
+*.pub -filter
+*.so -filter
+*.svg -filter
+*.ttf -filter
+*.woff -filter
+*.woff2 -filter
+Cargo.lock -filter
+Cargo.toml -filter
+clippy.toml -filter
+deny.toml -filter
+events.jsonl -filter
+flake.lock -filter
+flake.nix -filter
+rust-toolchain.toml -filter
+rustfmt.toml -filter
+state/events/*.jsonl -filter
+# --- vendored dependency sources are byte-exact inputs ---
+# Cargo verifies every vendored file against .cargo-checksum.json, so a
+# clean/smudge filter that rewrites them (for example the host's `secrets`
+# filter on *.pem) makes a fresh checkout fail to build. Exempt vendor/ so
+# checkout is byte-identical to the recorded checksums.
+vendor/** -filter -diff -merge

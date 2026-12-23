@@ -1,0 +1,27 @@
+[package]
+name = "wisp-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# Pixels-only rule: the view model is borrowed from the crate that owns
+# it. No journal, lock, quota, provider or dispatch state is reachable
+# from here — those stay behind `wisp-core`. The workbench crate that
+# once shared this crate's neighbour slot was retired on 2026-Q? per
+# `docs/design/web-retirement.md`, so a terminal binary does not claim
+# to depend on the web.
+wisp-frontend = { path = "../wisp-frontend" }
+ratatui = "0.29"
+crossterm = "0.28.1"
+# Display widths, so the cursor and the height count agree with what is
+# drawn. The view never byte-slices.
+unicode-width = "0.2"
+
+[lints]
+workspace = true
+[[example]]
+name = "styles_probe"
+path = "examples/styles_probe.rs"

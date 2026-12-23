@@ -1,0 +1,11 @@
+1f6f09f7534e89cb030639156c2646168d73cb947da77e73ab32edf99cc4d15f  ../../../../crates/supervise/src/lib.rs
+5709231ff264dd0e513aa758d786219b8b5d0123270b39d9d28b189f263499db  ../../../../crates/supervise/src/bin/fixture-plugin.rs
+2a98881b94cac02646443e64b3b06835614156e9d4d12f35dfc13d88d194508d  ../../../../crates/supervise/Cargo.toml
+81a9c853fd1305c55d8ea7babb3b40f33b1b2d261246f832f2ff1418e78cca84  ../../../../crates/supervise/tests/supervise.rs
+f8ef168c744b10c74e32866b03d161d9cfd58605d9038419ad9af16e5267638a  ../../../../Cargo.toml
+c69ad60ec3d02488ca5fdf9ae7abdf21a10ba54addcb147322309db5f96b0d69  ../../../../Cargo.lock
+293367ec85c07bcfc1d856cc2ca0a0cb83f04d001f55749e5b257922eb6c96be  ../../../../docs/design/subprocess-supervision-v0.md
+5625a0e2c77d59e1bd0178e63e5531b669ee8dca22d365bf5c69a8d45d362ac0  ../eve16-review.md
+aceb0dfdec6378cf1315a417ca9237b06f0cd90acda959ee0acf0e311d66ce57  ../eve16-validation.md
+d5f547af247851be89684f9a26573037e22d61bd661f9352a4fd8ebc745778d9  gates.log
+1f97249427c31d1bece5cdbd0b580d8743dbd935a210335434dc2fc08b1f2ed2  gates-traced.log

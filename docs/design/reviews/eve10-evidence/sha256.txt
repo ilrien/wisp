@@ -1,0 +1,13 @@
+4b668c8d0e5173244bf45e97dc34e8ea4df6621a4c8ecd897c6e764782a3e6c3  ../../../../crates/corelib/src/segments.rs
+a665ad258211ae4935f7278ed2c1cf58af3da606810c05ba82566113c5d07193  ../../../../crates/corelib/src/journal.rs
+217d78bc71337f1d0c948947d6eeb5ea612c374fc84921a3e2ae184f814abd4f  ../../../../crates/corelib/src/writer.rs
+59e03595d3d5df302ad9264af717501100a52a714265fec50f4e896f65fdb239  ../../../../crates/corelib/src/lib.rs
+d5f09fcf4bf600b23fc9434140b5e5037ae4acd9c5acebbf4e30c6f57c03f2a8  ../../../../crates/corelib/tests/segments.rs
+d0797b35277d032a6433b01e834be3e7405f6fd9bc6b15ea8a212a6db2fdd08e  ../../../../Cargo.lock
+b08d7dfd3271c9b713ae96145657476af8304a3cdda18806f736b473ff3e797a  ../../../../Cargo.toml
+49613b6a497aeee676f9be97cce565463c937a2415d6d12270b9a338088b5a5e  ../../../../docs/design/segment-rollover-v0.md
+5abe5bb6f1136e98dfc398d6a404b613273b51a523624c45800988165b13faa3  ../eve10-review.md
+85ffde846309c5639213786b282b941dce27308d7aed6aef02dde531a73b436c  ../eve10-review-round2.md
+a595419f0016977e9e9d182e56865c77212b21ade77dfded17641f768214bd3b  ../eve10-validation.md
+f935446278fb948db5a191f6699edf7e71dd3c2d1277ed7eb20ec6ceb6e2db79  gates.log
+7c9ff6bc4e40d4faaa22931a8e98030686b56e69d4ec2672e9bafe91f4d0c66f  gates-traced.log

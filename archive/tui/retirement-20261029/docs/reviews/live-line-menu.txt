@@ -1,0 +1,30 @@
+╭─ wisp 0.1.0 ──────────────────────────────────────────────────────────────────────────────────────╮
+│ ask how to use or extend Wisp — it explains its own features                                      │
+│ model  openai/mock-model is live · /model switches                                               │
+│ keys   type to prompt · / commands · Tab completes · ↑ history · Esc interrupts a turn · /quit   │
+│        or Ctrl+D to leave · `y`/`n` approves                                                     │
+│ note   Wisp is not a sandbox — run untrusted repos in a container                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+wisp> /
+┌ commands · 28 of 39 ─────────────────────────────────────────────────────────────────┐
+│ /cancel      /checkpoint  /compact     /continue    /copy        /diff        /docs  │
+│ /edit        /export      /fanout      /fork        /goal        /h           /help  │
+│ /hotkeys     /import      /loadout     /login       /mcp         /model       /name  │
+│ /new         /policy      /quit        /reload      /report      /restore     /resume│
+│ … +11 more                                                                           │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

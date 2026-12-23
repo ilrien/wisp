@@ -1,0 +1,9 @@
+{
+  "name": "wisp-echo-tool-ts",
+  "version": "0.1.0",
+  "description": "Minimal Wisp v0 plugin starter (Node.js built-ins only)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0"
+  }
+}

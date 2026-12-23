@@ -1,0 +1,23 @@
+[package]
+name = "pluginwasm"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+wasmtime = { version = "=48.0.2", default-features = false, features = ["std", "runtime", "component-model", "cranelift"] }
+looplib = { path = "../looplib" }
+
+[build-dependencies]
+wit-component = "0.259"
+
+[dev-dependencies]
+wit-component = "0.259"
+wasm-encoder = "=0.259.0"
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+
+[lints]
+workspace = true

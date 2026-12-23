@@ -1,0 +1,30 @@
+╭─ wisp 0.1.0 ──────────────────────────────────────────────────────────────────╮
+│ ask how to use or extend Wisp — it explains its own features                  │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ model       no provider yet — run `wisp login <provider>` for a real AI       │
+│ context     AGENTS.md                                                        │
+│ commands    35 · /help lists them                                            │
+│ extensions  none                                                             │
+│ trust       undecided                                                        │
+│ policy      allow                                                            │
+│ keys        type to prompt · / commands · Tab/Enter picks · ↑/↓ picks ·      │
+│             Ctrl+C clears · /quit or Ctrl+D exits · `y`/`n` approves         │
+│ note        Wisp is not a sandbox — run untrusted repos in a container        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+^C
+wisp> hello there
+echo: hello there (run `wisp login` for live chat)
+wisp>
+
+
+
+
+
+
+
+
+
+
+
+
+

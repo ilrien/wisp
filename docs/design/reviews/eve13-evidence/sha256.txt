@@ -1,0 +1,11 @@
+86a505803929f8a911653bcbff16f3b40f963319142d6c950553b356b079f7a6  ../../../../crates/corelib/src/snapshots.rs
+22cb948c28128e0c7f567ebca1800b67b8304a7a4623092300e20cda722acafa  ../../../../crates/corelib/src/segments.rs
+f8d8d705b95661ea0d641ea564c79053dbc451eb6bc6b6e843774f88e7f13698  ../../../../crates/corelib/src/lib.rs
+3fa09c988eb611604c8d464ccebb4af1d44f16d356bc4fdc99d31a9db2d52751  ../../../../crates/corelib/tests/snapshots.rs
+d0797b35277d032a6433b01e834be3e7405f6fd9bc6b15ea8a212a6db2fdd08e  ../../../../Cargo.lock
+b08d7dfd3271c9b713ae96145657476af8304a3cdda18806f736b473ff3e797a  ../../../../Cargo.toml
+9dec078986d61e3dc51e9c2a2fa095e057ce8164b5af0205abba286ce197ea3a  ../../../../docs/design/core-snapshots-v0.md
+8efb6df308923371a5d32d368977ebb3bbd9264add024cffe2063dad19a85514  ../eve13-review.md
+c3002fdd41f4d4fe60279f153073afe99f93890b3589f24644848344a8f18173  ../eve13-validation.md
+0e14174d713d958765757404f753f672c987ab233e4dc95c168f6b1f9799fa7b  gates.log
+e2593e1e0f52839399b79c9b6f1cdb8ad74de548acd2bb24cf3afdc1c9c3b7a5  gates-traced.log

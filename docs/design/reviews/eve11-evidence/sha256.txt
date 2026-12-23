@@ -1,0 +1,12 @@
+1efe63e8956c8708e02f7d66b8bdc68318230aa19cb0012c62c7c39b0d088858  ../../../../crates/corelib/src/quota.rs
+665d1ea82b627d2b8230a79e9fcdd6802f92fa643d90fde45d1924f8345fa5e5  ../../../../crates/corelib/src/segments.rs
+465eebd4873dce8cfd9e3a0e904c25bd63ecf2c3925e2ea1d29797a22c4e1b17  ../../../../crates/corelib/src/writer.rs
+4dd33bd21a85a80a9c505c90695c4d10b1dd1530d0affaae9a9e1cc07a151776  ../../../../crates/corelib/src/lib.rs
+cca85bf3ffa6eea4ede3ab3134081f2c1b52688b046f8a2ee579eb865e34f59f  ../../../../crates/corelib/tests/quota.rs
+d0797b35277d032a6433b01e834be3e7405f6fd9bc6b15ea8a212a6db2fdd08e  ../../../../Cargo.lock
+b08d7dfd3271c9b713ae96145657476af8304a3cdda18806f736b473ff3e797a  ../../../../Cargo.toml
+9ec47c2b1aade1424be29b45b5d0901b79d0ccf6ee8c713b930f67c5b65d21d7  ../../../../docs/design/quota-accounting-v0.md
+8a9e9981e2e4ac68d7f31b0de44d6f41d7f147ecdf8df194dbc894d30d54e314  ../eve11-review.md
+3e2f7d8fe635a0e968b743ac49b21b87a19c2b658b413fdf8ba0c5def0811ccc  ../eve11-validation.md
+7dbd9b3b3c9047792adcbd6225d3f9f5f3f653601b0a37bea5bd9cda9323d148  gates.log
+97f9ac2bf873ed4778cd360fe2c2563d46b019145d4834cdea556e39caca0d31  gates-traced.log

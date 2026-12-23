@@ -1,0 +1,17 @@
+d4cccbdfa74731293488b41772162bdef13ff2d3716a02b5f0c89d7fc81012ed  ../../../../crates/corelib/src/journal.rs
+0e89ffcd8386100e4ce552b5949fb8f76b62e05bae56d9b26b5f33f014a7ae83  ../../../../crates/corelib/src/writer.rs
+8e6e127fba6a0ba77d1c89d08f254601a41c96763d7296f7c8f55a8572909e76  ../../../../crates/corelib/src/lock.rs
+268fe025c464db621b3adebfa7a76c1c7e76468f366463c3b6ee38431d87d19a  ../../../../crates/corelib/src/lib.rs
+59dcd289b19b3da1737a27be32703f38d96c9b7690ad107008617dea250ddb43  ../../../../crates/corelib/Cargo.toml
+5f5a257589acd8d9fd0cbf8ee6d30d7c5cf88ed2da2e2b509a2283eecb0e0fb6  ../../../../crates/corelib/tests/writer.rs
+7a3587944f057bed8c9e0648f98673ddbcbe8d45329b67063794e0b8a37140a0  ../../../../crates/corelib/tests/recovery.rs
+62854a5f8d3032a59ae4dd5e3ff1a0bade33279e7fa14e8429b1280bb0f4fd05  ../../../../crates/corelib/tests/journal.rs
+d0797b35277d032a6433b01e834be3e7405f6fd9bc6b15ea8a212a6db2fdd08e  ../../../../Cargo.lock
+b08d7dfd3271c9b713ae96145657476af8304a3cdda18806f736b473ff3e797a  ../../../../Cargo.toml
+f730e5124933abafffa34141dd0b2d64e6dc7e9445988d22ba4bff79a79e3918  ../../../../docs/design/session-writer-v0.md
+dbd0eacfc1aaabd6e3ec90522cb6fa772881ebdcf812ec16521387ebe5350d98  ../eve09-review.md
+a96233be2d150fd83a50fcc7ba970693e92bff6c657f85f3be02ad7e93c23130  ../eve09-review-round2.md
+7c73eabfd17c0e0ced32b9b9c44f7a14929233a0193996d8a60f26989d176065  ../eve09-review-round3.md
+b08edd57bc9a1104912d5d487e3d3ff2911835669453e31432b83eee33582410  ../eve09-validation.md
+4463cd705b7c9aa0d80064d93bb7590b2b030444e0ccf2142e7f1728f5d80e52  gates.log
+99f28e384dd8d7392aa8f2b0902fa5cffc2fc0f9b04977087007b36c07eefc7b  gates-traced.log

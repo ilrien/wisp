@@ -1,0 +1,44 @@
+[package]
+name = "corelib"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+fs2 = "=0.4.3"
+
+# The pty proof in `tests/copy_seam_pty.rs` needs the glibc
+# `openpty` symbol, which the vendored `libc` does not export
+# for `target_env = "gnu"`. The seam itself is pure safe Rust;
+# the only `unsafe` in this crate is the four libc calls in that
+# one test module, and the test file's header documents the
+# scope. The workspace `unsafe_code = "forbid"` is overridden
+# here per crate, which is the documented lint-hierarchy
+# escape hatch: crate-level lints are more specific than
+# workspace-level lints, and `forbid` only blocks inner-attribute
+# overrides, not outer-scope ones.
+[lints.rust]
+# A package's `[lints]` table REPLACES `[workspace.lints]` for that
+# package — Cargo has no per-lint merge. So the two workspace levels this
+# crate must keep are restated beside the one it cannot inherit, and
+# `scripts/check-crate-lints.sh` fails when a restating crate drops a
+# workspace lint key, which is what makes the restatement safe to keep.
+#
+# `unsafe_code` is the level that cannot be inherited: the glibc `openpty`
+# binding in `tests/copy_seam_pty.rs` is the only `unsafe` in this crate,
+# and `[lints] workspace = true` here does not compile that test — the
+# workspace `forbid` reaches it as `-F unsafe_code`, which no in-file
+# `#![allow]` can lift. Verified: that manifest fails
+# `cargo check -p core --test copy_seam_pty` with "usage of an
+# `unsafe` block" at copy_seam_pty.rs:81, :98 and :99.
+missing_debug_implementations = "warn"
+unsafe_code = "allow"
+
+# The clippy level follows the same rule and belongs in the clippy table.
+# Restating it under `[lints.rust]` instead emits rustc's
+# `renamed_and_removed_lints` deprecation on every build of this crate,
+# because `unwrap_used` is a clippy lint and rustc does not know the name.
+[lints.clippy]
+unwrap_used = "deny"

@@ -1,0 +1,95 @@
+# GitHub-inspired dark high-contrast theme — a dark semantic theme
+# for terminals that want GitHub's dark, high-contrast feel.
+#
+# The palette is GitHub's *dark high contrast* one: a near-black canvas
+# (#0a0c10), white text (#ffffff), muted secondary text (#bdc4cc), and
+# bright accents — blue #71b7ff, green #72f088, red #ff9492, yellow
+# #f0b72f, purple #d2a8ff. Those hexes are the reference, not the
+# palette: a terminal has sixteen named colours and no more, so every
+# role below is the nearest of them.
+#
+# The canvas is the terminal's own ground — nothing paints it — so
+# every role is a bright foreground on it. The fields are the ones that
+# must read as a field, and they are the colours, not the greys: the
+# operator's message (a block, not a tag), the approval question, and
+# the palette's selected and destructive rows. The operator's field is
+# GitHub's *inset* canvas, a step below the page, not a mid grey: a
+# grey band would put the frame's dullest colour on the one row that
+# repeats.
+#
+# Grammar: one `role = { key = value, ... }` per line.
+# Keys: bold, italic, dim, underline, reverse (true/false), fg, bg.
+# Colors: black red green yellow blue magenta cyan white gray darkgray
+#         lightred lightgreen lightyellow lightblue lightmagenta lightcyan
+#         reset (the terminal's own default — "no color at all")
+#
+# `fg`/`bg` are per-field overlays: a role that omits the key keeps
+# the color above. `reset` is the escape that removes one, so a
+# monochrome theme can say `fg = "reset"` where a theme would
+# otherwise just leave the key out and inherit this file's colors.
+#
+# Every role the renderer knows is named below. A role this file does
+# not mention inherits the default table's colour, and an inherited
+# colour is a colour this theme did not choose.
+
+# Transcript — the operator's own words wear GitHub's accent, the
+# assistant's are the plain foreground, and the system's are GitHub's
+# muted grey: the three are told apart by hue and by weight, and the
+# operator's message is still a block, because the field under it is
+# there even where the colour would do.
+#
+# The field is GitHub's *inset* canvas, not a grey slab: black on a
+# dark ground is a step below the canvas, the way GitHub's own user
+# panel is a step below its page. A mid grey would read as grey —
+# the transcript would be a wall of it — and the operator's message
+# is the one row that repeats.
+user = { bold = true, fg = "lightblue", bg = "black" }
+assistant = { fg = "white" }
+system = { italic = true, fg = "gray" }
+# The call's row is part of the transcript, so it is named here too:
+# left unnamed it would inherit the default table's cyan. The accent
+# marks what is interactive: a call in flight, and the operator's own
+# words.
+call = { fg = "lightblue" }
+
+# Feedback banners — danger red and attention yellow, both on the
+# banner's own field below.
+error = { bold = true, fg = "lightred" }
+cancelled = { bold = true, italic = true, fg = "yellow" }
+
+# Tool status row — running/done/failed each get their own colour, so
+# a glance at the tool row tells you the state without reading.
+# Running is the accent blue, done is success green, failed is danger
+# red: the three are the palette's own semantics, not decoration.
+tool_running = { bold = true, fg = "lightblue" }
+tool_done = { fg = "lightgreen" }
+tool_failed = { bold = true, fg = "lightred" }
+
+# Approval prompt — the one thing that must stop the operator. Black
+# on the brightest attention yellow is the most legible pair in this
+# file, and `reverse = false` is explicit, not omitted: the overlay
+# merges per-field over the defaults, and the default approval prompt
+# is `reverse`, so omitting the key would inherit it.
+approval_prompt = { reverse = false, bold = true, fg = "black", bg = "lightyellow" }
+
+# Status strip — the strip carries the session's identity and its
+# state, and both are context rather than content: GitHub's muted
+# grey says "this is the frame's furniture".
+status_strip = { fg = "gray" }
+
+# Command palette — the selected row is the accent blue with dark
+# text, GitHub's own selected-row pairing. `reverse = false` is
+# explicit for the same reason the approval prompt's is.
+palette_current = { reverse = false, bold = true, fg = "black", bg = "lightblue" }
+# A destructive row is danger red with dark text: the pair GitHub
+# uses on its own danger buttons, and it stays legible on a terminal
+# whose red is bright.
+palette_destructive = { reverse = false, bold = true, fg = "black", bg = "lightred" }
+# Foreign rows stay quiet with plain grey instead of disappearing.
+palette_foreign = { fg = "gray" }
+
+# Generic banner base — the inset field both banner variants sit on,
+# the same one the operator's message sits on. The colour is what says
+# which notice it is: the danger red or the attention yellow, over the
+# frame's own ground.
+banner = { bold = true, fg = "white", bg = "black" }

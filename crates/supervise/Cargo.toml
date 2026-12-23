@@ -1,0 +1,21 @@
+[package]
+name = "supervise"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies.corelib]
+path = "../corelib"
+version = "0.1.0"
+
+[dependencies.pluginapi]
+path = "../pluginapi"
+version = "0.1.0"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process"] }

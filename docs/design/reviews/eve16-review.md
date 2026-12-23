@@ -1,0 +1,19 @@
+# EVE-16 review — subprocess supervision
+
+**Verdict: OK** — spec, implementation, fixture, tests, and gates agree; all 8 probes hold. **BLOCKERS: none.**
+
+## Verification (spec `docs/design/subprocess-supervision-v0.md`)
+
+1. **Activation** — `lib.rs:409-438`: `is_absolute()` refused pre-spawn; `AlreadyRunning` pre-check in `spawn` and `spawn_supervised`; `children.insert` only on handshake `Ok`, else `kill_and_reap`. Test `activation_is_explicit…` asserts refused-relative + `is_empty()`.
+2. **Sequential calls** — `lib.rs:495-545,975-1040`: `&mut self`, `c-N` ids, `recv_timeout(deadline)`, uncorrelated/handshake/call frames → `Fatal(Malformed)` → `attach_stderr_and_remove` → kill+reap+remove. `Exited` → `reap_removed` (blocking reap); `PluginFailure` returns `Ok(Err)` with no removal. Tests cover echo, unknown-method-keeps-child (`-32601`), `InvalidCall`-never-touches-child, `c-1`/deadline asserts, crash-7 + host-survives.
+3. **Bounded pipes, kill-never-truncate** — `lib.rs:20,23,600-615`: 16-frame channel (backpressure), production `FrameDecoder` 1 MiB cap, stderr last-N ring + truncated flag, `CallOutputBudget::default().charge()` → `CallOutputLimit` + `remove_and_reap` (no truncation). Fixture `oversize-reply` (70 KiB, `fixture-plugin.rs:126-150`) and `stderr-flood` (1 MiB, `:99-109`) prove it; tests assert 4 KiB cap + truncated.
+4. **Bounded restarts, pure backoff** — `lib.rs:69-89,446-489`: `delay_for_attempt` O(1), shift-clamped, `checked_mul→Duration::MAX→min(max)`; 3 unit tests incl. `u32::MAX`. `spawn_supervised` counts `attempts=1+restarts` (test: 3 with `max_restarts:2`), skips retry on `Absolute/AlreadyRunning`, sleeps only on backoff (ZERO in tests). `call()` has no retry loop.
+5. **Shutdown + Drop** — `lib.rs:548-583,671-679`: `shutdown_plugin` idempotent (`was_running:false`), stdin-close → `wait_grace` (1 ms poll, production-only) → kill+reap, `reaped:true`; `shutdown_all` per-id; `Drop` kill + `try_wait` best-effort with doc "prefer shutdown". Tests prove cooperative graceful/0/unkilled vs stubborn killed + idempotence.
+6. **Provenance** — `lib.rs:180-250`: all `Display` arms render `plugin {plugin}: …`; unit test `errors_lead_with_plugin_id` plus integration `starts_with("plugin p-hang:")` / `contains("p-crash")`.
+7. **No sandbox claims** — `lib.rs:1-7`, spec `:88-96`, validation `:10` all explicit **not-a-sandbox** (inherit env/cwd/fds/uid, caps bind host pipes only, kill best-effort). Scoped grep `crates/supervise→sandbox` hits only that disclaimer; repo-wide hits are unrelated research docs.
+8. **No sleeps/timing, bounded, MSRV, lints, orphans (static)** — tests `supervise.rs:1-6` + grep: no `sleep` in tests; fixture parks via `thread::park` (`fixture-plugin.rs:83,87,94,124`), never sleep. Work bounded: 8 KiB chunks, 16 frames, capped rings/budgets, `shutdown_all` clones ids only. MSRV `Cargo.toml:rust-version=1.75`; `pop_first` (1.66+), let-else, `checked_mul` all older; `gates.log` MSRV PASS. `gates.log`: fmt/check/clippy/test/msrv 5/5 PASS, 9/9 supervise + 4/4 unit. By construction no orphans: every success path ends in `shutdown_*`, every failure path kills+reaps unregistered — **live `ps`/suite re-run not performed (no shell tool; supervisor should `cargo test -p wisp-supervise` then check `pgrep -f fixture-plugin` is empty).**
+
+## Notes (P2, non-blocking)
+
+- `eve16-validation.md:19` says "nine modes"; fixture ships 10 (`ok,exit-early,hang-handshake,hang-call,garbage,stderr-flood,exit-on-call,ignore-eof,exit-on-eof,oversize-reply`). Doc count stale.
+- Per-call output budget hardcoded to `CallOutputBudget::default()` (`lib.rs:600`), not via `SuperviseConfig`. Matches spec's 64 KiB; configurability is future work only.

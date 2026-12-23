@@ -1,0 +1,6 @@
+# Pinned toolchain policy (EVE-02): exact stable pin for reproducible local gates.
+# MSRV floor is 1.95 (declared in workspace.package); nightly is never required.
+[toolchain]
+channel = "1.97.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

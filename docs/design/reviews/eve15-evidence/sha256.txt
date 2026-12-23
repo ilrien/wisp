@@ -1,0 +1,11 @@
+97174f7777b0e4e718494e58dbef8951bce334de298c9627a4de0b5a967372be  ../../../../crates/pluginapi/src/registry.rs
+3bd31c8380371a92acc7d07d0314ea029123a4322ac222b6e5f75d59ba5785c2  ../../../../crates/pluginapi/src/lib.rs
+660b1d0c9ef2e15f9abb9f47103fb8527d98c7d4c75ca3291552531c54b7edbe  ../../../../crates/pluginapi/Cargo.toml
+c771a533953feb081d9a475c01f342cc63ee9a2510bc64bd4514cefe7d52abfd  ../../../../crates/pluginapi/tests/registry.rs
+20018155538d839167769b21c2a4f6395ac8e6e69dbe2ddcea47f3b97df423fb  ../../../../Cargo.lock
+b08d7dfd3271c9b713ae96145657476af8304a3cdda18806f736b473ff3e797a  ../../../../Cargo.toml
+503f94673aef695afb48bd789c78e0a7910e30569683a9f288ccfec0fbebc03c  ../../../../docs/design/transactional-registration-v0.md
+d2396f5a0cb829665b831ac2ee23553a53c88f087527f55ffb969e3d287354d6  ../eve15-review.md
+5a431dc4b3e8c34a3bef1a4a83d6b2e86a582b50994485e987f7b1aaa7820005  gates.log
+83e1b00a1142d74f63cae0c388d4d73020f5950c2b7b9a1586f1d896eba6bd55  gates-traced.log
+6b62d7eb8e63141e6bde9e7a8eef538bcc8106c3f4ec194992ac40e801437d08  ../../../../docs/design/reviews/eve15-validation.md

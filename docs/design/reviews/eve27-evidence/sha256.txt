@@ -1,0 +1,11 @@
+ac92308ab8f9d743d29715f96167d5f83f5813235aec7811ecd687b6cfa2d006  ../../provider-subprocess-v0.md
+4e9cd98b6c2ec7e5eb6c59cf759b36e10206d27c7435685b6ea43d7d0002f2ea  ../../../../crates/provider-host/src/lib.rs
+3b4740f1b7226403ec909e9b0570b621ea6a832d02d2eabb0b50a04b8513976f  ../../../../crates/provider-host/src/wire.rs
+e2ddd07224725ed070ea046791cdd77fed0a652f02b9858eda761f2cbe4252ce  ../../../../crates/provider-host/src/bin/fixture-provider.rs
+761858cb91ee73e6c7ba1add26273a4072240ceffe0d368dca60153c2a7e7e96  ../../../../crates/provider-host/Cargo.toml
+8bb870972f9f995269f23b369dc1361110c7fc262b7529ca817665cbcd7c5014  ../../../../crates/provider-host/tests/conformance.rs
+d83d11f76d465b83e5a9ec56ad30a845c3974175c45f62d956bf70e3cb0ab8f9  ../../../../Cargo.toml
+eba0214e457f30ccc14a09e82cf1bd898414f3d4ad03aa17dc7625918a79bc29  ../../../../Cargo.lock
+70af340f54f4b93b8f60596138f3419ab15845129723100be4cbb5c6dab53f65  gates.log
+14aa7f0269f011807f03b22e3cee7e287281418cf72eb6f99b6eae9b2ed5fdf5  gates-traced.log
+4f0f6f9e8f74f61819b3af6d0eacd407a71238d0ccdfbe4d541eba5dc606a1e1  vendor-tree.txt

@@ -1,0 +1,20 @@
+[package]
+name = "fleet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+fs = { path = "../fs" }
+git = { path = "../git" }
+looplib = { path = "../looplib" }
+pluginapi = { path = "../pluginapi" }
+
+[dev-dependencies]
+share = { path = "../share" }

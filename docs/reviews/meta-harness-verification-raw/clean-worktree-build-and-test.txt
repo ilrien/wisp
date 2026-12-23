@@ -1,0 +1,195 @@
+Preparing worktree (detached HEAD ec6b4a9b)
+Updating files:  47% (8671/18365)Updating files:  48% (8816/18365)Updating files:  49% (8999/18365)Updating files:  50% (9183/18365)Updating files:  51% (9367/18365)Updating files:  52% (9550/18365)Updating files:  53% (9734/18365)Updating files:  54% (9918/18365)Updating files:  55% (10101/18365)Updating files:  56% (10285/18365)Updating files:  57% (10469/18365)Updating files:  58% (10652/18365)Updating files:  59% (10836/18365)Updating files:  60% (11019/18365)Updating files:  61% (11203/18365)Updating files:  62% (11387/18365)Updating files:  63% (11570/18365)Updating files:  64% (11754/18365)Updating files:  65% (11938/18365)Updating files:  66% (12121/18365)Updating files:  67% (12305/18365)Updating files:  68% (12489/18365)Updating files:  69% (12672/18365)Updating files:  70% (12856/18365)Updating files:  71% (13040/18365)Updating files:  72% (13223/18365)Updating files:  73% (13407/18365)Updating files:  74% (13591/18365)Updating files:  75% (13774/18365)Updating files:  76% (13958/18365)Updating files:  77% (14142/18365)Updating files:  78% (14325/18365)Updating files:  79% (14509/18365)Updating files:  80% (14692/18365)Updating files:  81% (14876/18365)Updating files:  82% (15060/18365)Updating files:  83% (15243/18365)Updating files:  84% (15427/18365)Updating files:  85% (15611/18365)Updating files:  86% (15794/18365)Updating files:  87% (15978/18365)Updating files:  88% (16162/18365)Updating files:  89% (16345/18365)Updating files:  90% (16529/18365)Updating files:  91% (16713/18365)Updating files:  92% (16896/18365)Updating files:  93% (17080/18365)Updating files:  94% (17264/18365)Updating files:  95% (17447/18365)Updating files:  96% (17631/18365)Updating files:  97% (17815/18365)Updating files:  98% (17998/18365)Updating files:  99% (18182/18365)Updating files: 100% (18365/18365)Updating files: 100% (18365/18365), done.
+HEAD is now at ec6b4a9b License: MIT everywhere (no AGPL)
+[detached HEAD 4613d85d] temporary verification snapshot
+ 168 files changed, 34082 insertions(+), 3523 deletions(-)
+ create mode 100644 crates/cli/src/agents.rs
+ create mode 100644 crates/cli/src/doctor.rs
+ create mode 100644 crates/cli/src/external_auth.rs
+ create mode 100644 crates/cli/src/external_editor.rs
+ create mode 100644 crates/cli/src/memory.rs
+ create mode 100644 crates/cli/src/recovery.rs
+ create mode 100644 crates/cli/src/web.rs
+ create mode 100644 crates/cli/src/web/board.rs
+ create mode 100644 crates/cli/src/web/trace.rs
+ create mode 100644 crates/cli/src/web_state.rs
+ create mode 100644 crates/cli/tests/changes.rs
+ create mode 100644 crates/cli/tests/doctor.rs
+ create mode 100644 crates/cli/tests/web.rs
+ create mode 100644 crates/frontend/src/search.rs
+ delete mode 100644 crates/frontend/tests/resume_fold.rs
+ create mode 100644 crates/provider/src/models.rs
+ create mode 100644 crates/tuilib/src/dusk-116.rgb
+ create mode 100644 crates/tuilib/src/dusk-60.rgb
+ create mode 100755 dist/install-local.sh
+ create mode 100644 dist/web/app.js
+ create mode 100644 dist/web/index.html
+ create mode 100644 dist/web/style.css
+ create mode 100644 docs/art/dusk.md
+ create mode 100644 docs/art/dusk.png
+ create mode 100644 docs/art/wisp-anime-sunset.png
+ create mode 100644 docs/art/wisp-anime.png
+ create mode 100644 docs/art/wisp-hero-v1.png
+ create mode 100644 docs/art/wisp-hero-v3.png
+ create mode 100644 docs/art/wisp-prism.png
+ create mode 100644 docs/design/meta-harness-v0.md
+ create mode 100644 docs/design/web-companion-v0.md
+ create mode 100644 docs/design/web-external-cli-adapters-v0.md
+ create mode 100644 docs/design/web-hosted-boundary-v0.md
+ create mode 100644 docs/reviews/deepseek-harness-tasklist.md
+ create mode 100644 docs/reviews/harness-audit-2026-12-16.md
+ create mode 100644 docs/reviews/web-competitive-audit-2026-12-14.md
+ create mode 100644 docs/reviews/web-execution-tasklist.md
+ create mode 100644 scripts/web-smoke.cjs
+
+tracked-inputs:
+dist/loadout/default.json
+docs/art/wisp-anime-sunset.png
+docs/art/wisp-anime.png
+docs/art/wisp-prism.png
+vendor/cc/src/target/llvm.rs
+
+status-before:
+status-before-exit=0
+
+build:
+   Compiling libc v0.2.189
+   Compiling bitflags v2.13.2
+   Compiling rustix v1.1.5
+   Compiling linux-raw-sys v0.12.1
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.13
+   Compiling dunce v1.0.5
+   Compiling fs_extra v1.3.0
+   Compiling pkg-config v0.3.34
+   Compiling zeroize v1.9.0
+   Compiling log v0.4.34
+   Compiling proc-macro2 v1.0.107
+   Compiling aws-lc-rs v1.18.1
+   Compiling version_check v0.9.5
+   Compiling quote v1.0.47
+   Compiling cfg-if v1.0.5
+   Compiling rustversion v1.0.23
+   Compiling unicode-ident v1.0.26
+   Compiling rustls-pki-types v1.15.1
+   Compiling parking_lot_core v0.9.12
+   Compiling typenum v1.20.1
+   Compiling signal-hook v0.3.18
+   Compiling untrusted v0.9.0
+   Compiling rustls v0.23.45
+   Compiling scopeguard v1.2.0
+   Compiling generic-array v0.14.7
+   Compiling rustix v0.38.44
+   Compiling smallvec v1.16.1
+   Compiling lock_api v0.4.14
+   Compiling equivalent v1.0.2
+   Compiling once_cell v1.21.4
+   Compiling foldhash v0.1.5
+   Compiling webpki-roots v1.0.9
+   Compiling linux-raw-sys v0.4.15
+   Compiling allocator-api2 v0.2.21
+   Compiling subtle v2.6.1
+   Compiling heck v0.5.0
+   Compiling either v1.18.0
+   Compiling paste v1.0.15
+   Compiling webpki-roots v0.26.11
+   Compiling rustls-pemfile v2.2.0
+   Compiling ryu v1.0.23
+   Compiling static_assertions v1.1.0
+   Compiling unicode-width v0.1.14
+   Compiling itoa v1.0.18
+   Compiling unicode-segmentation v1.12.0
+   Compiling indoc v2.0.7
+   Compiling itertools v0.13.0
+   Compiling cassowary v0.3.0
+   Compiling hashbrown v0.15.5
+   Compiling unicode-width v0.2.0
+   Compiling cpufeatures v0.2.17
+   Compiling wisp-tasks v0.1.0 (/tmp/wisp-clean-verify/crates/tasks)
+   Compiling wisp-commands v0.1.0 (/tmp/wisp-clean-verify/crates/commands)
+   Compiling castaway v0.2.4
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling compact_str v0.8.2
+   Compiling lru v0.12.5
+   Compiling digest v0.10.7
+   Compiling syn v2.0.119
+   Compiling fs2 v0.4.3
+   Compiling jobserver v0.1.35
+   Compiling errno v0.3.14
+   Compiling mio v1.2.3
+   Compiling sha2 v0.10.9
+   Compiling wisp-core v0.1.0 (/tmp/wisp-clean-verify/crates/corelib)
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling cc v1.4.7
+   Compiling signal-hook-mio v0.2.5
+   Compiling crossterm v0.28.1
+   Compiling unicode-truncate v1.1.0
+   Compiling cmake v0.1.58
+   Compiling wisp-plugin-api v0.1.0 (/tmp/wisp-clean-verify/crates/pluginapi)
+   Compiling wisp-frontend v0.1.0 (/tmp/wisp-clean-verify/crates/frontend)
+   Compiling wisp-observe v0.1.0 (/tmp/wisp-clean-verify/crates/observe)
+   Compiling aws-lc-sys v0.45.0
+   Compiling wisp-supervise v0.1.0 (/tmp/wisp-clean-verify/crates/supervise)
+   Compiling wisp-loop v0.1.0 (/tmp/wisp-clean-verify/crates/looplib)
+   Compiling wisp-bash v0.1.0 (/tmp/wisp-clean-verify/crates/bash)
+   Compiling wisp-subagents v0.1.0 (/tmp/wisp-clean-verify/crates/subagents)
+   Compiling wisp-git v0.1.0 (/tmp/wisp-clean-verify/crates/git)
+   Compiling wisp-fs v0.1.0 (/tmp/wisp-clean-verify/crates/fs)
+   Compiling wisp-queue v0.1.0 (/tmp/wisp-clean-verify/crates/queue)
+   Compiling wisp-skills v0.1.0 (/tmp/wisp-clean-verify/crates/skills)
+   Compiling wisp-goals v0.1.0 (/tmp/wisp-clean-verify/crates/goals)
+   Compiling wisp-config v0.1.0 (/tmp/wisp-clean-verify/crates/config)
+   Compiling wisp-fanout v0.1.0 (/tmp/wisp-clean-verify/crates/fanoutlib)
+   Compiling wisp-eval v0.1.0 (/tmp/wisp-clean-verify/crates/eval)
+   Compiling wisp-fleet v0.1.0 (/tmp/wisp-clean-verify/crates/fleet)
+   Compiling wisp-hooks v0.1.0 (/tmp/wisp-clean-verify/crates/hooks)
+   Compiling wisp-provider-host v0.1.0 (/tmp/wisp-clean-verify/crates/provider-host)
+   Compiling wisp-conformance v0.1.0 (/tmp/wisp-clean-verify/crates/conformance)
+   Compiling strum_macros v0.26.4
+   Compiling instability v0.3.1
+   Compiling strum v0.26.3
+   Compiling ratatui v0.29.0
+   Compiling wisp-tui v0.1.0 (/tmp/wisp-clean-verify/crates/tuilib)
+   Compiling rustls-webpki v0.103.15
+   Compiling wisp-share v0.1.0 (/tmp/wisp-clean-verify/crates/share)
+   Compiling wisp-provider v0.1.0 (/tmp/wisp-clean-verify/crates/provider)
+   Compiling wisp-install v0.1.0 (/tmp/wisp-clean-verify/crates/install)
+   Compiling wisp-mcp v0.1.0 (/tmp/wisp-clean-verify/crates/mcps)
+   Compiling wisp-cli v0.1.0 (/tmp/wisp-clean-verify/crates/cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 28.11s
+build-exit=0
+
+web-tests:
+   Compiling wisp-test-support v0.1.0 (/tmp/wisp-clean-verify/crates/testsupport)
+   Compiling wisp-cli v0.1.0 (/tmp/wisp-clean-verify/crates/cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.26s
+     Running tests/web.rs (target/debug/deps/web-44017e9050e147e2)
+
+running 18 tests
+test ordinary_exec_still_refuses_ask_while_web_ui_approval_waits_and_executes ... ok
+test web_board_cancelled_approval_refuses_review_and_resumes_child ... ok
+test web_board_demo_start_review_approve_and_reload ... ok
+test web_board_denied_call_refuses_review ... ok
+test web_board_diff_receipt_allows_review ... ok
+test web_board_failed_call_refuses_review ... ok
+test web_board_incomplete_evidence_refuses_review ... ok
+test web_board_lost_supervisor_checks_writer_before_retry ... ok
+test web_board_tests_gate_requires_success_and_human_verdict ... ok
+test web_bridges_subq_savant_and_pi_providers_and_routes_prompts ... ok
+test web_companion_routes_cover_approvals_sources_search_branch_prefs_and_extensions ... ok
+test web_configures_chatgpt_gemini_claude_providers_in_browser_and_redacts_keys ... ok
+test web_models_route_selection_and_multi_provider_gemini_routing ... ok
+test web_policy_route_switches_to_yolo_and_unblocks_pending_approval ... ok
+test web_profiles_persist_and_switch_settings_across_restarts ... ok
+test web_replay_reconstructs_task_worker_and_review_after_reload ... ok
+test web_tightening_interrupts_before_dispatch_and_preserves_the_next_policy ... ok
+test web_turn_trace_replays_verified_edit_without_unrelated_changes ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.09s
+
+web-tests-exit=0
+
+status-after:
+status-after-exit=0

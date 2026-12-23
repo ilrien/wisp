@@ -1,0 +1,186 @@
+# Wisp
+
+A Rust coding-agent harness with a local browser companion, a
+line-oriented CLI for pipes and automation, and an explicit terminal surface
+for operators who want it. The web direction is documented in
+[`docs/design/web-companion-v0.md`](docs/design/web-companion-v0.md). The
+fullscreen terminal surface returned on 2026-11-12 (per
+`docs/design/tui-return-v0.md`); its earlier source and captures remain under
+`archive/tui/retirement-20261029/` with pre-cut provenance.
+
+A bare `wisp` on a terminal (stdin and stdout both tty) starts the local
+browser companion and opens its private loopback URL in your default browser.
+Keep Wisp running while using the page. If no tab appears, copy the entire
+printed URL including the fragment into your browser. Set `EVE_NO_OPEN=1`
+to skip automatic opening for both `wisp` and `wisp web`. `wisp tui` opens the fullscreen
+terminal surface explicitly. `wisp chat`, a pipe, a redirect, and a script run
+the line-oriented prompt loop, which prints one settled result per submitted
+line, sends necessary questions and actionable errors to stderr, and never
+emits an escape sequence, token animation, or live transcript. `wisp exec` runs
+one pipe-safe one-shot turn.
+For live prompts, `wisp exec` requires a selected provider. An explicit
+`wisp exec --demo "hello"` runs a local echo.
+
+`wisp web [workspace-root] [--port <port>]` starts the local browser
+companion on `127.0.0.1` (port 4173 by default). It discovers immediate
+project directories that contain an Wisp `segments/` journal, lists their
+sessions, and replays the selected session's durable events. An HTTP prompt
+submission starts the same `wisp exec` runtime for the selected `chat`
+session. The web contract is in
+[`docs/design/web-companion-v0.md`](docs/design/web-companion-v0.md).
+
+In the fullscreen interface, type `/` to open the command menu. Search with
+the command name, move with the arrow keys, and press Enter to choose. The
+same menu drives `/settings`, where welcome artwork, themes, approval policy,
+and project trust are grouped into browsable screens.
+
+In the fullscreen interface, use `/settings welcome dusk` to preview
+and save the pixel-art portrait. Use `/settings welcome classic` to
+restore the default WISP logo. Dusk uses Unicode half blocks and terminal
+colors, works offline, and falls back to Classic in small windows.
+
+Wisp ships no built-in tool deny list: cataloged tools run without a
+prompt unless the operator's own `policy.deny_tools` names them. Subprocess
+plugins run with ambient user authority — conformance is a wire audit,
+not a security audit.
+
+This repository contains the shipped workspace and the approved
+research/design documents. The implementation follows the gated
+milestones in [`docs/design/implementation-plan.md`](docs/design/implementation-plan.md)
+with the dependency roadmap in
+[`docs/design/implementation-backlog.md`](docs/design/implementation-backlog.md).
+[`docs/research/cli-capability-comparison.md`](docs/research/cli-capability-comparison.md)
+compares what Wisp can do against pi, Claude Code, Codex CLI, Aider,
+OpenCode and Goose, from their own documentation, and says where the
+gap is.
+
+## What it looks like
+
+A bare `wisp` opens this in your browser — a local companion, not a hosted
+service. First run says the one thing to do, and where the key goes:
+
+![First run: connect a provider](docs/art/web-first-run.png)
+
+Every prompt is a turn with its own controls, and the reply carries the
+runs that produced it — tool calls, approvals, edits — instead of a wall
+of text:
+
+![A chat turn with its actions](docs/art/web-chat.png)
+
+The optional board links a task to the turn that asked for it, and a
+worker's lifecycle is visible rather than inferred:
+
+![Workers & tasks](docs/art/web-board.png)
+
+## Recall: ask the whole session in one request
+
+`/recall <question>` inside a session (or `wisp recall --session-root <dir>
+"<question>"` at a shell) sends the **entire** journal transcript — every
+operator note, assistant reply and tool output, in sequence order — to the
+model in exactly one request, and answers one cross-cutting question about
+all of it, citing the sequence numbers `/find` and `wisp replay` print.
+
+Context policy is a setting you name per question, not a policy the harness applies
+behind your back: `--context whole` (default) reads everything, `--context
+summary` compresses first and reports how much of the session survived, and
+`--baseline summary` runs both so the difference is visible. The transcript is
+measured before anything is sent; over budget (`--budget-kb`, default 8 MiB)
+`whole` **refuses** rather than silently becoming `summary`.
+
+`scripts/recall-demo.sh` builds a multi-megabyte session from this repository's
+own history and prints what recall would send; `--live` asks the configured
+model (e.g. `wisp login subq` for SubQ Savant). Background and the contest
+write-up: [`docs/contest/entry-readme.md`](docs/contest/entry-readme.md).
+
+## Local install
+
+From this checkout on Linux, install Wisp and its coding tools together.
+Keep Git on `PATH`.
+
+```sh
+bash dist/install-local.sh "$HOME/.local/wisp"
+export PATH="$HOME/.local/wisp/bin:$PATH"
+```
+
+Run `wisp` from your project and use `/login` to connect a provider.
+If startup fails, `wisp doctor` checks the installation and configuration offline.
+See [local packaging and smoke tests](dist/README.md) for the offline
+archive and the supported platform scope.
+
+## Workspace layout
+
+The workspace is a set of small crates around a trusted core. The
+three that define the shape:
+
+| Crate | Role | Depends on |
+|---|---|---|
+| `core` | Trusted kernel contracts (event spine, journal, agent loop) | nothing |
+| `pluginapi` | Public subprocess plugin protocol (v0 framing, byte caps) | nothing |
+| `cli` | Binary wiring across core and headless contracts | workspace runtime crates |
+
+The rest are the plugin hosts (`pluginwasm`, `mcps`,
+`provider`, `providerhost`, `skills`), the storage and
+orchestration layers (`wisp-fs`, `wisp-bash`, `wisp-git`, `queue`,
+`goals`, `tasks`, `loop`, `fanout`, `subagents`,
+`supervise`, `share`, `fleet`), the frontends
+(`frontend`, `tui`), the command and hook layers
+(`commands`, `hooks`), and the release surface
+(`install`, `config`, `community`, `wisp-conformance`,
+`m0`, `eval`, `soak`, `observe`, `templates`).
+The workspace has thirty-six members; the full list is the member
+list in `Cargo.toml`.
+
+Dependency rule: `core` and `pluginapi` never depend on providers,
+UI libraries or each other; `cli` is the composition point. The view
+model lives in `frontend::view`; the browser companion and terminal
+surfaces project the same state, while `cli` drives it through the plain
+prompt/result adapter.
+The dependency graph is checked on every change to these manifests.
+
+## Toolchain policy
+
+- `rust-toolchain.toml` pins the exact stable toolchain (currently `1.97.1`)
+  used by the local quality gates.
+- `rust-version = "1.95"` in `[workspace.package]` is the MSRV floor; the
+  workspace is verified to compile on 1.95 in addition to the pinned toolchain.
+- `rustfmt` uses edition-2021 defaults (`rustfmt.toml`); clippy MSRV is 1.95
+  (`clippy.toml`).
+
+## Local quality gates
+
+From the repository root:
+
+```sh
+timeout --kill-after=5s 5100s bash scripts/verify.sh
+timeout --kill-after=5s 4200s bash scripts/test-gates.sh
+```
+
+The shared runner checks formatting, compilation, Clippy (warnings denied), tests,
+the MSRV floor, and the crate-lint inheritance manifest with per-command
+deadlines. The separate fixture harness proves failures
+propagate without modifying workspace sources. See [development conventions](docs/development.md)
+for prerequisites, gate selectors, fixtures, CI authorization, and platform coverage.
+
+`unsafe` code is forbidden workspace-wide; lints are declared in
+`[workspace.lints]` and inherited by every crate, with one declared
+exception: `crates/core` restates the workspace tables beside the
+`unsafe_code` relaxation its glibc `openpty` test binding needs, and
+`scripts/check-crate-lints.sh` enforces that the restatement cannot
+drift.
+
+## Status
+
+Research and design are complete and were independently approved; the
+implementation backlog (EVE-01…EVE-52) is done, and what ships is
+the workspace above. Nothing here is a release; publication, CI runs
+against external services, and live provider/API use are out of scope
+until separately authorized.
+
+## License
+
+MIT (`Cargo.toml` declares `MIT` and the tracked `LICENSE` is the MIT text).
+This supersedes the 2026-11 AGPL-3.0 decision recorded for EVE-81: the
+licence moved to MIT on 2026-12-18 so the harness can be read, run and
+adopted without a copyleft conversation — the same permissive terms as the
+neighbouring harnesses (`dsh`, `omp`, Pi). Inbound code under permissive
+licences is welcome; anything else needs an explicit decision update.

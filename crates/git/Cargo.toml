@@ -1,0 +1,25 @@
+[package]
+name = "git"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+
+[dev-dependencies]
+supervise = { path = "../supervise" }
+conformance = { path = "../conformance" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process", "fs"] }
+
+[[bin]]
+name = "wisp-git"
+path = "src/main.rs"

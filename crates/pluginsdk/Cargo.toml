@@ -1,0 +1,13 @@
+[package]
+name = "pluginsdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dev-dependencies]
+pluginapi = { path = "../pluginapi" }
+
+[lints]
+workspace = true

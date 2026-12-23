@@ -1,0 +1,17 @@
+[package]
+name = "channels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+looplib = { path = "../looplib" }
+pluginapi = { path = "../pluginapi" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tungstenite = { version = "0.26", default-features = false, features = ["__rustls-tls", "handshake"] }
+serde_json = "1"

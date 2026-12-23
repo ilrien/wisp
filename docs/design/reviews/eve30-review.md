@@ -1,0 +1,20 @@
+# EVE-30 review — M1 coding-session integration gate
+
+## Scope checked
+- Spec `docs/design/m1-gate-v0.md`; backlog M1/EVE-30 row (table row ~line 68, acceptance ~line 119)
+- Validation `docs/design/reviews/eve30-validation.md`
+- Gate `crates/m0/tests/m1_gate.rs` (5 tests), `crates/looplib/src/lib.rs`, `crates/m0/Cargo.toml`
+- Evidence `docs/design/reviews/eve30-evidence/{gates.log,gates-traced.log,sha256.txt,vendor-tree.txt}`
+
+## Review
+- Correct: spec covers the M1 exit row. Carried-coverage table maps M0-carry, fs/sh/git conformance, harness (15), approval/session-allowlists, provider (13: stream/cancel/death/usage/backpressure), hooks failure table (8) — matching the backlog M1 requirement list. Deltas M1-A..D + evidence report close the loop.
+- Correct: 5 tests drive REAL binaries. `sibling_bin` (m1_gate.rs:38) resolves from test-exe dir + asserts `is_file`; `launch_world` (m1_gate.rs:227) spawns `wisp-fs`/`wisp-bash`/`wisp-git` + `fixture-hook` + `fixture-provider` (script file → `spawn_supervised`, m1_gate.rs:281), each under its own `Supervisor`. `SessionExecutor::execute` (m1_gate.rs:187) logs then `tools.call` (m1_gate.rs:203); every session test wraps it in `HookExecutor::new(chain, inner)` with `HookChain::build` + `SubprocessProvider::new`. No fakes.
+- Correct: denial honesty, two layers distinguished. M1-A (m1_gate.rs:531-564): 4 settled / 1 denied / 0 failed; log exactly the 4 allowlisted calls in order; 5 dense approval records with one `DeniedByPolicy` on `git/log`; hook seam `(4,0,0)`. M1-B (m1_gate.rs:644-658): 0 settled / 1 failed; approval is `AllowedByPolicy` on `fs/read` (policy allowed, hook denied); log empty; seam `(1,0,0)`. Policy-deny vs hook-deny are asserted differently — correct.
+- Correct: no-sleep discipline. Grep finds no `sleep`, no `yield_now` use, no `.wait()`; only `Duration` deadlines (handshake 5s m1_gate.rs:69, `CALL_DEADLINE` 15s, hook/poll 5s) and two blocking `Command::status()` calls for git fixture setup (m1_gate.rs:145,167) — bounded child reaps, acceptable per task.
+- Correct: script-vs-wire. Builders `script_text/tool_call/finish/usage/run_end` (m1_gate.rs:383-408) emit plain-string JSON using only `wire::esc`; no `wire::text_event/tool_call` in construction. Matches consumer `wire::parse_script` (`wisp-provider-host/src/wire.rs:397`, used per-line in `src/bin/fixture-provider.rs:63`). Comment at m1_gate.rs:379-382 documents the double-encode trap.
+- Correct: `approval_log` additive read-only. `wisp-loop/src/lib.rs:23` adds `ApprovalRecord` to the existing approval import; `lib.rs:249-251` is a pure `self.gate.log().to_vec()` getter. `dispatch_call` (lib.rs:380-388) still goes `gate.check → admit → dispatch`; no dispatch path touched.
+- Correct: evidence. `gates.log:408-433` shows `Running tests/m1_gate.rs`, all 5 named tests `ok` (`hook_deny`, `headless_and_tui`, `cancel_settles`, `coding_session`, `tools_and_provider`), result `5 passed; 0 failed`. `gates-traced.log:447-472` repeats it. `sha256.txt` pins all 10 gate inputs (spec, m1_gate.rs, both Cargo.tomls, wisp-loop lib.rs, workspace Cargo.toml/lock, validation, both logs, vendor-tree). `vendor-tree.txt` shows path-only dev-deps, no new external crates.
+- Correct: temp-dir/git hygiene. `scratch()` under `temp_dir` (m1_gate.rs:54); repos only under it; every git invocation bakes `-c user.name/email/init.defaultBranch` with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0` (+ `GIT_OPTIONAL_LOCKS=0` in `git_cmd`), `current_dir(repo)` (m1_gate.rs:129-167). `--global` appears only in doc comments; no remotes; `git_binary` only locates the argv (m1_gate.rs:116). Repos init under `/tmp/wisp-m1-*` per gates.log.
+- Note: spec delta 4 names one test `cancel_settles_durable_and_views_agree` (m1-gate-v0.md) but the gate ships the split `cancel_settles_durable_unknown` (m1_gate.rs:743) + `headless_and_tui_agree` (m1_gate.rs:849), correctly documented in validation. Stale spec name only; behavior covered. Also spec's "bounded `yield_now` watch" phrase has no corresponding use — harmless since no polling loops need it.
+
+## BLOCKERS: none

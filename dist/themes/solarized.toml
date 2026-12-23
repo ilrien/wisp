@@ -1,0 +1,32 @@
+# Solarized-inspired theme — warm, muted colors that are easy on the eyes
+# in a dim room. Base hues borrowed from Ethan Schoonover's palette.
+
+# Transcript
+# The operator's message is a block: the background is what tells it
+# from the assistant's when both are long.
+user = { bold = true, fg = "lightyellow", bg = "darkgray" }
+assistant = { fg = "gray" }
+system = { italic = true, fg = "darkgray" }
+
+# Feedback banners
+error = { bold = true, fg = "lightred" }
+cancelled = { italic = true, fg = "yellow" }
+
+# Tool status row
+tool_running = { bold = true, fg = "lightcyan" }
+tool_done = { fg = "green" }
+tool_failed = { bold = true, fg = "red" }
+
+# Approval prompt
+approval_prompt = { reverse = true, bold = true }
+
+# Status strip
+status_strip = { fg = "darkgray" }
+
+# Command palette
+palette_current = { reverse = true, bold = true }
+palette_destructive = { fg = "lightred" }
+palette_foreign = { fg = "darkgray" }
+
+# Generic banner base
+banner = { fg = "lightyellow" }

@@ -1,0 +1,27 @@
+# The fullscreen control: the same eight exchanges, the same
+# clean quit — and no transcript in the scrollback, because the
+# alternate screen has none. Fullscreen unchanged.
+EXITED-0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

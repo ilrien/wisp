@@ -1,0 +1,13 @@
+1aa97b77cca0fcc6be0841af7d32a1e6f9abca4bc111d41009eb20802361d5f7  ../../shell-plugin-v0.md
+ef9a67477a201349dc81d94e51c07b6d92546e46b09fba23ace01606c2394eb7  ../../../../crates/bash/src/lib.rs
+6818dd71f998c1d82f25f8c09ff1e640066c120e57d197df62f997743ca2b69f  ../../../../crates/bash/src/main.rs
+315d49e7902a8a7e1bfa031d7b541cc696da41e6d14cf5c11bd6454c7dd726e1  ../../../../crates/bash/Cargo.toml
+522e9ef2571799390bbb816a6897bece73df67f65b072a4d3a409d6f73ed7a57  ../../../../crates/bash/tests/sh.rs
+89b9ebdc8ecb866051131052cbaba6407a0f821d831f639df85f01dfedae4ecb  ../../../../Cargo.toml
+bd74e1287a9a10e095f5abefe28fed0e8a7e871414b914989ff17b52647009e3  ../../../../Cargo.lock
+704c7277f5dd45581b6ed9bb096125039706524db2b97aa61d823fb1f8940c2f  ../eve24-review.md
+1ab655aa98f5f79babcca44936d8a73886d4973b3c7a1e60a9f160bc27f4a8c1  ../eve24-review-round2.md
+ed47054d9c9c9aac45db768d95ba9ee0b98e659b412e0a2585d6de1cb80a0683  ../eve24-validation.md
+7e4235ce984e7ac66e105cbad1b7b513ecb7ef3778f21de7581f6fe906968e3c  gates.log
+ce87a6979b694d234acadc5d5ce319a764690a97d7e5dea485e3068928729177  gates-traced.log
+9f07101401199d1369fd5a3c5bf4b7d45705a40efdbe08798a3b34a81c6b9f69  vendor-tree.txt

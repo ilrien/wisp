@@ -1,0 +1,10 @@
+47006f35a8561c2d4e5db250e6d8fc42782509b0bb090b19c08173bc3f5586d9  ../../../../crates/supervise/src/lib.rs
+cb628123c74de0263aa6b3d26698d9a2af27df9589a60ac3d2b288b19b8da5cd  ../../../../crates/supervise/src/cancel.rs
+feea00e21c0334fdbc654641464b1ff4ac6e8466b6d0bb9433bc0474ddd7a325  ../../../../crates/supervise/src/bin/fixture-plugin.rs
+00aba644144355fc15ed4db5236a6aeeda4818cb03feba60c4cd6c5a8927b455  ../../../../crates/supervise/tests/cancel.rs
+e87fb93a39e10f536f2c3a195bb5df25bf3b60b6eca8fc0fe21f810a56d2e7b8  ../../../../crates/corelib/src/segments.rs
+957e40ebaa68bd3022e173735c4a95628d288d738014888d2a1792e28c778bac  ../../../../docs/design/structured-cancellation-v0.md
+93dd35894b70b70b2e228de77ca614eeff2806343e83e90f31e41f61a729f567  ../eve17-review.md
+8d104bff3bf05a34dca825dde416d7fe032ee3834a12f30b21161e396bbdd1f6  ../eve17-validation.md
+8d92eb6785d3185d4e44aaf8bb945037a6dce183ed6605b00305081794322da3  gates.log
+2655568262936e0376133396217c8cffd12f24292b6862830dc79ae3d1af80c3  gates-traced.log

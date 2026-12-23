@@ -1,0 +1,20 @@
+[package]
+name = "community"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+provider = { path = "../provider" }
+pluginapi = { path = "../pluginapi" }
+
+[dev-dependencies]
+cli = { path = "../cli" }
+conformance = { path = "../conformance" }
+install = { path = "../install" }
+
+[lints]
+workspace = true

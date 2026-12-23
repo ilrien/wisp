@@ -1,0 +1,30 @@
+┌ wisp 0.1.0 ───────────────────────────────────────────────────────────────────────────────────────┐
+│ ask how to use or extend Wisp — it explains its own features                                      │
+│ model  openai/mock-model is live · /model switches                                               │
+│ keys   type to prompt · / commands · Tab completes · ↑/↓ pick · Ctrl+L model · Ctrl+O help ·     │
+│        Ctrl+T expand · Esc interrupts a turn · Ctrl+D leaves · `y`/`n` approves                  │
+│ note   Wisp is not a sandbox — run untrusted repos in a container                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+you: look at the project and run the tests
+wisp: Let me look at the project first.
+
+call: fs/read  path=README.md
+sys: fs/read failed: fs/read refused: -32011 outside-root: path escapes the plugin root
+call: bash/run  command=sleep 8 && printf 'ok\n'
+sys: bash/run failed: plugin wisp-bash: call "c-1" was cancelled
+
+
+
+
+
+
+
+
+
+fs/read  README.md  failed: fs/read refused: -32011 outside-root: path escapes the plugin root  Took
+bash/run  sleep 8 && printf 'ok\n'  failed: plugin wisp-bash: call "c-1" was cancelled  Took 0.3s
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Ask anything…  ·  / for commands  ·  Enter to send                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+~/project · (main) · ↑412 ↓88
+trust undecided · policy allow+destructive-ask · openai/mock-model

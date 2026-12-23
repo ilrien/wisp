@@ -1,0 +1,18 @@
+[package]
+name = "queue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+# The worker's own memory: a settled item records the resident bytes of
+# the process tree that ran it, because the bottleneck is gigabytes per
+# agent and not the interface.
+observe = { path = "../observe" }
+
+[lints]
+workspace = true

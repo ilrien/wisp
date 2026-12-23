@@ -1,0 +1,14 @@
+781fe43405b51f545ef68d4a0620360c29381cc6bbfd9ff8072ccb66efb7eb80  ../../policy-hooks-v0.md
+7ecb36d8c592c5a4ddf6c251872ffd1b517ebcf75cce9d3a67d7d8db0e2d1f05  ../../../../crates/hooks/src/lib.rs
+fc30af43ac2a58d7881caec702784b847a8003acc90e7f2b8f30851a40ebc028  ../../../../crates/hooks/src/wire.rs
+be922641bb0302e345f3645025cbf2615db3be42fcb4efca88dad0d46688c863  ../../../../crates/hooks/src/bin/fixture-hook.rs
+722aef42cd28c339fd832d62a675b035623e15c918f3650914c232bea640d3aa  ../../../../crates/hooks/Cargo.toml
+a2e3c4d31462a543957292341933c0ee715fbb196b18981ca3c0ac1c0b76f701  ../../../../crates/hooks/tests/hooks.rs
+110eb39837b99a197dbfd2cba0986a253910518ba6186b529013b4f64096022c  ../../../../crates/pluginapi/src/registry.rs
+25cfaf4aee8ac212871e5f331b32ec7acc608863362f42c3bece3462c151374a  ../../../../Cargo.toml
+96615ff73b47767aff8a8d50c274e0b890e0ba80c5b8c8c7f78bcf9fb6e7efb9  ../../../../Cargo.lock
+c8c4e48777e0b5824897474051dd190f754bb8a3624df557d196ea6a9f8f192b  ../eve28-review.md
+083d48b231c1ff92d840dd76a01fd321f80a8a4f644e998e9e04e651d10cbee7  ../eve28-validation.md
+0130b127dee234b0f9b5619d2b4160322491da4f470e514a70d13132c4f1d19b  gates.log
+f4495dfbd559ac71338d66e5881e0f954abc2af8e7969ddc4127a01b85028fe4  gates-traced.log
+07adfcd0d2aed6198f06dac69536280617559302b75d87dfc59afee135c9f55f  vendor-tree.txt

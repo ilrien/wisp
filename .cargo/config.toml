@@ -1,0 +1,9 @@
+[alias]
+# `cargo r` launches the interactive TUI (package cli, binary wisp).
+r = "run -p cli --bin wisp"
+
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

@@ -1,0 +1,12 @@
+1690594fa0ded6fedf28d30d4be5250fd7706c169b1ef0868f83a8d2abe16e60  ../../frontend-host-v0.md
+c14ce61883a54deb5e2c80838d3e787233b7087187b89807d375b486281289b1  ../../../../crates/frontend/src/lib.rs
+0c892a064d7c0bdb43394982ef69ac53d758796b6b4982b6b3352dbe8e366878  ../../../../crates/frontend/src/headless.rs
+5d6ff3800b3b3764d20d2fdc983ee7b731305221db35503efe2a4335b64f9fd4  ../../../../crates/frontend/Cargo.toml
+a59922a2e17de7991bfbaf10a1f1c072864a4d4cbd025f89b179657753f6479d  ../../../../crates/frontend/tests/host.rs
+62f889346e6ca4ebf1ac0fd549f8a3497862ecce227d05a17bcb8fb278f411e0  ../../../../crates/corelib/src/segments.rs
+9f559d37ad9b8ea921cffa81f51cdf7d867530081a7bf158b37a6f1921a764e3  ../../../../crates/cli/src/main.rs
+d546aa167f769a7535f881b76ba61c6a5ae4689f4e6def18e1f3cc395fea8281  ../../../../Cargo.toml
+44afd3c9ebf2639fe0b9865b13c034eecaa0618cb8de2edfec468b33cfceae5d  ../eve20-review.md
+7099bc06a66bde4f9c75370e2d16fae26cf95110ecfd5d1599a72111176782cc  ../eve20-validation.md
+f889fed92a3e280e74aaf47770ae0288001f94ff5c563911b8e396fe012e5f8e  gates.log
+4d45fce24c32ba32ced9659824ac70c228f4a0eaa7a5e7dfe3f7290129d00519  gates-traced.log

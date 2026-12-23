@@ -1,0 +1,30 @@
+┌ wisp 0.1.0 ───────────────────────────────────────────────────────────────────────────────────────┐
+│ ask how to use or extend Wisp — it explains its own features                                      │
+│ model  openai/mock-model is live · /model switches                                               │
+│ keys   type to prompt · / commands · Tab completes · ↑/↓ pick · Ctrl+L model · Ctrl+O help ·     │
+│        Ctrl+T expand · Esc interrupts a turn · Ctrl+D leaves · `y`/`n` approves                  │
+│ note   Wisp is not a sandbox — run untrusted repos in a container                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+error: unknown session command "mo" (did you mean cmd, h, mcp)
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Ask anything…  ·  / for commands  ·  Enter to send                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+~/project · (main)
+trust undecided · policy allow+destructive-ask · openai/mock-model

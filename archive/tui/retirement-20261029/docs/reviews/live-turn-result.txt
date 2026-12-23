@@ -1,0 +1,30 @@
+┌ wisp 0.1.0 ───────────────────────────────────────────────────────────────────────────────────────┐
+│ ask how to use or extend Wisp — it explains its own features                                      │
+│ model  openai/mock-model is live · /model switches                                               │
+│ keys   type to prompt · / commands · Tab completes · ↑/↓ pick · Ctrl+L model · Ctrl+O help ·     │
+│        Ctrl+T expand · Esc interrupts a turn · Ctrl+D leaves · `y`/`n` approves                  │
+│ note   Wisp is not a sandbox — run untrusted repos in a container                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+you: !seq 1 14
+call: tool/shell  command=seq 1 14
+$ seq 1 14
+1
+2
+3
+4
+5
+6
+7
+8
+9
+... (6 more lines, Ctrl+T to expand)
+sys: [approval tool/shell: AllowedByAsk — approver allowed]
+
+
+
+tool/shell  seq 1 14  done  Took 0.0s
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Ask anything…  ·  / for commands  ·  Enter to send                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+~/settled · (main)
+trust undecided · policy allow+destructive-ask · openai/mock-model

@@ -1,0 +1,23 @@
+[package]
+name = "fs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[[bin]]
+name = "wisp-fs"
+path = "src/main.rs"
+
+[dependencies]
+corelib = { path = "../corelib" }
+pluginapi = { path = "../pluginapi" }
+rustix = { version = "1.1.5", features = ["fs"] }
+
+[dev-dependencies]
+supervise = { path = "../supervise" }
+conformance = { path = "../conformance" }
+
+[lints]
+workspace = true

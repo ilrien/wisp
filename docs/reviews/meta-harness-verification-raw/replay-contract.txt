@@ -1,0 +1,9 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running tests/web.rs (target/debug/deps/web-44017e9050e147e2)
+
+running 1 test
+test web_replay_reconstructs_task_worker_and_review_after_reload ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.25s
+
+exit_status=0

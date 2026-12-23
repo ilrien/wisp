@@ -1,0 +1,9 @@
+wisp-conformance v0.1.0 (/home/dev/wisp/crates/conformance)
+├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib)
+│   └── fs2 v0.4.3
+│       └── libc v0.2.189
+├── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi)
+│   └── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+└── wisp-supervise v0.1.0 (/home/dev/wisp/crates/supervise)
+    ├── wisp-core v0.1.0 (/home/dev/wisp/crates/corelib) (*)
+    └── wisp-plugin-api v0.1.0 (/home/dev/wisp/crates/pluginapi) (*)

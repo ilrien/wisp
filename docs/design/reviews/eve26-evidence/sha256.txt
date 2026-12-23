@@ -1,0 +1,14 @@
+08cd85e7961566b507b5f614d591ba370b1eef90e1cb2742f54a6e279b4a71a4  ../../provider-v0.md
+acd877bb4b3bcb2bca25950ea8a1e6a4ee39f95699a47d7706c08e9a19c8e92e  ../../../../crates/provider/src/lib.rs
+71a4ef7c9bd056466fa7ef972de36ead0e25f3f7707e587c8954e40be134941e  ../../../../crates/provider/src/provider.rs
+7721dfafdc7863f2f5da941057e5149a4e69c54c3909a5c9453bb0062f90ca82  ../../../../crates/provider/src/json.rs
+75b973bb0047c68d528221baffe65d8980cdc79402d212c85ad150574837a939  ../../../../crates/provider/src/openai.rs
+a97ed0cd1a7057566356636e2975fb721b1f5a17d28e61136c469c2348488742  ../../../../crates/provider/Cargo.toml
+403c2986c8e566036abe27d3fe3b6e0ec2d131010bae414787cbe8aff9c1a8b4  ../../../../crates/provider/tests/provider.rs
+8f731a0d12ecdbefd5e2ef14cba1dcdd3602f85a0102be9c7dde370d0aa39118  ../../../../Cargo.toml
+d821fa8e13ce2cd5dfe5ebb260cbd0653d67a902347ead2e880867a18f42997d  ../../../../Cargo.lock
+ad2c93bce382ddc860aea6420c21f62c03e48cce0f245aeec51c60c0c5bd7915  ../eve26-review.md
+7ee9d6a8d390c03b7cedf17e611e8d9e40b58dc452a38f4e8e1ced502743f945  ../eve26-validation.md
+b6270382bf72fd5bc9ad3fca3cf4d670420653c8ca945e926f96ebf28e3b4cbb  gates.log
+dd1c4bad24d90468d4334a37a14ce3d5ae80fa59b0e200acefcb9ff6c23234fa  gates-traced.log
+9f07101401199d1369fd5a3c5bf4b7d45705a40efdbe08798a3b34a81c6b9f69  vendor-tree.txt

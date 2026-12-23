@@ -1,0 +1,24 @@
+you: scrollback check number 1                                                 ↑
+wisp: echo: scrollback check number 1 (run wisp login for live chat)             ║
+you: scrollback check number 2                                                 ║
+wisp: echo: scrollback check number 2 (run wisp login for live chat)             █
+you: scrollback check number 3                                                 █
+wisp: echo: scrollback check number 3 (run wisp login for live chat)             █
+you: scrollback check number 4                                                 █
+wisp: echo: scrollback check number 4 (run wisp login for live chat)             █
+you: scrollback check number 5                                                 █
+wisp: echo: scrollback check number 5 (run wisp login for live chat)             █
+you: scrollback check number 6                                                 █
+wisp: echo: scrollback check number 6 (run wisp login for live chat)             ║
+you: scrollback check number 7                                                 ║
+wisp: echo: scrollback check number 7 (run wisp login for live chat)             ║
+you: scrollback check number 8                                                 ║
+wisp: echo: scrollback check number 8 (run wisp login for live chat)             ║
+                                                                               ║
+                                                                               ║
+                                                                               ↓
+┌──────────────────────────────────────────────────────────────────────────────┐
+│Ask anything…  ·  / for commands  ·  Enter to send                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+~/project · (main)
+trust undecided · policy allow+destructive-ask · echo/local

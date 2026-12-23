@@ -1,0 +1,11 @@
+2a1021263de114a71ba05569c9d208ebce1c3cffce6408b2df728e37cceaf2dc  ../../../../crates/corelib/src/segments.rs
+4ff3f258bef4552e16f966fd5e8f4f3616326df48d94a14937955f2ca550838b  ../../../../crates/corelib/tests/admission.rs
+d0797b35277d032a6433b01e834be3e7405f6fd9bc6b15ea8a212a6db2fdd08e  ../../../../Cargo.lock
+b08d7dfd3271c9b713ae96145657476af8304a3cdda18806f736b473ff3e797a  ../../../../Cargo.toml
+a03c615997ae1ac0108b81a22848f336e7ee1efb162032f535d288630166b48a  ../../../../docs/design/admission-settlement-v0.md
+231f8b9bd8edae060fa149a801b8f8425c9f76a3dbaa001bc70f532f10879fea  ../eve12-review.md
+33ef71bf63f7a04dd59ea373678c922b5aef746e9b929e75542e5e3914747a3f  ../eve12-review-round2.md
+60f7326071639eec8cabc5bb599423ccde6b75bbd05d5fbcffdb78155bea0ae1  ../eve12-review-round3.md
+3c0020289373604037ea6849b0caa14b54f829c9a54aa382fe2e3026d612e68b  ../eve12-validation.md
+16a8b1188b7e858b458668e5c660d06ac1ab6bf538b6ae5431f8caf5091c7fd0  gates.log
+844031331c4b6e812a727358d484cf160786b7e63e79e78473d8d685d6cc513c  gates-traced.log

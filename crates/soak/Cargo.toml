@@ -1,0 +1,18 @@
+[package]
+name = "soak"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+observe = { path = "../observe" }
+supervise = { path = "../supervise" }
+
+[dev-dependencies]
+conformance = { path = "../conformance" }
+
+[lints]
+workspace = true

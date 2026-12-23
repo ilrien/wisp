@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/corelib",
+    "crates/pluginapi",
+    "crates/pluginsdk",
+    "crates/supervise",
+    "crates/cli",
+    "crates/looplib",
+    "crates/frontend",
+    "crates/tuilib",
+    "crates/testsupport",
+    "crates/m0",
+    "crates/fs",
+    "crates/bash",
+    "crates/git",
+    "crates/provider",
+    "crates/providerhost",
+    "crates/hooks",
+    "crates/tasks",
+    "crates/conformance",
+    "crates/config",
+    "crates/mcps",
+    "crates/install",
+    "crates/commands",
+    "crates/pluginwasm",
+    "crates/fixturefrontend",
+    "crates/templates",
+    "crates/community",
+    "crates/subagents",
+    "crates/fanoutlib",
+    "crates/skills",
+    "crates/observe",
+    "crates/soak",
+    "crates/fleet",
+    "crates/share",
+    "crates/eval",
+    "crates/goals",
+    "crates/queue",
+    "crates/channels",
+]
+default-members = ["crates/cli"]
+exclude = ["crates/wasmguestfixture"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# Production targets are checked with `-D warnings`; test-only
+# fixtures may use unwrap/expect for concise assertions.
+unwrap_used = "deny"
+
+[profile.release]
+lto = "thin"

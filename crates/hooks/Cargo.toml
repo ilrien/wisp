@@ -1,0 +1,21 @@
+[package]
+name = "hooks"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Agent-policy interposition hooks: ordered pre/post tool and turn-boundary steering over supervised subprocesses"
+
+[lints]
+workspace = true
+
+[dependencies]
+corelib = { path = "../corelib" }
+looplib = { path = "../looplib" }
+supervise = { path = "../supervise" }
+pluginapi = { path = "../pluginapi" }
+tasks = { path = "../tasks" }
+
+[dev-dependencies]
+corelib = { path = "../corelib" }
+frontend = { path = "../frontend" }

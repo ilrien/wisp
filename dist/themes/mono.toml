@@ -1,0 +1,54 @@
+# Monochrome theme — no color at all, just bold/italic/reverse for
+# hierarchy. Works on any terminal, even one without color support.
+#
+# Grammar: one `role = { key = value, ... }` per line.
+# Keys: bold, italic, dim, underline, reverse (true/false), fg, bg.
+#
+# `fg = "reset"` / `bg = "reset"` are the only way to say "no color
+# at all". They are NOT the same as leaving the key out: an omitted
+# key inherits the default table's color (the default table colors
+# `system`, `error`, `tool_running`, `tool_done`, ...), so a
+# monochrome theme that simply drops `fg` silently picks those up
+# and stops being monochrome. `reset` resolves to the terminal's
+# own default for that slot and overrides whatever it inherited.
+#
+# Every role below therefore names `fg = "reset"` explicitly, and
+# `bg = "reset"` too, so a future color added to the default table
+# cannot leak into this theme. Every role is named: a role this file
+# does not mention inherits the default table's colour, and an
+# inherited colour is a coloured row in a monochrome theme.
+
+# Transcript
+# The operator's message is a block here too, and the only attribute a
+# monochrome terminal still has is reverse: a background is a colour,
+# and this theme has none. The reversed block is the shape that says
+# "this is yours" when the hue says nothing at all.
+user = { bold = true, reverse = true, fg = "reset", bg = "reset" }
+assistant = { fg = "reset", bg = "reset" }
+system = { italic = true, dim = true, fg = "reset", bg = "reset" }
+# The call's row is part of the transcript, so it is named here too:
+# left unnamed it would inherit the default table's cyan.
+call = { fg = "reset", bg = "reset" }
+
+# Feedback banners
+error = { bold = true, underline = true, fg = "reset", bg = "reset" }
+cancelled = { italic = true, fg = "reset", bg = "reset" }
+
+# Tool status row
+tool_running = { bold = true, fg = "reset", bg = "reset" }
+tool_done = { fg = "reset", bg = "reset" }
+tool_failed = { bold = true, reverse = true, fg = "reset", bg = "reset" }
+
+# Approval prompt
+approval_prompt = { reverse = true, bold = true, fg = "reset", bg = "reset" }
+
+# Status strip
+status_strip = { dim = true, fg = "reset", bg = "reset" }
+
+# Command palette
+palette_current = { reverse = true, bold = true, fg = "reset", bg = "reset" }
+palette_destructive = { bold = true, fg = "reset", bg = "reset" }
+palette_foreign = { dim = true, fg = "reset", bg = "reset" }
+
+# Generic banner base
+banner = { bold = true, fg = "reset", bg = "reset" }

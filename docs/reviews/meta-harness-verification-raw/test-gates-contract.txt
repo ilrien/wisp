@@ -1,0 +1,36 @@
+PASS negative fmt: status=1 marker=FAIL fmt status=1
+PASS negative check: status=101 marker=EVE_EXPECTED_COMPILE_FAILURE
+PASS negative clippy: status=101 marker=clippy::unwrap_used
+PASS negative test: status=101 marker=EVE_EXPECTED_TEST_FAILURE
+PASS negative clippy: status=101 marker=clippy::unwrap_used
+   Compiling wisp-gate-fixture v0.0.0 (/tmp/tmp.6eXBQPN5uf)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
+  Executable unittests src/lib.rs (target/debug/deps/eve_gate_fixture-b92a69995de2bc3e)
+PASS negative test: status=124 marker=FAIL test status=124
+PASS negative check: status=2 marker=must be an integer
+PASS negative all: status=101 marker=EVE_EXPECTED_COMPILE_FAILURE
+PASS negative lints: a member that drops a workspace lint level is refused
+PASS negative ledger gate: status=1 marker=no '- [x] FIX:' entry matched
+PASS negative ledger gate: status=1 marker=not changed by any cited commit: .gitignore
+PASS negative ledger gate: status=1 marker=checked FIX line(s) do not match the attribution pattern
+PASS negative ledger gate: status=1 marker=not changed by any cited commit and not annotated per file: crates/cli/src/queue.rs
+PASS negative ledger gate: status=1 marker=annotates file(s) a cited commit changed: crates/cli/src/main.rs
+PASS negative ledger gate: status=1 marker=annotates file(s) the entry does not cite: crates/cli/src/queue.rs
+PASS negative ledger gate: status=1 marker=names a fix site no cited commit changed: crates/cli/src/queue.rs
+PASS negative ledger gate: status=1 marker=not changed by any cited commit: hard
+PASS ledger gate: a deletion is attributed to the commit that deleted it
+PASS ledger gate: a per-file annotation is accepted
+PASS: CI job bounds exceed their step-bound sums, or say why they cannot
+PASS negative deadline gate: a 20-minute job over a 3900s step is refused
+PASS negative deadline gate: a step-level timeout-minutes counts toward the sum
+PASS negative deadline gate: a job with no step bounds and no exemption is refused
+PASS negative deadline gate: a job with no timeout-minutes is refused
+11 outer bound(s) exceed the 4840s gate budget
+PASS: every documented and CI outer bound exceeds the 4840s gate budget
+PASS negative outer-bound gate: a bound below the gate budget is refused
+PASS negative board: denied_call_refuses_review
+PASS negative board: failed_call_refuses_review
+PASS negative board: cancelled_approval_refuses_review_and_resumes_child
+PASS negative board: incomplete_evidence_refuses_review
+PASS: 26 negative cases; temporary fixture removed on exit
+exit_status=0

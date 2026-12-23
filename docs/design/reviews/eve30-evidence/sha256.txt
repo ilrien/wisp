@@ -1,0 +1,10 @@
+9e3042f0f3d47e4ed66be50f40312662efbc4f30f44f6f7bb1d634fd0a1f27d7  ../../m1-gate-v0.md
+8ea5045df63839fec05b2f7025e91127a5b1acd7567bf8646ca200ddaa8a707f  ../../../../crates/m0/tests/m1_gate.rs
+11c00aee39e9971943c1a3be0f6631cfbbaf065894f546dd29a56fbb36237387  ../../../../crates/m0/Cargo.toml
+53895ae7e749ec00daca22bba0a27755b75056661697b858756eeda318273464  ../../../../crates/looplib/src/lib.rs
+9929da9d05154d81f5a57daf0ab54025a7465bb5ef4faf1ec5156995a351b21c  ../../../../Cargo.toml
+d9ac794d92575a6c2b5a240850404b6621714e3d1be994d99c70c9cbdb451834  ../../../../Cargo.lock
+ef69fe2547c4918b17567e4e11d07d6c3a086e688b3592d3ea24945392fcbde8  ../eve30-validation.md
+b1fcdda25256062cde5293d8223cc6d66cfe13d54a9048cd5290d5fbf79a3f4b  gates.log
+f3a0fa0dd4ffc0aa36b56177a8f1daf1b8522b3eb684d1f981533e6d669dd266  gates-traced.log
+60a6f7b2305fc23d2ef845838889de687cdfa7d3ee5c2604c6771522faa29a3a  vendor-tree.txt

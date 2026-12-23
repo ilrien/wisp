@@ -1,0 +1,19 @@
+[package]
+name = "wisp-echo-tool"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+
+# Standalone template: never a member of the Wisp workspace.
+[workspace]
+
+# Wisp plugin identity: `wisp plugin add --cargo` derives
+# `wisp-plugin.json` from this section (entry defaults to the built
+# binary, never listed).
+[package.metadata.wisp]
+binary = "wisp-echo-tool"
+files = ["README.md", "rust-toolchain.toml"]
+
+[profile.dev]
+opt-level = 0

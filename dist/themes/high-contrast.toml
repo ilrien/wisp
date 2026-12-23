@@ -1,0 +1,59 @@
+# High-contrast theme — for accessibility and bright environments.
+# Every role gets a visible color and bold/italic emphasis. The approval
+# prompt uses a solid background because it must grab attention above
+# anything else on screen.
+
+# Transcript
+# The operator's message is a block: a background reads at a glance
+# where a colour alone does not, and a monochrome terminal still has
+# the bold.
+user = { bold = true, fg = "white", bg = "darkgray" }
+assistant = { bold = true, fg = "lightyellow" }
+system = { bold = true, italic = true, fg = "lightcyan" }
+
+# Feedback banners
+error = { bold = true, fg = "white", bg = "red" }
+# White on yellow is unreadable (bright-on-bright), so the cancelled
+# banner carries black text: on an accessibility theme the warning
+# states must stay legible, not just nominally colored.
+cancelled = { bold = true, italic = true, fg = "black", bg = "yellow" }
+
+# Tool status row
+# Same bright-on-bright fix as cancelled: white on cyan is nominal
+# color without legibility, so the running row carries black text on
+# the cyan field. Done/failed keep white text because red and green
+# are dark enough to carry it.
+tool_running = { bold = true, fg = "black", bg = "cyan" }
+tool_done = { bold = true, fg = "white", bg = "green" }
+tool_failed = { bold = true, fg = "white", bg = "red" }
+
+# Approval prompt
+# `reverse = false` is explicit, not omitted: the overlay merges
+# per-field over the defaults, and the default approval prompt is
+# `reverse`, so omitting the key would inherit it. SGR reverse-video
+# swaps the rendered fg/bg, so `reverse` on an explicit
+# white-on-magenta pair would paint magenta text on a white field —
+# the inverse of the solid magenta background this file promises
+# above, and the odd one out next to every sibling row, which all
+# use solid `bg` without it.
+approval_prompt = { reverse = false, bold = true, fg = "white", bg = "magenta" }
+
+# Status strip
+status_strip = { bold = true, fg = "white" }
+
+# Command palette
+# Same `reverse` note as the approval prompt, and likewise explicit:
+# the overlay merges per-field over defaults whose selected row is
+# `reverse`, so only `reverse = false` actually clears it. The
+# selected row is a solid white field with black text — not blue:
+# ANSI blue is light on the most-used dark palettes (Rose Pine,
+# Catppuccin, Tokyo Night all render it near #9ccfd8/#89b4fa), so
+# white-on-blue is bright-on-bright there, the same trap this file
+# already fixed for yellow and cyan. Black on white reads on every
+# palette, dark or light.
+palette_current = { reverse = false, bold = true, fg = "black", bg = "white" }
+palette_destructive = { bold = true, fg = "white", bg = "red" }
+palette_foreign = { fg = "gray" }
+
+# Generic banner base
+banner = { bold = true, fg = "white", bg = "darkgray" }

@@ -1,0 +1,26 @@
+run report
+outcome: done
+session: chat
+model: mock-model
+settled: 2026-10-27T00:08:50Z
+
+transcript:
+you: run the tests
+call: bash/run  sleep 8
+ok
+sys: [approval bash/run: AllowedByAsk — approver allowed]
+
+calls:
+bash/run  sleep 8  done  Took 4.2s
+
+results:
+bash/run  sleep 8  3 bytes, 1 line(s)
+  ok
+
+approvals:
+bash/run  sleep 8  AllowedByAsk  approver allowed
+
+spend:
+billed turns: 1
+tokens: in 412 out 88
+cost: $0.012000

@@ -1,0 +1,11 @@
+3fb3cbc6a0426fefdf0c0c7124b8a41842585ecd244b1033cce55cc74809667e  ../../config-secrets-v0.md
+acd25c96105d18a08205c85cf5dd17eeb76770328d01c5421737c25dc528449a  ../../../../crates/config/src/lib.rs
+61e8a5f416d949a3a40831a0fe9df91918757b12ee586d4c6d0c6167af1c8640  ../../../../crates/config/tests/config.rs
+d29f81a4ebd8b2e995ea9fa04beac713882094ae14400e850bc6632647e84622  ../../../../crates/config/Cargo.toml
+adc11e4f053b5d838c06d5ac7be1d1eac774afb7056b5ef5fe8e763da7cfb38c  ../../../../Cargo.toml
+52273414e0a2abc885fac74dcf3583939c476d23d56f81726d09248d1e1bdcbb  ../../../../Cargo.lock
+47ede0ff88d23ed9c5de7ef12609b78883393db748dd095a8c6a03953a9ea84c  ../eve31-validation.md
+9286072b583ebdb164a3461ba27aee4bad06db799bbe8a9dc45718ee5ecce8c0  ../eve31-review.md
+a93469b62905cb51be6bc8a78efde001b8b65b93a23bba6896c96e6b7417bda8  gates.log
+34bbb39914a4ffd9004e16be212a0425c1c7250a78e0c87149bba0b18b107687  gates-traced.log
+3a7959a853ee67d1e00bbe38e703003f74c34dc7fe01e67d7da808087b819a6a  vendor-tree.txt

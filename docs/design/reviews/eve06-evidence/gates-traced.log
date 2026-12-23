@@ -1,0 +1,196 @@
++ set -euo pipefail
+++ dirname -- scripts/verify.sh
++ cd -- scripts/..
++ seconds=120
++ [[ ! 120 =~ ^[1-9][0-9]{0,2}$ ]]
++ ((  seconds > 600  ))
++ command -v timeout
++ timer=timeout
++ ((  0 > 1  ))
++ [[ all == all ]]
++ for name in fmt check clippy test msrv
++ gate fmt
++ case "$1" in
++ run fmt cargo fmt --check
++ local name=fmt status
++ shift
++ echo 'GATE fmt (deadline 120s + 5s kill grace)'
+GATE fmt (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo fmt --check
++ echo 'PASS fmt'
+PASS fmt
++ for name in fmt check clippy test msrv
++ gate check
++ case "$1" in
++ run check cargo check --workspace --locked --offline
++ local name=check status
++ shift
++ echo 'GATE check (deadline 120s + 5s kill grace)'
+GATE check (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo check --workspace --locked --offline
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
++ echo 'PASS check'
+PASS check
++ for name in fmt check clippy test msrv
++ gate clippy
++ case "$1" in
++ run clippy cargo clippy --workspace --all-targets --locked --offline -- -D warnings
++ local name=clippy status
++ shift
++ echo 'GATE clippy (deadline 120s + 5s kill grace)'
+GATE clippy (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.23s
++ echo 'PASS clippy'
+PASS clippy
++ for name in fmt check clippy test msrv
++ gate test
++ case "$1" in
++ run test cargo test --workspace --locked --offline
++ local name=test status
++ shift
++ echo 'GATE test (deadline 120s + 5s kill grace)'
+GATE test (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo test --workspace --locked --offline
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running unittests src/main.rs (target/debug/deps/eve_cli-19c750abdf90f2c9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_core-08fe6b66f63de2fb)
+
+running 18 tests
+test versioning::tests::schema_version_compatibility_matrix ... ok
+test versioning::tests::sequence_rules ... ok
+test envelope::tests::schema_gate_is_enforced_at_decode ... ok
+test versioning::tests::version_displays_as_major_dot_minor ... ok
+test envelope::tests::unknown_members_are_forward_compatible ... ok
+test errors::tests::error_fields_are_validated ... ok
+test errors::tests::tags_round_trip ... ok
+test errors::tests::unknown_tags_are_explicit_none ... ok
+test envelope::tests::invalid_inputs_are_typed_not_panics ... ok
+test envelope::tests::round_trip_preserves_all_fields ... ok
+test ids::tests::rejects_empty_overlong_and_excluded_bytes ... ok
+test ids::tests::different_id_types_do_not_unify ... ok
+test envelope::tests::payload_is_base64_in_wire_form ... ok
+test versioning::tests::ordering_and_equality_are_numeric ... ok
+test envelope::tests::canonical_bytes_are_stable_and_field_ordered ... ok
+test tests::session_id_compares_by_value ... ok
+test tests::core_contract_version_is_reported ... ok
+test ids::tests::accepts_printable_ascii_within_cap ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/contracts.rs (target/debug/deps/contracts-5b6b08e8e370c016)
+
+running 7 tests
+test error_validation_is_private_and_machine_readable ... ok
+test bounded_decode_rejects_large_and_deep_inputs ... ok
+test bad_base64_and_noncanonical_numeric_fields_are_rejected ... ok
+test unicode_escapes_require_four_ascii_hex_digits ... ok
+test branch_ancestry_round_trips_and_rejects_future_parent ... ok
+test unknown_number_grammar_and_json_controls ... ok
+test payload_byte_values_and_padding_round_trip ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_plugin_api-85afcd2d73f8ca87)
+
+running 2 tests
+test tests::frame_cap_is_exact_protocol_v0_value ... ok
+test tests::protocol_version_is_semver_like ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/framing.rs (target/debug/deps/framing-6537f27ae4593b51)
+
+running 8 tests
+test public_fields_cannot_bypass_encoder_validation ... ok
+test output_limit_boundary_cumulative_overflow_and_dispatch ... ok
+test real_dispatch_returns_unknown_error_with_exact_id ... ok
+test handshake_version_order_and_correlation ... ok
+test malformed_and_unknown_fields_use_production_decoder ... ok
+test real_incremental_decoder_at_every_split_and_coalesced ... ok
+test canonical_json_rpc_roundtrip_all_kinds_and_base64_lengths ... ok
+test exact_cap_and_oversize_are_fail_closed ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_test_support-b728e9893b4e76cc)
+
+running 6 tests
+test clock::tests::deadlines_are_explicit_and_overflow_is_atomic ... ok
+test persistence::tests::append_failure_and_partial_tail_reproduce_without_touching_disk ... ok
+test persistence::tests::failed_sync_does_not_acknowledge_and_fault_is_one_shot ... ok
+test model::tests::streaming_success_and_clock_wait ... ok
+test model::tests::rejects_invalid_and_oversized_scripts ... ok
+test model::tests::cancellation_and_transport_death_are_terminal ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/fixture-child.rs (target/debug/deps/eve_fixture_child-be26a005bd0c2b82)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/scenarios.rs (target/debug/deps/scenarios-1510544583b3d660)
+
+running 4 tests
+test clock_model_and_store_recover_after_crash_without_sleeps ... ok
+test scripted_stream_and_persistence_faults_replay_identically ... ok
+test spawn_validation_and_drop_cleanup ... ok
+test subprocess_stream_cancel_and_death_are_acknowledgement_driven ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/lib.rs (target/debug/deps/eve_tui-7a2d1f939faa12c6)
+
+running 1 test
+test tests::frontend_name_is_stable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_plugin_api
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_test_support
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests eve_tui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ echo 'PASS test'
+PASS test
++ for name in fmt check clippy test msrv
++ gate msrv
++ case "$1" in
++ run msrv cargo +1.75.0 check --workspace --locked --offline
++ local name=msrv status
++ shift
++ echo 'GATE msrv (deadline 120s + 5s kill grace)'
+GATE msrv (deadline 120s + 5s kill grace)
++ timeout --kill-after=5s 120s cargo +1.75.0 check --workspace --locked --offline
+    Blocking waiting for file lock on package cache
+    Finished dev [unoptimized + debuginfo] target(s) in 0.45s
++ echo 'PASS msrv'
+PASS msrv
+
+Runner exit: 0

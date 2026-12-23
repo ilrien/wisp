@@ -1,0 +1,18 @@
+[package]
+name = "fixturefrontend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+frontend = { path = "../frontend" }
+pluginapi = { path = "../pluginapi" }
+supervise = { path = "../supervise" }
+
+[dev-dependencies]
+corelib = { path = "../corelib" }
+
+[lints]
+workspace = true

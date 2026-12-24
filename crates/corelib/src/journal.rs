@@ -823,6 +823,59 @@ impl Journal<File> {
         Self::reopen_file_continuing(path, None)
     }
 
+    /// Read-only replay of a file that may still be growing under its
+    /// writer. Unlike [`Self::replay_continuing`], the validated
+    /// high-water is not an ownership ceiling: a lock-free reader can
+    /// observe complete frames appended between the validation scan and
+    /// this replay, and that is concurrent growth, not corruption.
+    /// Framing and dense ordering are still checked record by record.
+    fn replay_readonly(
+        &mut self,
+        prev_high: Option<Sequence>,
+        mut visit: impl FnMut(ReplayItem<'_>),
+    ) -> Result<(), JournalError> {
+        if self.poisoned {
+            return Err(JournalError::Poisoned);
+        }
+        self.poisoned = true;
+        self.storage.seek(SeekFrom::Start(0))?;
+        let header = read_header(&mut self.storage)?;
+        if header.session != self.session {
+            return Err(JournalError::ForeignSession);
+        }
+        if header != self.header {
+            return Err(JournalError::Corrupt("journal header changed"));
+        }
+        let mut history = 0usize;
+        let mut seen = prev_high;
+        loop {
+            let offset = self.storage.stream_position()?;
+            while history < self.recovery_history.len()
+                && self.recovery_history[history].retained_bytes <= offset
+            {
+                visit(ReplayItem::RecoveredTail(
+                    self.recovery_history[history].notice(),
+                ));
+                history += 1;
+            }
+            match next_record(&mut self.storage, &self.session, seen)? {
+                Some(record) => {
+                    seen = Some(record.event.sequence);
+                    visit(ReplayItem::Record(&record));
+                }
+                None => break,
+            }
+        }
+        while history < self.recovery_history.len() {
+            visit(ReplayItem::RecoveredTail(
+                self.recovery_history[history].notice(),
+            ));
+            history += 1;
+        }
+        self.poisoned = false;
+        Ok(())
+    }
+
     /// Replays a journal file through a read-only descriptor. It does not
     /// open for write, repair, flush, or sync; recovery evidence is read and
     /// emitted but never altered.
@@ -835,7 +888,7 @@ impl Journal<File> {
         let storage = File::open(path)?;
         let mut journal = Self::reopen_continuing_readonly(storage, prev_high)?;
         journal.recovery_history = history;
-        journal.replay_continuing(prev_high, visit)
+        journal.replay_readonly(prev_high, visit)
     }
 
     /// Reads only a journal file's header session (EVE-35 navigation

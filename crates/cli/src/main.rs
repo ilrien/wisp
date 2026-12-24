@@ -973,25 +973,28 @@ fn run_fanout(args: &[String]) {
     // its own thread (the `Signals` iterator blocks on `read`)
     // so the signal is read promptly and forwarded to the stop
     // flag without blocking the main thread.
-    let stop_for_signal = stop.clone();
-    match signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT]) {
-        Ok(mut signals) => {
-            std::thread::Builder::new()
-                .name("wisp-fanout-sigint".into())
-                .spawn(move || {
-                    // The first signal is what we want; subsequent
-                    // SIGINTs are no-ops because the stop flag is
-                    // idempotent, and the iterator stays open until
-                    // the process exits.
-                    if signals.forever().next().is_some() {
-                        stop_for_signal.raise();
-                    }
-                })
-                .ok();
+    #[cfg(unix)]
+    {
+        let stop_for_signal = stop.clone();
+        match signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT]) {
+            Ok(mut signals) => {
+                std::thread::Builder::new()
+                    .name("wisp-fanout-sigint".into())
+                    .spawn(move || {
+                        // The first signal is what we want; subsequent
+                        // SIGINTs are no-ops because the stop flag is
+                        // idempotent, and the iterator stays open until
+                        // the process exits.
+                        if signals.forever().next().is_some() {
+                            stop_for_signal.raise();
+                        }
+                    })
+                    .ok();
+            }
+            Err(error) => eprintln!(
+                "wisp fanout: cannot install SIGINT handler: {error}; Ctrl-C will exit the process instead of cancelling the run"
+            ),
         }
-        Err(error) => eprintln!(
-            "wisp fanout: cannot install SIGINT handler: {error}; Ctrl-C will exit the process instead of cancelling the run"
-        ),
     }
     let report = fanout::run(
         &root,

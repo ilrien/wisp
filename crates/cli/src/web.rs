@@ -1224,7 +1224,6 @@ struct Tail {
 }
 
 fn segment_stamps(path: &Path) -> Option<Vec<SegmentStamp>> {
-    use std::os::unix::fs::MetadataExt;
     let mut files = Vec::new();
     for entry in std::fs::read_dir(path.join("segments")).ok()? {
         let entry = entry.ok()?;
@@ -1232,11 +1231,18 @@ fn segment_stamps(path: &Path) -> Option<Vec<SegmentStamp>> {
         if !meta.is_file() || files.len() >= 512 {
             return None;
         }
+        #[cfg(unix)]
+        let (identity, changed) = {
+            use std::os::unix::fs::MetadataExt;
+            ((meta.dev(), meta.ino()), (meta.ctime(), meta.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let (identity, changed) = ((0, 0), (0, 0));
         files.push(SegmentStamp {
             name: entry.file_name(),
-            identity: (meta.dev(), meta.ino()),
+            identity,
             size: meta.len(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
+            changed,
             modified: meta.modified().ok()?,
         });
     }

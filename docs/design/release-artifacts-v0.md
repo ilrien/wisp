@@ -58,20 +58,24 @@ shipping a silent gap.
 
 ## Platform validation matrix
 
-Single-Linux-host alpha stance: only the build machine's target
-is validated.
+Single-Linux-host alpha stance: `package.sh` keeps a single
+`VALIDATED_TARGET` (`x86_64-unknown-linux-gnu`) and stamps
+`validated: true` only on that triple. Native-host runs from the
+manual [native platform evidence](native-platform-evidence-v0.md)
+workflow are recorded below and do not change the manifest stamp.
 
 | Target | Status |
 |---|---|
 | `x86_64-unknown-linux-gnu` | Smoke-tested (`cli/tests/package.rs` + `dist/smoke.sh`) |
-| `aarch64-unknown-linux-gnu` | Not validated: no runner available |
-| `x86_64-apple-darwin` / `aarch64-apple-darwin` | Not validated: no runner available |
-| `x86_64-pc-windows-msvc` | Not validated: no runner available; scripts assume POSIX (`tar`, `sha256sum`) |
+| `aarch64-unknown-linux-gnu` | Native package + smoke + provider/credential tests passed on `ubuntu-24.04-arm` (run 51633207081, commit 025d1287); manifest still stamps `validated: false` under the single-target stance |
+| `x86_64-apple-darwin` / `aarch64-apple-darwin` | Native runner script and targeted tests defined; macOS arm64 run blocked on GitHub `macos-15` runner availability (earlier BSD `stat` failure fixed in `dist/gnu-tools.sh`); not validated |
+| `x86_64-pc-windows-msvc` | Partial native evidence on `windows-2025`: build, `--version`, cargo-install check, and credential/trust/provider/auth/oauth tests passed (run 51633207081); no terminal/PTY smoke path because scripts assume POSIX (`tar`, `sha256sum`); not validated |
 
 `package.sh` records the actual host triple in `manifest.json`
-and refuses to stamp any other triple as validated. Adding a
-platform means adding a runner, running the same smoke, and
-extending this table — never editing the table by hand.
+and refuses to stamp any other triple as validated. Native evidence
+records what each host actually ran; adding a validated release target
+means extending the validated-target scope after the same smoke runs
+and passes there.
 
 **What the gate proves, and what it cannot.** The smoke reads the
 manifest back out of the shipped tarball (the staging copy is removed

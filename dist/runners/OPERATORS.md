@@ -77,6 +77,19 @@ runners:
 - `windows` (`windows-2025`): build + version probe + install
   check, same steps as `dist/runners/windows.ps1`.
 
+## Native platform evidence workflow
+
+`.github/workflows/native-platform.yml` is a manual
+`workflow_dispatch` companion that records package/install, smoke,
+provider and credential evidence on Linux arm64
+(`ubuntu-24.04-arm`), macOS arm64 (`macos-15`), and Windows x64
+(`windows-2025`), including the targeted native provider and
+credential test suites. It never runs on push or pull requests and
+is not part of the locked/offline gates. Results and known gaps
+(Windows terminal/PTY smoke and owner-only ACLs; macOS runner
+availability) are recorded in
+`docs/design/native-platform-evidence-v0.md`.
+
 ## Recording a result
 
 After running on real hardware, update `dist/runners/matrix.md`:

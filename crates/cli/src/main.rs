@@ -3505,7 +3505,7 @@ fn run_exec(
         "completed"
     }
     .to_string();
-    let mut reply_value = result.as_ref().ok().cloned();
+    let reply_value = result.as_ref().ok().cloned();
     let mut error_value = result.as_ref().err().cloned();
     if let Err(reason) = &result {
         eprintln!("wisp exec: {reason}");

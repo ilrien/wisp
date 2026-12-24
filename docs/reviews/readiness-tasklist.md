@@ -76,13 +76,24 @@ resume context checks, and cancellation coverage from installed binaries.
   44×16 and 80×24. They retained the draft across cancellation, corrected
   an invalid URL in place, fetched the keyless model catalog, applied the
   first model edit after approval, and displayed the provider reply.
-  Masked and OAuth first-use acceptance, interactive fallback migration,
-  and the wider argv matrix remain open. [Exec fixtures](../../crates/cli/tests/exec.rs)
+  Masked and OAuth first-use acceptance and the interactive fallback
+  migration are covered: the masked deepseek key stays behind bullets and
+  the oauth device-flow grant chats with `Bearer tok-oauth-first`, both at
+  44×16 and 80×24, and the plain loop now refuses an ordinary prompt
+  without a provider while slash and shell commands keep working. The
+  wider argv matrix is pinned for verbless commands and exec flags
+  (exit 2, command-named refusal, usage lines, nothing minted);
+  provider-positional commands treat a dash as their provider instead.
+  [Exec fixtures](../../crates/cli/tests/exec.rs)
 - **RD-06 and RD-07.** Fresh sessions use Allow. Saved Ask policies
   request approval for each call and fail headless when a call needs
   an answer. `/policy ask` and `/policy deny` revoke remembered grants.
   Legacy Allow values migrate to Ask and observed per-tool grants still
-  restore. The full project-trust and worker-policy matrix remains open.
+  restore. Process-level trust decisions (always, never, forget, reopen)
+  gate foreign docs across refreshes, policy rules persist per session
+  root, a saved Ask policy fails a headless queue item that needs an
+  answer, and approvals journal as replay facts. The fleet cultivation
+  worker-policy denial at the CLI boundary remains open.
   [Tool approval contract](../design/safety-yolo-v0.md)
 - **RD-09.** Help and completion teach bare `wisp`. The old terminal
   spelling still resolves for scripts that use it.

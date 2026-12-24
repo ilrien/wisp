@@ -66,7 +66,8 @@ CLI fixtures cover default Allow, saved Ask and Deny, legacy policy
 migration, and revocation. The terminal fixture runs a shell escape
 without input, then selects Ask and approves one call and refuses a second
 with changed arguments. Installed headless sessions run a model edit with
-the default rule. An explicit Ask fixture verifies headless refusal.
+the default rule. An explicit Ask fixture verifies headless refusal, and a
+saved Ask policy fails a headless queue item whose call needs an answer.
 
 The `read-only` sandbox still refuses a mutating call by shape — that
 is the one boundary a `/policy allow` never reached and still does not.

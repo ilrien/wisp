@@ -268,7 +268,41 @@ as its exclusive start and the captured high-water mark as its
 inclusive end. When the run appends events, `run_id` joins the session
 ID and the first sequence in that range. An early startup failure can
 have null session and event fields. Invalid invocation syntax still
-exits 2.
+exits 2. The additive `result` and `usage` fields preserve every
+existing field and are ignored by older readers.
+
+The `usage` object aggregates the run's own event range: `complete`
+(false when any usage record was unreported or corrupt), `rounds`,
+`reported_rounds`, `incomplete_rounds`, `skipped_corrupt`,
+`prompt_tokens`, `completion_tokens`, `total_tokens`,
+`cache_read_tokens`, `cache_write_tokens`, `unpriced_rounds`, and
+`cost_usd_micro`. A round whose provider stream was interrupted,
+refused without usage, or otherwise never reported usage journals an
+explicit `reported: false` record with empty counters and no cost;
+it is not counted as a zero-billed turn. `cost_usd_micro` is null
+whenever the run's usage is incomplete or carries an unpriced round,
+and `0` when every round had a known zero cost or the run made no
+provider call. The object agrees with `wisp usage`, `/usage`,
+`wisp state`, and the report spend facts.
+
+`--output-schema <path>` is accepted with `--format final-json`. The
+schema file is read and structurally checked before the session root
+is created or a provider is called: unreadable, oversized (over 1
+MiB), malformed, or unsupported schemas exit 2 with empty stdout.
+The bounded JSON Schema subset supports boolean schemas; `type`,
+`enum`, `const`, `required`, `properties`, `additionalProperties`,
+`items`, `minItems`, `maxItems`, `minProperties`, `maxProperties`,
+`minLength`, `maxLength`, `minimum`, `maximum`, `allOf`, `anyOf`,
+`oneOf`, and `not`; annotations (`$schema`, `$id`, `title`,
+`description`, `default`, `examples`, `$comment`) are ignored and an
+unknown keyword is refused rather than silently weakened. A completed
+reply is parsed as one JSON value and validated against the schema
+before exit 0. On success the parsed value is emitted as `result`.
+On a parse or validation mismatch the object reports `failed`, keeps
+the rejected raw `reply` and a diagnostic `error`, emits the same
+diagnostic on stderr, sets `result` to null, and exits 1. Partial,
+cancelled, and failed runs are not schema-validated: their `result`
+stays null and their exit status already reflects the interruption.
 
 Wisp commits an attempt marker before making an estimated-spend request.
 After a provider reports usage and the usage is committed, Wisp commits

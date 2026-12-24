@@ -152,6 +152,28 @@ fn sigint_settles_active_and_queued_workers_in_the_final_snapshot() {
         snapshot.ends_with("# wisp fleet status: done\n"),
         "{snapshot}"
     );
+
+    // Cleanup released the writer locks: a second fleet run reacquires
+    // the old session root and completes a turn in it.
+    let (ok, second, stderr) = run(
+        &[
+            "fleet",
+            "run",
+            "--dir",
+            fleet.to_str().unwrap(),
+            "--sessions",
+            "1",
+        ],
+        root,
+    );
+    assert!(
+        ok,
+        "a later fleet run reacquires the old session root: {second} {stderr}"
+    );
+    assert!(
+        second.contains("s-0 opened outcome=Completed"),
+        "the old session completed after reacquisition: {second}"
+    );
 }
 
 #[test]

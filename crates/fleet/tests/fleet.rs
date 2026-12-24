@@ -589,3 +589,93 @@ fn fleet_workers_cultivate_their_own_trees_and_merge_back() {
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&trees).ok();
 }
+
+fn journal_markers(root: &std::path::Path, session: &str) -> Vec<looplib::TurnOutcome> {
+    let id = corelib::SessionId::new(session).expect("valid session id");
+    let mut outcomes = Vec::new();
+    let _ = corelib::segments::replay_session_dir(&root.join("segments"), &id, |item| {
+        if let corelib::journal::ReplayItem::Record(record) = item {
+            if let Some(marker) =
+                looplib::TurnMarker::parse(&record.event().payload, record.event().sequence)
+            {
+                outcomes.push(marker.outcome);
+            }
+        }
+        true
+    });
+    outcomes
+}
+
+#[test]
+fn cancel_stops_an_active_loop_journals_cancelled_turn_and_releases_the_root() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("active-cancel");
+    let spec = FleetSpec {
+        sessions: 1,
+        concurrency: 1,
+        turns_each: 100_000,
+        tools: Vec::new(),
+        scripts: vec![vec![
+            ScriptEvent::Text("tick".to_string()),
+            ScriptEvent::TurnEnd,
+        ]],
+        project: None,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (handle, mut observer) =
+        spawn_with_cancellation(&dir, &spec, Arc::clone(&cancel)).expect("spawn");
+    let root = dir.join("s-0");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rows = observer.poll();
+        let running = rows.iter().any(|row| row.state() == WorkerState::Running);
+        if running && !journal_markers(&root, "s-0").is_empty() {
+            break;
+        }
+        if handle.is_finished() {
+            panic!("worker finished before cancel was raised: {rows:?}");
+        }
+        if Instant::now() >= deadline {
+            cancel.store(true, Ordering::SeqCst);
+            handle.join();
+            panic!("worker never reached its first turn: {rows:?}");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    cancel.store(true, Ordering::SeqCst);
+    handle.join();
+    let reports = observer.poll();
+    assert_eq!(reports.len(), 1);
+    let report = &reports[0];
+    assert!(report.opened);
+    assert_eq!(
+        report.outcome,
+        Some(RunOutcome::Cancelled),
+        "an active worker stops with the common cancelled outcome: {report:?}"
+    );
+    assert_eq!(report.state(), WorkerState::Verifying);
+    let markers = journal_markers(&root, "s-0");
+    assert!(
+        markers.contains(&looplib::TurnOutcome::Cancelled),
+        "the interrupted turn is durably finalized as cancelled: {markers:?}"
+    );
+
+    let resumed_spec = FleetSpec {
+        sessions: 1,
+        concurrency: 1,
+        turns_each: 8,
+        tools: vec!["echo".to_string()],
+        scripts: vec![work_script("echo")],
+        project: None,
+    };
+    let (resumed, mut resumed_observer) =
+        spawn(&dir, &resumed_spec).expect("the cleaned-up root can be reopened");
+    resumed.join();
+    let rows = resumed_observer.poll();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, Some(RunOutcome::Completed));
+    assert!(rows[0].opened);
+    std::fs::remove_dir_all(&dir).ok();
+}

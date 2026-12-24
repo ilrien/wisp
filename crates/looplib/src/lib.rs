@@ -345,7 +345,7 @@ pub enum ProviderEvent {
 }
 
 /// Ledger schema version for [`CallUsage`] payloads.
-pub const USAGE_SCHEMA_VERSION: u32 = 3;
+pub const USAGE_SCHEMA_VERSION: u32 = 4;
 
 /// One provider call's billed usage (EVE-55 ledger). Tokens are
 /// exact provider-reported facts; `cost_usd_micro` is a labeled
@@ -382,6 +382,11 @@ pub struct CallUsage {
     pub attempts: u32,
     /// Pricing table version behind `cost_usd_micro`.
     pub pricing_version: u32,
+    /// Whether the provider actually reported usage for this call.
+    /// `false` marks an incomplete record: the token counters and
+    /// cost are unknown placeholders, never zero-billed facts.
+    /// v1-v3 lines predate the field and parse as `true`.
+    pub reported: bool,
 }
 
 impl CallUsage {
@@ -405,7 +410,7 @@ impl CallUsage {
             None => "null".to_string(),
         };
         format!(
-            "{{\"v\":{v},\"model\":\"{model}\",\"via\":{via},\"prompt\":{prompt},\"completion\":{completion},\"total\":{total},\"cache_read\":{cache_read},\"cache_write\":{cache_write},\"cost_usd_micro\":{cost},\"latency_ms\":{latency},\"attempts\":{attempts},\"pricing_v\":{pricing}}}",
+            "{{\"v\":{v},\"model\":\"{model}\",\"via\":{via},\"prompt\":{prompt},\"completion\":{completion},\"total\":{total},\"cache_read\":{cache_read},\"cache_write\":{cache_write},\"cost_usd_micro\":{cost},\"latency_ms\":{latency},\"attempts\":{attempts},\"pricing_v\":{pricing},\"reported\":{reported}}}",
             v = USAGE_SCHEMA_VERSION,
             model = esc(&self.model),
             prompt = self.prompt_tokens,
@@ -416,6 +421,7 @@ impl CallUsage {
             latency = self.latency_ms,
             attempts = self.attempts,
             pricing = self.pricing_version,
+            reported = self.reported,
         )
     }
 
@@ -423,18 +429,24 @@ impl CallUsage {
     /// pinned, required fields present, unknown fields ignored.
     /// Anything else is `None` — a corrupt usage line must never
     /// poison the summary, it is skipped and counted. v1 lines
-    /// (before `via`) still parse, with `via: None`, and v1/v2
-    /// lines (before the cache split) parse with zero cache, so
-    /// old journals keep their usage.
+    /// (before `via`) still parse, with `via: None`, v1/v2 lines
+    /// (before the cache split) parse with zero cache, and pre-v4
+    /// lines (before the reported flag) parse as reported, so old
+    /// journals keep their usage.
     pub fn parse(payload: &str) -> Option<CallUsage> {
         let body = payload.trim();
         if !is_object_frame(body) {
             return None;
         }
         let version = field_number(body, "\"v\":")?;
-        if version != 1 && version != 2 && version != u64::from(USAGE_SCHEMA_VERSION) {
+        if !matches!(version, 1 | 2 | 3) && version != u64::from(USAGE_SCHEMA_VERSION) {
             return None;
         }
+        let reported = if version < 4 {
+            true
+        } else {
+            field_bool(body, "\"reported\":")?
+        };
         let via = if version == 1 {
             None
         } else {
@@ -460,6 +472,7 @@ impl CallUsage {
             latency_ms: field_number(body, "\"latency_ms\":")?,
             attempts: u32::try_from(field_number(body, "\"attempts\":")?).ok()?,
             pricing_version: u32::try_from(field_number(body, "\"pricing_v\":")?).ok()?,
+            reported,
         })
     }
 }
@@ -858,6 +871,19 @@ fn field_number_or_null(body: &str, key: &str) -> Option<Option<u64>> {
         };
     }
     field_number(body, key).map(Some)
+}
+
+/// Boolean literal following the first `key`.
+fn field_bool(body: &str, key: &str) -> Option<bool> {
+    let rest = body.split_once(key)?.1;
+    for (text, value) in [("true", true), ("false", false)] {
+        if let Some(after) = rest.strip_prefix(text) {
+            if after.starts_with(',') || after.starts_with('}') {
+                return Some(value);
+            }
+        }
+    }
+    None
 }
 
 /// Quoted string or literal `null` following the first `key`.
@@ -2531,12 +2557,16 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
     }
 
     /// Journals one billed usage record outside any turn: a refusal's
-    /// prompt, a fork summary's call. One `EventKind::Usage` frame
-    /// and nothing else, so the run's health, its turn accounting,
-    /// and its outcome are unchanged — but the spend is not lost.
+    /// prompt, an incomplete round's unknown spend, a fork summary's
+    /// call. One `EventKind::Usage` frame and nothing else, so the
+    /// run's health, its turn accounting, and its outcome are unchanged
+    /// — but the spend evidence is not lost. Committed immediately so
+    /// the frame survives a process that exits before another turn.
     pub fn append_usage(&mut self, record: &CallUsage) -> Result<(), WriterError> {
         let payload = record.encode().into_bytes();
-        self.append_frame(EventKind::Usage, None, payload)
+        self.append_frame(EventKind::Usage, None, payload)?;
+        self.writer.commit()?;
+        Ok(())
     }
 
     /// The marker of the turn this session is on: the leaf.

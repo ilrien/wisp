@@ -228,16 +228,17 @@ impl looplib::CompactPolicy for ModelPolicy {
             summary_stream_failure(&provider, &usage, usage_reported, started, error)
         })?;
         let summary = text.trim().to_string();
-        // The summary call billed like any round: its usage is returned
-        // for the loop to journal, not dropped with the stream. No
-        // usage chunk means no record — `None`, never a zeroed guess.
-        // One `stream` call is one attempt; the retry loop lives in
-        // `stream_turn`, which the summary path does not use.
-        let billed = if usage_reported {
-            Some(billed_call_usage(&provider, &usage, started))
+        // The summary call is journaled like any round: reported
+        // counters bill, and a stream that never reported usage
+        // journals an explicit incomplete record rather than a
+        // zeroed guess. One `stream` call is one attempt; the retry
+        // loop lives in `stream_turn`, which the summary path does
+        // not use.
+        let billed = Some(if usage_reported {
+            billed_call_usage(&provider, &usage, started)
         } else {
-            None
-        };
+            incomplete_call_usage(&provider, started)
+        });
         if summary.is_empty() {
             return Err(looplib::SummaryFailure {
                 reason: "the model wrote no summary".to_string(),
@@ -272,17 +273,38 @@ fn billed_call_usage(
         latency_ms: started.elapsed().as_millis() as u64,
         attempts: 1,
         pricing_version,
+        reported: true,
+    }
+}
+
+/// Journals a summary call whose provider never reported usage.
+fn incomplete_call_usage(
+    provider: &LiveProvider,
+    started: std::time::Instant,
+) -> looplib::CallUsage {
+    looplib::CallUsage {
+        via: None,
+        model: provider.model.clone(),
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cost_usd_micro: None,
+        latency_ms: started.elapsed().as_millis() as u64,
+        attempts: 1,
+        pricing_version: 0,
+        reported: false,
     }
 }
 
 /// Maps a failed summary stream to a failure that keeps the call's
-/// billed usage. A refusal still billed its prompt, so the refusal's
+/// usage evidence. A refusal still billed its prompt, so the refusal's
 /// usage — merged with any usage chunks the attempt streamed, like
-/// the turn path — rides along for the loop to journal; every other
-/// failure carries nothing. Usage chunks from a stream that died any
-/// other way are partial by definition — the stream never sent its
-/// final accounting — so they are dropped with it, exactly as the
-/// turn path drops them.
+/// the turn path — rides along for the loop to journal; an unreported
+/// refusal or any other stream failure carries an explicit incomplete
+/// record instead. Partial counters from a stream that died are
+/// dropped, exactly as the turn path drops them.
 fn summary_stream_failure(
     provider: &LiveProvider,
     usage: &provider::Usage,
@@ -301,17 +323,18 @@ fn summary_stream_failure(
                 (None, true) => Some(*usage),
                 (None, false) => None,
             };
-            let billed = merged
-                .as_ref()
-                .map(|report| billed_call_usage(provider, report, started));
+            let billed = match merged.as_ref() {
+                Some(report) => billed_call_usage(provider, report, started),
+                None => incomplete_call_usage(provider, started),
+            };
             looplib::SummaryFailure {
                 reason,
-                usage: billed.map(Box::new),
+                usage: Some(Box::new(billed)),
             }
         }
         _ => looplib::SummaryFailure {
             reason,
-            usage: None,
+            usage: Some(Box::new(incomplete_call_usage(provider, started))),
         },
     }
 }

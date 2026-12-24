@@ -623,7 +623,7 @@ impl ChatExecutor {
         let row = ctx
             .call()
             .and_then(|call| self.rows.borrow_mut().remove(call.as_str()));
-        if matches!(name, SHELL_TOOL | SEARCH_TOOL) && ctx.cancelled() {
+        if ctx.cancelled() {
             return outcome;
         }
         self.calls.borrow_mut().push(CallSummary {
@@ -792,7 +792,14 @@ impl ChatExecutor {
             } else {
                 None
             };
-            match loadout.call(&plugin, name, args, live) {
+            let mut stop_control = || {
+                let stopped = live();
+                if stopped {
+                    ctx.cancel();
+                }
+                stopped
+            };
+            match loadout.call(&plugin, name, args, &mut stop_control) {
                 Ok(Ok(output)) => {
                     *self.edit_receipt.borrow_mut() =
                         probe.and_then(crate::recovery::EditProbe::verify);
@@ -806,6 +813,9 @@ impl ChatExecutor {
                     ));
                 }
                 Err(error) => {
+                    if matches!(&error, supervise::SuperviseError::CallCancelled { .. }) {
+                        ctx.cancel();
+                    }
                     return Err(looplib::ToolError::Failed(error.to_string().into_bytes()));
                 }
             }
@@ -6744,6 +6754,7 @@ impl ChatSession {
             latency_ms: 0,
             attempts: 1,
             pricing_version,
+            reported: true,
         };
         if let Err(error) = self.agent_loop.append_refused_usage(&record) {
             // The answer was already refused; failing to record its cost
@@ -6757,6 +6768,41 @@ impl ChatSession {
         if let Err(error) = self.settle_estimated_attempt(true) {
             self.view.push_system(&error);
         }
+    }
+
+    /// Journals a provider round whose usage was not reported.
+    ///
+    /// The record keeps the round visible to `wisp usage` and the final
+    /// result with `reported: false`, empty counters, and no cost:
+    /// unknown is not zero. It is append-only usage evidence and leaves
+    /// turn accounting and outcome untouched.
+    fn journal_incomplete_usage(
+        &mut self,
+        model: &str,
+        via: Option<String>,
+        latency_ms: u64,
+        attempts: u32,
+    ) {
+        let record = looplib::CallUsage {
+            reported: false,
+            via,
+            model: model.to_owned(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd_micro: None,
+            latency_ms,
+            attempts,
+            pricing_version: 0,
+        };
+        if let Err(error) = self.agent_loop.append_refused_usage(&record) {
+            self.view
+                .push_system(&format!("could not journal incomplete usage: {error}"));
+            return;
+        }
+        self.usage.add(&record);
     }
 
     fn note_provider_failure(&mut self, error: &provider::ProviderError) {
@@ -9204,12 +9250,17 @@ impl ChatSession {
                     Ok(outcome) => {
                         usage_reported = outcome.usage_reported;
                         self.exec_output_limited = outcome.output_limited;
-                        // Registry pricing shadows the static table
-                        // (see `round_cost_micro`); unknown models
-                        // stay unpriced.
-                        let (cost_usd_micro, pricing_version) =
-                            round_cost_micro(&provider.name, &provider.model, &outcome.usage);
+                        // Unknown usage is marked, never priced as zero.
+                        let (cost_usd_micro, pricing_version) = if outcome.usage_reported {
+                            // Registry pricing shadows the static table
+                            // (see `round_cost_micro`); unknown models
+                            // stay unpriced.
+                            round_cost_micro(&provider.name, &provider.model, &outcome.usage)
+                        } else {
+                            (None, 0)
+                        };
                         let billed = CallUsage {
+                            reported: outcome.usage_reported,
                             via: via.clone(),
                             model: provider.model.clone(),
                             prompt_tokens: outcome.usage.prompt_tokens,
@@ -9229,8 +9280,8 @@ impl ChatSession {
                         // operator asked for it, the partial text is not
                         // journaled, and the page has to be able to say
                         // "cancelled" rather than render it as an error.
-                        self.view
-                            .show_cancelled("turn cancelled: nothing was journaled");
+                        self.journal_incomplete_usage(&provider.model, via.clone(), 0, 0);
+                        self.view.show_cancelled("turn cancelled: output discarded");
                         self.update_status("provider", "cancelled");
                         self.persist_ui_state();
                         return false;
@@ -9270,6 +9321,8 @@ impl ChatSession {
                                 via.clone(),
                                 &usage,
                             );
+                        } else {
+                            self.journal_incomplete_usage(&provider.model, via.clone(), 0, 0);
                         }
                         self.update_status("provider", "blocked");
                         self.clear_activity();
@@ -9277,6 +9330,7 @@ impl ChatSession {
                         return false;
                     }
                     Err(error) => {
+                        self.journal_incomplete_usage(&provider.model, via.clone(), 0, 0);
                         self.note_provider_failure(&error);
                         self.update_status("provider", "failed");
                         self.clear_activity();
@@ -10582,6 +10636,7 @@ impl ChatSession {
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(provider::ProviderError::Cancelled) => {
+                    self.journal_incomplete_usage(&model, via.clone(), 0, 0);
                     self.view.show_cancelled("follow-up cancelled");
                     self.update_status("provider", "cancelled");
                     self.end_chain();
@@ -10593,6 +10648,8 @@ impl ChatSession {
                     } = &error
                     {
                         self.journal_refused_usage(&provider, &model, via.clone(), usage);
+                    } else {
+                        self.journal_incomplete_usage(&model, via.clone(), 0, 0);
                     }
                     self.note_provider_failure(&error);
                     self.update_status("provider", "failed");
@@ -10611,8 +10668,13 @@ impl ChatSession {
             }
             // Journal this round's own usage with its text, then the text
             // turn, so the tokens are durable before any plan dispatches.
-            let (round_cost, pricing_version) = round_cost_micro(&provider, &model, &outcome.usage);
+            let (round_cost, pricing_version) = if outcome.usage_reported {
+                round_cost_micro(&provider, &model, &outcome.usage)
+            } else {
+                (None, 0)
+            };
             let round_usage = CallUsage {
+                reported: outcome.usage_reported,
                 via: via.clone(),
                 model: model.clone(),
                 prompt_tokens: outcome.usage.prompt_tokens,
@@ -13244,6 +13306,10 @@ impl ChatSession {
                         ledger.unpriced
                     ));
                 }
+                if ledger.incomplete > 0 {
+                    self.view
+                        .push_system(&format!("incomplete usage turns: {}", ledger.incomplete));
+                }
                 for (model, (turns, tokens)) in &ledger.by_model {
                     self.view.push_system(&format!(
                         "model {model}: {turns} turn(s), {tokens} token(s)"
@@ -13305,6 +13371,10 @@ impl ChatSession {
                     ledger.completion,
                     ledger.total
                 ));
+                if ledger.incomplete > 0 {
+                    self.view
+                        .push_system(&format!("incomplete usage turns: {}", ledger.incomplete));
+                }
                 self.view.push_system(&format!(
                     "estimated cost: ${:.6}",
                     ledger.cost_micro as f64 / 1_000_000.0
@@ -13418,6 +13488,7 @@ impl ChatSession {
         facts.spend.cost_micro = ledger.cost_micro;
         facts.spend.latency_ms = ledger.latency_ms;
         facts.spend.unpriced_turns = ledger.unpriced;
+        facts.spend.incomplete_turns = ledger.incomplete;
         Ok(facts)
     }
 
@@ -13431,6 +13502,7 @@ impl ChatSession {
         facts.spend.billed_turns = self.usage.turns;
         facts.spend.latency_ms = self.usage.latency_ms;
         facts.spend.unpriced_turns = self.usage.unpriced;
+        facts.spend.incomplete_turns = self.usage.incomplete;
         facts.session = self.session_label();
         facts
     }
@@ -17335,6 +17407,8 @@ struct SessionUsage {
     latency_ms: u64,
     /// How many billed rounds carried no price estimate.
     unpriced: u64,
+    /// Provider rounds whose usage was not reported. Unknown is not zero.
+    incomplete: u64,
     /// The tokens the model was last given: the context's own size.
     ///
     /// A reading of the last round, not a sum: the context is what
@@ -17344,8 +17418,13 @@ struct SessionUsage {
 }
 
 impl SessionUsage {
-    /// Adds one billed round.
+    /// Adds one round: reported usage is billed, unreported usage is
+    /// counted as incomplete and never added to token or cost totals.
     fn add(&mut self, billed: &CallUsage) {
+        if !billed.reported {
+            self.incomplete = self.incomplete.saturating_add(1);
+            return;
+        }
         self.turns = self.turns.saturating_add(1);
         self.prompt = self.prompt.saturating_add(billed.prompt_tokens);
         self.completion = self.completion.saturating_add(billed.completion_tokens);
@@ -29931,6 +30010,7 @@ pub(crate) mod tests {
             latency_ms: 5,
             attempts: 1,
             pricing_version: 1,
+            reported: true,
         };
         let raw = corelib::encode_envelope(&corelib::EventEnvelope {
             session: session_id.clone(),
@@ -35395,6 +35475,7 @@ pub(crate) mod tests {
             latency_ms: 4200,
             attempts: 1,
             pricing_version: 1,
+            reported: true,
         };
         payloads.push((
             corelib::EventKind::Usage,

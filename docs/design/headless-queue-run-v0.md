@@ -284,13 +284,16 @@ Two shapes are refused before a turn:
   the session kernel lock. Parallel independent work is the fan-out's
   job ([`subagent-fanout-v0.md`](subagent-fanout-v0.md)), not this
   one's; a queue is ordered work, and ordering is the contract.
-- **No per-item deadline.** The turn is in-process and cannot be
-  preempted without killing the run, which is what a kill does — and
-  what the interrupted attempt then records. Claiming a deadline here
-  would be claiming a cancellation this surface does not have.
-- **A stop signal settles, it does not abandon.** The run closes with
-  `stopped` and the rest of the queue stays `pending`; a later run picks
-  it up.
+- **No per-item deadline.** A turn has no per-item timer. `SIGINT`
+  raises the shared stop latch the active session already observes, so
+  an in-flight provider stream or tool cancels through the common
+  outcome path; a killed process still leaves its open attempt to be
+  settled `unknown` by the next run.
+- **A stop signal settles, it does not abandon.** On `SIGINT` the run
+  cancels the active turn, journals the in-flight attempt as `unknown`
+  with the turn's reason, closes with `stopped`, leaves the rest of
+  the queue `pending`, releases the session, and exits 1; a later run
+  picks up the pending items without restarting the settled attempt.
 - **The reader reads the journal, never the report.** `wisp queue
   status` replays `<root>/queues/<name>` lock-free, so it is answered
   while a run is still writing, and it creates nothing to answer.
@@ -323,8 +326,10 @@ Two shapes are refused before a turn:
   (`a_second_resume_is_idempotent`), and run identities continue across
   runs (`run_identities_continue_across_runs`); a stop signal closes
   the run early with the rest still pending
-  (`a_stopped_run_closes_early_and_leaves_the_rest_pending`); a
-  corrupt record fails the replay
+  (`a_stopped_run_closes_early_and_leaves_the_rest_pending`);
+  a stop raised during an item settles that attempt `unknown`
+  (`a_stop_raised_during_an_item_settles_it_unknown_and_closes_stopped`);
+  a corrupt record fails the replay
   (`corrupt_records_fail_the_replay`) and a mixed journal fails both
   paths (`a_journal_that_mixes_two_queue_files_is_refused_by_both_paths`);
   each attempt carries the session's durable cursor
@@ -348,6 +353,10 @@ Two shapes are refused before a turn:
   rather than zero
   (`a_worker_with_no_tree_reports_the_field_absent_rather_than_zero`).
 - `crates/cli/tests/queue.rs` — the shipped binary end to end with
+  `SIGINT` cancelling an in-flight loopback stream, settling the item
+  `unknown`, closing `stopped`, and a later run completing the pending
+  item against a second provider response
+  (`sigint_settles_the_inflight_item_unknown_then_a_later_run_resumes_pending_items`), plus
   the local echo provider: three queued items produce three journaled
   `completed` outcomes readable by `wisp queue status`
   (`three_items_run_headless_and_each_outcome_is_journaled`), a

@@ -252,6 +252,7 @@ impl ModelReviewer<'_> {
                 latency_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
                 attempts: 1,
                 pricing_version,
+                reported: true,
             })?;
         }
         if let Some(reason) = violation {

@@ -77,6 +77,7 @@ fn billed(model: &str, prompt: u64, completion: u64, cost: Option<u64>) -> CallU
         latency_ms: 12,
         attempts: 1,
         pricing_version: 1,
+        reported: true,
     }
 }
 
@@ -394,6 +395,46 @@ fn codec_roundtrips_cache_and_reads_pre_split_lines_as_zero() {
     assert_eq!(parsed.cache_write_tokens, 0, "v1 predates the split");
 }
 
+/// v4 records carry the `reported` flag explicitly; incomplete usage
+/// round-trips without becoming a zero-billed turn, and pre-v4 lines
+/// parse as reported so old journals keep their usage.
+#[test]
+fn codec_roundtrips_incomplete_usage_and_reads_pre_v4_as_reported() {
+    let mut incomplete = billed("mystery-model", 0, 0, None);
+    incomplete.reported = false;
+    incomplete.pricing_version = 0;
+    incomplete.latency_ms = 900;
+    let encoded = incomplete.encode();
+    assert!(
+        encoded.contains("\"reported\":false"),
+        "v4 encodes the flag: {encoded}"
+    );
+    assert_eq!(CallUsage::parse(&encoded).expect("round-trips"), incomplete);
+    let mut reported = billed("mystery-model", 3, 4, None);
+    reported.reported = true;
+    assert_eq!(
+        CallUsage::parse(&reported.encode()).expect("reported round-trips"),
+        reported
+    );
+    for legacy in [
+        "{\"v\":1,\"model\":\"gpt-4o\",\"prompt\":1,\"completion\":1,\"total\":2,\"cost_usd_micro\":1,\"latency_ms\":12,\"attempts\":1,\"pricing_v\":1}",
+        "{\"v\":2,\"model\":\"gpt-4o\",\"via\":null,\"prompt\":1,\"completion\":1,\"total\":2,\"cost_usd_micro\":1,\"latency_ms\":12,\"attempts\":1,\"pricing_v\":1}",
+        "{\"v\":3,\"model\":\"gpt-4o\",\"via\":null,\"prompt\":1,\"completion\":1,\"total\":2,\"cache_read\":0,\"cache_write\":0,\"cost_usd_micro\":1,\"latency_ms\":12,\"attempts\":1,\"pricing_v\":1}",
+    ] {
+        let parsed = CallUsage::parse(legacy).expect("legacy usage parses");
+        assert!(parsed.reported, "pre-v4 lines are reported: {legacy}");
+    }
+    assert!(
+        CallUsage::parse(&encoded.replacen(",\"reported\":false", "", 1)).is_none(),
+        "a v4 line without the flag is refused, not guessed"
+    );
+    assert!(
+        CallUsage::parse(&encoded.replacen("\"reported\":false", "\"reported\":falsex", 1))
+            .is_none(),
+        "a junk suffix on the flag is refused"
+    );
+}
+
 /// A run that ends at `RunEnd` without an explicit `TurnEnd` still
 /// commits its usage and text.
 ///
@@ -496,6 +537,7 @@ fn usage_and_run_fact_parsers_fail_torn_or_junky_frames() {
         latency_ms: 5,
         attempts: 1,
         pricing_version: 7,
+        reported: true,
     };
     let enc = base.encode();
     assert!(

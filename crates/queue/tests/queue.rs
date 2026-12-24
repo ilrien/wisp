@@ -407,6 +407,61 @@ fn a_stopped_run_closes_early_and_leaves_the_rest_pending() {
 }
 
 #[test]
+fn a_stop_raised_during_an_item_settles_it_unknown_and_closes_stopped() {
+    let dir = root("stop-mid-item");
+    let queue = three_items();
+    let stop = StopFlag::new();
+    let shared = stop.shared();
+    struct StopOnFirst {
+        stop: StopFlag,
+        calls: Vec<String>,
+    }
+    impl ItemRunner for StopOnFirst {
+        fn run_item(&mut self, item: &queue::WorkItem, _run: &RunId) -> Result<ItemDone, String> {
+            self.calls.push(item.id.as_str().to_string());
+            if self.calls.len() == 1 {
+                self.stop.raise();
+                return Err("cancelled while running".to_string());
+            }
+            Ok(ItemDone::new("done".to_string(), 4))
+        }
+    }
+    let mut runner = StopOnFirst {
+        stop,
+        calls: Vec::new(),
+    };
+    let run = QueueRun::open(
+        &journal(&dir, "probe"),
+        session(),
+        branch(),
+        JournalConfig::default(),
+        &queue,
+    )
+    .expect("queue opens");
+    let report = run
+        .run(
+            &queue,
+            RunPolicy::Allow,
+            &StopFlag::from_shared(shared),
+            &mut runner,
+        )
+        .expect("the stopped run still closes");
+    assert!(report.stopped, "the stop is recorded on the run");
+    assert_eq!(report.completed, 0);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.unknown, 1, "the in-flight attempt is unknown");
+    assert_eq!(report.pending, 2, "the rest of the queue stays pending");
+    assert_eq!(runner.calls, vec!["one".to_string()]);
+    let projection =
+        queue::read_queue(&journal(&dir, "probe"), &session()).expect("the journal reads");
+    assert!(projection.runs[0].closed);
+    assert!(projection.runs[0].stopped);
+    assert_eq!(projection.items[0].state, ItemState::Unknown);
+    assert_eq!(projection.items[1].state, ItemState::Pending);
+    assert_eq!(projection.items[2].state, ItemState::Pending);
+}
+
+#[test]
 fn run_identities_continue_across_runs() {
     let dir = root("runs");
     let queue = three_items();

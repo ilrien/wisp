@@ -16,9 +16,12 @@
 
 use corelib::SessionId;
 use queue::{ItemState, QueueRecord};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 fn wisp() -> PathBuf {
@@ -664,4 +667,236 @@ fn a_run_streams_the_workers_own_tree_memory() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+fn slow_then_complete_provider() -> (
+    String,
+    mpsc::Receiver<()>,
+    mpsc::Sender<()>,
+    std::thread::JoinHandle<Result<(), String>>,
+) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback provider");
+    let address = listener.local_addr().expect("provider address");
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let (mut first, _) = listener
+            .accept()
+            .map_err(|error| format!("accept first request: {error}"))?;
+        first
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|error| error.to_string())?;
+        read_queue_http_request(&first)?;
+        first
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 4096\r\n\r\n")
+            .map_err(|error| format!("write slow head: {error}"))?;
+        first
+            .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"slow partial\"}}]}\n\n")
+            .map_err(|error| format!("write slow delta: {error}"))?;
+        first.flush().map_err(|error| error.to_string())?;
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(20));
+        drop(first);
+
+        let (mut second, _) = listener
+            .accept()
+            .map_err(|error| format!("accept resumed request: {error}"))?;
+        second
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|error| error.to_string())?;
+        read_queue_http_request(&second)?;
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"resumed answer\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        second
+            .write_all(response.as_bytes())
+            .map_err(|error| format!("write resumed response: {error}"))?;
+        second.flush().map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    (format!("http://{address}"), started_rx, release_tx, handle)
+}
+
+#[cfg(unix)]
+fn read_queue_http_request(stream: &TcpStream) -> Result<(), String> {
+    let mut stream = stream;
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let header_end = loop {
+        let count = stream
+            .read(&mut buffer)
+            .map_err(|error| format!("read request headers: {error}"))?;
+        if count == 0 {
+            return Err("request ended before headers".to_string());
+        }
+        request.extend_from_slice(&buffer[..count]);
+        if let Some(position) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+    let content_length = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .ok_or_else(|| "request missing content-length".to_string())?;
+    while request.len() < header_end + content_length {
+        let count = stream
+            .read(&mut buffer)
+            .map_err(|error| format!("read request body: {error}"))?;
+        if count == 0 {
+            return Err("request ended before body".to_string());
+        }
+        request.extend_from_slice(&buffer[..count]);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn queue_provider_command(dir: &Path, root: &Path, file: &Path, endpoint: &str) -> Command {
+    let mut command = Command::new(wisp());
+    command
+        .current_dir(dir)
+        .arg("queue")
+        .arg("run")
+        .arg(file)
+        .arg("--session-root")
+        .arg(root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", dir)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env("WISP_CREDENTIALS_FILE", dir.join("credentials"))
+        .env("WISP_CONFIG_FILE", dir.join("config"))
+        .env("WISP_TRUST_FILE", dir.join("trust"))
+        .env("WISP_PROVIDER_MOCK_API_KEY", "loopback-key")
+        .env("WISP_PROVIDER_MOCK_BASE_URL", endpoint)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn sigint_settles_the_inflight_item_unknown_then_a_later_run_resumes_pending_items() {
+    let dir = scratch("sigint");
+    let root = dir.join("sess");
+    std::fs::write(
+        dir.join("catalog-mock.json"),
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
+    let file = queue_file(
+        &dir,
+        "work.queue",
+        &[("one", "first slow task"), ("two", "second task")],
+    );
+    let (endpoint, started, release, server) = slow_then_complete_provider();
+    let mut child = queue_provider_command(&dir, &root, &file, &endpoint)
+        .spawn()
+        .expect("queue run spawns");
+    started
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the slow provider request reached the loopback server");
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::INT,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!(
+                "queue run did not stop on SIGINT: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    let _ = release.send(());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = stdout_of(&output);
+    assert!(stdout.contains("item one — unknown"), "{stdout}");
+    assert!(stdout.contains("item two — pending"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "queue work run-1: 0 completed, 0 failed, 1 unknown, 1 pending of 2 (stopped early)"
+        ),
+        "{stdout}"
+    );
+    let journal = projection(&root, "work");
+    assert!(journal.runs[0].closed, "the stopped run closed");
+    assert!(journal.runs[0].stopped, "the close records stopped");
+    assert_eq!(journal.items[0].state, ItemState::Unknown);
+    assert_eq!(journal.items[1].state, ItemState::Pending);
+    assert_eq!(
+        journal
+            .records
+            .iter()
+            .filter(|record| matches!(record, QueueRecord::ItemSettled { .. }))
+            .count(),
+        1,
+        "exactly one terminal was journaled for the interrupted attempt"
+    );
+
+    let resumed = queue_provider_command(&dir, &root, &file, &endpoint)
+        .output()
+        .expect("resumed queue run");
+    server
+        .join()
+        .expect("provider thread")
+        .expect("provider serves");
+    assert_eq!(
+        resumed.status.code(),
+        Some(1),
+        "the unknown item keeps the queue from claiming full success: {resumed:?}"
+    );
+    let resumed_stdout = stdout_of(&resumed);
+    assert!(
+        resumed_stdout.contains("item one — unknown"),
+        "{resumed_stdout}"
+    );
+    assert!(
+        resumed_stdout.contains("item two — completed"),
+        "{resumed_stdout}"
+    );
+    let journal = projection(&root, "work");
+    assert_eq!(journal.runs.len(), 2, "the resume opened run-2");
+    assert!(journal.runs[1].closed);
+    assert!(!journal.runs[1].stopped);
+    assert_eq!(
+        starts_of(&root, "work", "one"),
+        1,
+        "the unknown item is not restarted"
+    );
+    assert_eq!(
+        starts_of(&root, "work", "two"),
+        1,
+        "the pending item ran once"
+    );
+    assert_eq!(journal.items[1].state, ItemState::Completed);
+    assert_eq!(journal.items[0].state, ItemState::Unknown);
 }

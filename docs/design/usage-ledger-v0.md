@@ -7,12 +7,23 @@ are labeled estimates, never quotes.
 ## Record
 
 `EventKind::Usage` frames carry [`CallUsage`][cu] JSON, one object
-per billed provider turn: schema `v`, model id, prompt/completion/total,
-plus the cache split (`cache_read`/`cache_write`) since schema v3.
-`prompt` is fresh input only — a cache read is reported as cache, not
-as prompt — so a prompt count from before the split reads higher than
-the same turn journals today; the billed total is unchanged, because
-cache is priced at the prompt rate. v1/v2 lines parse with zero cache.
+per provider turn: schema `v`, model id, prompt/completion/total,
+plus the cache split (`cache_read`/`cache_write`) since schema v3 and
+the `reported` flag since schema v4. `prompt` is fresh input only — a
+cache read is reported as cache, not as prompt — so a prompt count from
+before the split reads higher than the same turn journals today; the
+billed total is unchanged, because cache is priced at the prompt rate.
+v1/v2 lines parse with zero cache, and v1–v3 lines parse with
+`reported: true` so existing journals keep their billed usage. A v4
+line without a valid boolean `reported` is refused.
+`reported: false` marks an incomplete record: the call reached a
+provider whose usage could not be observed (a cancelled or failed
+stream, a refusal with no usage report, or a summary stream with no
+usage event). Its counters are zero placeholders, its price estimate
+is null, and its `pricing_v` is zero. It is durable evidence that a
+call happened without inventing a zero bill. `summary.rs` journals
+incomplete records for provider summary calls instead of dropping
+them.
 `cost_usd_micro` is null when no row prices the model, never `0` —
 zero is a priced call that happened to cost nothing, and the two must not
 be conflated (`an_unpriced_model_is_none_rather_than_zero`). Matching is
@@ -114,8 +125,13 @@ requires the estimate never to fall as the counters grow).
 Read-only replay of the root's live session (default `.wisp-chat`):
 billed turns, token totals, estimated cost in dollars, summed
 latency, a per-model turn/token breakdown, the unpriced-turn
-count, and the skipped-corrupt count. An empty session reports
-zeros.
+count, the incomplete-usage count, and the skipped-corrupt count.
+An empty session reports zeros. Incomplete usage records are counted
+by `incomplete usage turns` and never folded into billed turns,
+token totals, per-model rows, unpriced turns, or cost; the line only
+appears when the count is nonzero. `/usage`, `/state`, `wisp state`,
+the report's spend section, and the `usage` object in
+`eve/final-result-v0` use the same accounting.
 
 Two billed turns — one priced, one unpriced — aggregate through the
 real binary, with cost summing the priced turn only

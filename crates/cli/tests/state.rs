@@ -62,6 +62,7 @@ fn billed(model: &str, prompt: u64, completion: u64, cost: Option<u64>) -> CallU
         latency_ms: 40,
         attempts: 1,
         pricing_version: 1,
+        reported: true,
     }
 }
 

@@ -86,6 +86,8 @@ pub struct SpendFacts {
     pub latency_ms: u64,
     /// How many billed rounds had no price estimate.
     pub unpriced_turns: u64,
+    /// Provider rounds whose usage was not reported.
+    pub incomplete_turns: u64,
 }
 
 /// Every settled fact one report is rendered from.
@@ -147,6 +149,7 @@ impl RunFacts {
             cost_micro: state.map(|state| state.cost_micro).unwrap_or(0),
             latency_ms: 0,
             unpriced_turns: 0,
+            incomplete_turns: 0,
         };
         Self {
             outcome,
@@ -287,6 +290,12 @@ pub fn render_run_report(facts: &RunFacts) -> String {
     ));
     if facts.spend.unpriced_turns > 0 {
         out.push_str(&format!("unpriced turns: {}\n", facts.spend.unpriced_turns));
+    }
+    if facts.spend.incomplete_turns > 0 {
+        out.push_str(&format!(
+            "incomplete usage turns: {}\n",
+            facts.spend.incomplete_turns
+        ));
     }
     out
 }

@@ -304,6 +304,10 @@ fn run_queue(plan: &Plan) -> ! {
         eprintln!("queue session failed: {error}");
         std::process::exit(1);
     });
+    let stop = crate::stop::StopFlag::new();
+    crate::stop::install_sigint(&stop);
+    chat.set_exec_stop(&stop);
+    let queue_stop = queue::StopFlag::from_shared(stop.shared());
     let policy = chat.run_policy();
     let dir = journal_dir(&plan.root, &name);
     let queue_run = QueueRun::open(
@@ -332,11 +336,11 @@ fn run_queue(plan: &Plan) -> ! {
         }
         None => queue_run,
     };
-    // No signal arm: Ctrl-C kills the run, the open attempt reads
-    // `interrupted`, and the next `wisp queue run` continues. That is
-    // the resume contract, not a missing feature.
+    // Ctrl-C raises the shared latch: the active session turn cancels,
+    // the in-flight attempt settles `Unknown`, the run closes `stopped`
+    // with the rest pending, and the next `wisp queue run` continues.
     let report = queue_run
-        .run(&queue, policy, &queue::StopFlag::new(), &mut runner)
+        .run(&queue, policy, &queue_stop, &mut runner)
         .unwrap_or_else(|error| {
             eprintln!("queue run failed: {error}");
             std::process::exit(1);

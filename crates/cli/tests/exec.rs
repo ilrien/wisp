@@ -1725,3 +1725,157 @@ fn exec_explicit_provider_or_model_rejects_demo_and_dash_values() {
         );
     }
 }
+
+#[test]
+fn invalid_or_misconfigured_output_schema_refuses_before_any_session_root() {
+    let (dir, creds) = wisp();
+    let root = dir.join("schema-refused");
+    let malformed = dir.join("malformed.json");
+    std::fs::write(&malformed, "{not json").unwrap();
+    let unsupported = dir.join("unsupported.json");
+    std::fs::write(&unsupported, r#"{"type":"string","pattern":"^a"}"#).unwrap();
+    let valid = dir.join("valid.json");
+    std::fs::write(&valid, r#"{"type":"object"}"#).unwrap();
+    let missing = dir.join("missing.json");
+    let cases = [
+        (
+            vec![
+                "exec",
+                "--demo",
+                "--format",
+                "final-json",
+                "--output-schema",
+                malformed.to_str().unwrap(),
+                "--session-root",
+                root.to_str().unwrap(),
+                "--",
+                "hello",
+            ],
+            "invalid JSON",
+        ),
+        (
+            vec![
+                "exec",
+                "--demo",
+                "--format",
+                "final-json",
+                "--output-schema",
+                unsupported.to_str().unwrap(),
+                "--session-root",
+                root.to_str().unwrap(),
+                "--",
+                "hello",
+            ],
+            "unsupported schema keyword",
+        ),
+        (
+            vec![
+                "exec",
+                "--demo",
+                "--output-schema",
+                valid.to_str().unwrap(),
+                "--session-root",
+                root.to_str().unwrap(),
+                "--",
+                "hello",
+            ],
+            "--output-schema requires --format final-json",
+        ),
+        (
+            vec![
+                "exec",
+                "--demo",
+                "--format",
+                "final-json",
+                "--output-schema",
+                missing.to_str().unwrap(),
+                "--session-root",
+                root.to_str().unwrap(),
+                "--",
+                "hello",
+            ],
+            "output schema",
+        ),
+    ];
+    for (args, needle) in cases {
+        let output = Command::new(env!("CARGO_BIN_EXE_wisp"))
+            .args(&args)
+            .current_dir(&dir)
+            .env("WISP_CREDENTIALS_FILE", &creds)
+            .output()
+            .expect("wisp runs");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "stdout stays empty: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(needle), "{args:?}: {stderr}");
+        assert!(
+            !root.exists(),
+            "invalid schema refuses before creating the session root: {args:?}"
+        );
+    }
+}
+
+#[test]
+fn output_schema_mismatch_fails_with_a_typed_final_result_and_stderr_diagnostic() {
+    let (dir, creds) = wisp();
+    let root = dir.join("schema-mismatch");
+    let schema = dir.join("schema.json");
+    std::fs::write(
+        &schema,
+        r#"{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}},"additionalProperties":false}"#,
+    )
+    .unwrap();
+    let out = run(
+        &dir,
+        &creds,
+        &[
+            "--demo",
+            "--format",
+            "final-json",
+            "--output-schema",
+            schema.to_str().unwrap(),
+            "--session-root",
+            root.to_str().unwrap(),
+            "--",
+            "hello",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let value = provider::parse_json(&out.stdout).expect("one JSON final result");
+    assert_eq!(
+        value.get("schema").and_then(provider::JVal::as_str),
+        Some("eve/final-result-v0")
+    );
+    assert_eq!(
+        value.get("outcome").and_then(provider::JVal::as_str),
+        Some("failed")
+    );
+    assert_eq!(
+        value.get("reply").and_then(provider::JVal::as_str),
+        Some("echo: hello"),
+        "the rejected reply stays inspectable in the receipt"
+    );
+    assert!(value
+        .get("error")
+        .and_then(provider::JVal::as_str)
+        .is_some_and(|error| error.contains("output schema validation failed")));
+    assert_eq!(value.get("result"), Some(&provider::JVal::Null));
+    let usage = value.get("usage").expect("usage object");
+    assert_eq!(
+        usage.get("complete"),
+        Some(&provider::JVal::Bool(true)),
+        "demo made no provider call: usage is complete and empty"
+    );
+    assert_eq!(usage.get("rounds"), Some(&provider::JVal::Int(0)));
+    assert_eq!(usage.get("cost_usd_micro"), Some(&provider::JVal::Int(0)));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("output schema validation failed"),
+        "diagnostic names the contract failure: {stderr}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).lines().count(),
+        1,
+        "still exactly one final result line"
+    );
+}

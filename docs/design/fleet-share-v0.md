@@ -191,13 +191,15 @@ to 100 queued and active sessions in total.
 
 Ctrl+C (`SIGINT`) requests a cooperative stop. Briefs still queued
 receive a cancelled status row and never open a journal. Active loops
-stop at a cancellation checkpoint. If a tool was admitted and still
+stop at a cancellation checkpoint and finalize their interrupted turn
+with a durable cancelled turn marker; if a tool was admitted and still
 in flight, the loop records a durable Unknown settlement. Worktree setup
 and landing operations already underway can run through their existing
 deadlines. An interrupted turn leaves its worktree available for inspection.
 The CLI joins the pool, publishes the final rows and completion marker,
 then exits with status 1. A status follower can read that final snapshot
-and exit normally.
+and exit normally. Cleanup releases every session writer lock, so a
+later fleet run can reacquire the old session root.
 
 ### The state machine
 

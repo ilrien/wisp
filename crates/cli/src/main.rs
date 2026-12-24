@@ -44,6 +44,7 @@ mod recall;
 mod recovery;
 mod repo;
 mod report;
+mod result_schema;
 mod session;
 mod share;
 mod steer;
@@ -518,6 +519,9 @@ fn main() {
                     );
                     println!("  --demo                    labeled local echo");
                     println!(
+                        "  --output-schema <path>    validate the completed final reply as JSON against a bounded schema (with --format final-json)"
+                    );
+                    println!(
                         "  Tools run unattended by default. Use /policy ask to require approval."
                     );
                     return;
@@ -529,6 +533,16 @@ fn main() {
                 }
                 Err(ExecParseError::ExecUsage(reason)) => exec_usage(&reason),
             };
+            let output_schema = match parsed.output_schema.as_deref() {
+                Some(path) => match result_schema::ResultSchema::load(Path::new(path)) {
+                    Ok(schema) => Some(schema),
+                    Err(error) => {
+                        eprintln!("wisp exec: {error}");
+                        std::process::exit(2);
+                    }
+                },
+                None => None,
+            };
             run_exec(
                 Path::new(parsed.root.as_deref().unwrap_or(".wisp-chat")),
                 parsed.level,
@@ -538,6 +552,7 @@ fn main() {
                 parsed.provider.as_deref(),
                 parsed.model.as_deref(),
                 &parsed.prompt,
+                output_schema.as_ref(),
             );
         }
         CommandId::Login => {
@@ -814,6 +829,7 @@ fn run_changes_or_review(invoked: &str, args: &[String]) {
             None,
             None,
             &format!("/review --model {}", selection.join(" ")),
+            None,
         );
         return;
     }
@@ -3043,6 +3059,7 @@ struct ExecArgs {
     level: session::SandboxLevel,
     budget: Option<session::SpendLimit>,
     format: ExecFormat,
+    output_schema: Option<String>,
     prompt: String,
 }
 
@@ -3083,6 +3100,7 @@ fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
     let mut level = session::SandboxLevel::Off;
     let mut budget = None;
     let mut format = ExecFormat::Text;
+    let mut output_schema: Option<String> = None;
     let mut words: Vec<String> = Vec::new();
     let mut index = 0;
     let mut flags_done = false;
@@ -3167,6 +3185,37 @@ fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
             } else {
                 session::SpendLimit::StopAfter(micro)
             });
+        } else if !flags_done && arg == "--output-schema" {
+            if output_schema.is_some() {
+                return Err(ExecParseError::ExecUsage(
+                    "specify at most one --output-schema".to_string(),
+                ));
+            }
+            index += 1;
+            let Some(path) = rest.get(index) else {
+                return Err(ExecParseError::ExecUsage(
+                    "--output-schema requires a path".to_string(),
+                ));
+            };
+            if path.is_empty() {
+                return Err(ExecParseError::ExecUsage(
+                    "--output-schema requires a path".to_string(),
+                ));
+            }
+            output_schema = Some(path.clone());
+        } else if !flags_done && arg.starts_with("--output-schema=") {
+            if output_schema.is_some() {
+                return Err(ExecParseError::ExecUsage(
+                    "specify at most one --output-schema".to_string(),
+                ));
+            }
+            let raw = arg.strip_prefix("--output-schema=").unwrap_or("");
+            if raw.is_empty() {
+                return Err(ExecParseError::ExecUsage(
+                    "--output-schema requires a path".to_string(),
+                ));
+            }
+            output_schema = Some(raw.to_string());
         } else if !flags_done && arg == "--format" {
             index += 1;
             let Some(name) = rest.get(index) else {
@@ -3211,6 +3260,11 @@ fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
             "--demo accepts a prompt only".to_string(),
         ));
     }
+    if output_schema.is_some() && format != ExecFormat::FinalJson {
+        return Err(ExecParseError::ExecUsage(
+            "--output-schema requires --format final-json".to_string(),
+        ));
+    }
     Ok(ExecArgs {
         root,
         provider,
@@ -3219,6 +3273,7 @@ fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
         level,
         budget,
         format,
+        output_schema,
         prompt,
     })
 }
@@ -3239,11 +3294,22 @@ fn run_exec(
     provider: Option<&str>,
     model: Option<&str>,
     prompt: &str,
+    schema: Option<&result_schema::ResultSchema>,
 ) {
     std::fs::create_dir_all(root).unwrap_or_else(|error| {
         let error = format!("cannot create session root {}: {error}", root.display());
         if format == ExecFormat::FinalJson {
-            print_final_result(None, demo, "failed", (None, None), None, Err(&error));
+            print_final_result(
+                None,
+                demo,
+                "failed",
+                (None, None),
+                None,
+                None,
+                Some(&error),
+                &RunUsage::empty(),
+                None,
+            );
         }
         eprintln!("{error}");
         std::process::exit(1);
@@ -3255,7 +3321,17 @@ fn run_exec(
             Ok(live) => Some(live),
             Err(error) => {
                 if matches!(format, ExecFormat::FinalJson) {
-                    print_final_result(None, demo, "failed", (None, None), None, Err(&error));
+                    print_final_result(
+                        None,
+                        demo,
+                        "failed",
+                        (None, None),
+                        None,
+                        None,
+                        Some(&error),
+                        &RunUsage::empty(),
+                        None,
+                    );
                 }
                 eprintln!("wisp exec: {error}");
                 std::process::exit(1);
@@ -3272,7 +3348,17 @@ fn run_exec(
                     "live provider required for --model {explicit_model}; run `wisp login <provider>` first"
                 );
                 if matches!(format, ExecFormat::FinalJson) {
-                    print_final_result(None, demo, "failed", (None, None), None, Err(&error));
+                    print_final_result(
+                        None,
+                        demo,
+                        "failed",
+                        (None, None),
+                        None,
+                        None,
+                        Some(&error),
+                        &RunUsage::empty(),
+                        None,
+                    );
                 }
                 eprintln!("wisp exec: {error}");
                 std::process::exit(1);
@@ -3282,7 +3368,17 @@ fn run_exec(
                     "{error}; pass `--provider <name>` alongside `--model {explicit_model}`"
                 );
                 if matches!(format, ExecFormat::FinalJson) {
-                    print_final_result(None, demo, "failed", (None, None), None, Err(&error));
+                    print_final_result(
+                        None,
+                        demo,
+                        "failed",
+                        (None, None),
+                        None,
+                        None,
+                        Some(&error),
+                        &RunUsage::empty(),
+                        None,
+                    );
                 }
                 eprintln!("wisp exec: {error}");
                 std::process::exit(1);
@@ -3293,7 +3389,17 @@ fn run_exec(
             Ok(live) => live,
             Err(error) => {
                 if matches!(format, ExecFormat::FinalJson) {
-                    print_final_result(None, demo, "failed", (None, None), None, Err(&error));
+                    print_final_result(
+                        None,
+                        demo,
+                        "failed",
+                        (None, None),
+                        None,
+                        None,
+                        Some(&error),
+                        &RunUsage::empty(),
+                        None,
+                    );
                 }
                 eprintln!("wisp exec: {error}");
                 std::process::exit(1);
@@ -3304,7 +3410,17 @@ fn run_exec(
         Ok(chat) => chat,
         Err(error) => {
             if matches!(format, ExecFormat::FinalJson) {
-                print_final_result(None, demo, "failed", (None, None), None, Err(&error));
+                print_final_result(
+                    None,
+                    demo,
+                    "failed",
+                    (None, None),
+                    None,
+                    None,
+                    Some(&error),
+                    &RunUsage::empty(),
+                    None,
+                );
             }
             eprintln!("{error}");
             std::process::exit(1);
@@ -3313,7 +3429,17 @@ fn run_exec(
     if provider.is_some() || model.is_some() {
         if let Err(error) = chat.apply_explicit_model_override(provider, model) {
             if matches!(format, ExecFormat::FinalJson) {
-                print_final_result(None, demo, "failed", (None, None), None, Err(&error));
+                print_final_result(
+                    None,
+                    demo,
+                    "failed",
+                    (None, None),
+                    None,
+                    None,
+                    Some(&error),
+                    &RunUsage::empty(),
+                    None,
+                );
             }
             eprintln!("wisp exec: {error}");
             drop(chat);
@@ -3364,8 +3490,12 @@ fn run_exec(
     let session_id = chat.session_id().as_str().to_string();
     let through = chat.high_water_mark();
     let partial = final_json && result.is_ok() && chat.exec_output_limited();
-    let failed = result.is_err() || partial;
-    let outcome = if result.is_err() && chat.exec_was_cancelled() {
+    let cancelled = chat.exec_was_cancelled();
+    let provider_model = chat
+        .exec_provider()
+        .map(|(provider, model)| (provider.to_string(), model.to_string()));
+    let mut failed = result.is_err() || partial;
+    let mut outcome = if result.is_err() && cancelled {
         "cancelled"
     } else if partial {
         "partial"
@@ -3373,24 +3503,58 @@ fn run_exec(
         "failed"
     } else {
         "completed"
-    };
+    }
+    .to_string();
+    let mut reply_value = result.as_ref().ok().cloned();
+    let mut error_value = result.as_ref().err().cloned();
     if let Err(reason) = &result {
         eprintln!("wisp exec: {reason}");
     }
     if partial {
         eprintln!("wisp exec: provider reached its output limit");
     }
+    drop(chat);
+    let mut result_json: Option<provider::JVal> = None;
+    if outcome == "completed" {
+        if let Some(schema) = schema {
+            let validation = match reply_value.as_deref() {
+                None => Err("completed run has no reply".to_string()),
+                Some(reply) => match provider::parse_json_floats(reply.as_bytes()) {
+                    Ok(value) => match schema.validate(&value) {
+                        Ok(()) => {
+                            result_json = Some(value);
+                            Ok(())
+                        }
+                        Err(errors) => Err(errors.join("; ")),
+                    },
+                    Err(error) => Err(format!("reply is not a JSON value ({error})")),
+                },
+            };
+            if let Err(detail) = validation {
+                let message = format!("output schema validation failed: {detail}");
+                eprintln!("wisp exec: {message}");
+                outcome = "failed".to_string();
+                error_value = Some(message);
+                failed = true;
+            }
+        }
+    }
     if final_json {
+        let usage = summarize_run_usage(root, &session_id, start, through);
         print_final_result(
             Some(&session_id),
             demo,
-            outcome,
+            &outcome,
             (start, through),
-            chat.exec_provider(),
-            result.as_deref().map_err(String::as_str),
+            provider_model
+                .as_ref()
+                .map(|(provider, model)| (provider.as_str(), model.as_str())),
+            reply_value.as_deref(),
+            error_value.as_deref(),
+            &usage,
+            result_json.as_ref(),
         );
     }
-    drop(chat);
     let plan = events::Plan {
         dir: root.to_path_buf(),
         session: session_id.clone(),
@@ -3409,13 +3573,40 @@ fn run_exec(
     }
 }
 
+fn jval_json(value: &provider::JVal) -> String {
+    use provider::JVal;
+    match value {
+        JVal::Null => "null".to_string(),
+        JVal::Bool(flag) => flag.to_string(),
+        JVal::Int(number) => number.to_string(),
+        JVal::Float(number) if number.is_finite() => format!("{number}"),
+        JVal::Float(_) => "null".to_string(),
+        JVal::Str(text) => provider::esc(text),
+        JVal::Arr(items) => {
+            let joined: Vec<String> = items.iter().map(jval_json).collect();
+            format!("[{}]", joined.join(","))
+        }
+        JVal::Obj(pairs) => {
+            let joined: Vec<String> = pairs
+                .iter()
+                .map(|(key, item)| format!("{}:{}", provider::esc(key), jval_json(item)))
+                .collect();
+            format!("{{{}}}", joined.join(","))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn print_final_result(
     session_id: Option<&str>,
     demo: bool,
     outcome: &str,
     (event_start, event_end): (Option<u64>, Option<u64>),
     provider_model: Option<(&str, &str)>,
-    result: Result<&str, &str>,
+    reply: Option<&str>,
+    error: Option<&str>,
+    usage: &RunUsage,
+    result_json: Option<&provider::JVal>,
 ) {
     let value =
         |value: Option<u64>| value.map_or_else(|| "null".to_string(), |value| value.to_string());
@@ -3424,8 +3615,9 @@ fn print_final_result(
         .filter(|end| *end > event_start.unwrap_or(0))
         .zip(session_id)
         .map(|(_, session)| format!("{session}:{}", event_start.unwrap_or(0) + 1));
+    let result_json = result_json.map_or_else(|| "null".to_string(), jval_json);
     println!(
-        "{{\"schema\":\"eve/final-result-v0\",\"session_id\":{},\"run_id\":{},\"provider\":{},\"model\":{},\"demo\":{},\"outcome\":{},\"event_start\":{},\"event_end\":{},\"reply\":{},\"error\":{}}}",
+        "{{\"schema\":\"eve/final-result-v0\",\"session_id\":{},\"run_id\":{},\"provider\":{},\"model\":{},\"demo\":{},\"outcome\":{},\"event_start\":{},\"event_end\":{},\"reply\":{},\"error\":{},\"result\":{},\"usage\":{}}}",
         json_text(session_id),
         json_text(run_id.as_deref()),
         json_text(provider_model.map(|(provider, _)| provider)),
@@ -3434,8 +3626,10 @@ fn print_final_result(
         provider::esc(outcome),
         value(event_start),
         value(event_end),
-        json_text(result.ok()),
-        json_text(result.err())
+        json_text(reply),
+        json_text(error),
+        result_json,
+        usage.json()
     );
 }
 
@@ -4390,6 +4584,9 @@ pub(crate) struct UsageLedger {
     pub cost_micro: u64,
     pub priced_turns: u64,
     pub unpriced: u64,
+    /// Provider rounds whose usage was not reported. They are not
+    /// billed turns: unknown is never zero.
+    pub incomplete: u64,
     pub latency_ms: u64,
     pub attempts: u64,
     pub pricing_version: u32,
@@ -4418,6 +4615,7 @@ pub(crate) fn summarize_usage(root: &Path) -> Result<UsageLedger, String> {
         cost_micro: 0,
         priced_turns: 0,
         unpriced: 0,
+        incomplete: 0,
         latency_ms: 0,
         attempts: 0,
         pricing_version: 0,
@@ -4434,6 +4632,10 @@ pub(crate) fn summarize_usage(root: &Path) -> Result<UsageLedger, String> {
         let payload = String::from_utf8_lossy(record.event().payload.as_slice());
         match looplib::CallUsage::parse(&payload) {
             Some(billed) => {
+                if !billed.reported {
+                    ledger.incomplete += 1;
+                    return true;
+                }
                 ledger.turns += 1;
                 ledger.prompt = ledger.prompt.saturating_add(billed.prompt_tokens);
                 ledger.completion = ledger.completion.saturating_add(billed.completion_tokens);
@@ -4473,6 +4675,140 @@ pub(crate) fn summarize_usage(root: &Path) -> Result<UsageLedger, String> {
     Ok(ledger)
 }
 
+/// Usage recorded inside one exec run's event range, as data for the
+/// typed final result. Complete counters are facts; incomplete or
+/// corrupt records make `complete` false and the total cost null.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunUsage {
+    rounds: u64,
+    reported_rounds: u64,
+    incomplete_rounds: u64,
+    skipped_corrupt: u64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    total_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    unpriced_rounds: u64,
+    priced_cost_usd_micro: u64,
+}
+
+impl RunUsage {
+    fn empty() -> Self {
+        Self {
+            rounds: 0,
+            reported_rounds: 0,
+            incomplete_rounds: 0,
+            skipped_corrupt: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            unpriced_rounds: 0,
+            priced_cost_usd_micro: 0,
+        }
+    }
+
+    fn complete(&self) -> bool {
+        self.incomplete_rounds == 0 && self.skipped_corrupt == 0
+    }
+
+    fn cost_usd_micro(&self) -> Option<u64> {
+        (self.complete() && self.unpriced_rounds == 0).then_some(self.priced_cost_usd_micro)
+    }
+
+    fn json(&self) -> String {
+        let cost = match self.cost_usd_micro() {
+            Some(micro) => micro.to_string(),
+            None => "null".to_string(),
+        };
+        format!(
+            "{{\"complete\":{},\"rounds\":{},\"reported_rounds\":{},\"incomplete_rounds\":{},\"skipped_corrupt\":{},\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{},\"cache_read_tokens\":{},\"cache_write_tokens\":{},\"unpriced_rounds\":{},\"cost_usd_micro\":{cost}}}",
+            self.complete(),
+            self.rounds,
+            self.reported_rounds,
+            self.incomplete_rounds,
+            self.skipped_corrupt,
+            self.prompt_tokens,
+            self.completion_tokens,
+            self.total_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+            self.unpriced_rounds,
+        )
+    }
+}
+
+/// Sums usage frames within `(start, end]` of one session's journal,
+/// behind the same bounded replay `wisp usage` uses. A corrupt frame
+/// counts as incomplete, never as a silent zero.
+fn summarize_run_usage(
+    root: &Path,
+    session: &str,
+    start: Option<u64>,
+    end: Option<u64>,
+) -> RunUsage {
+    let mut usage = RunUsage::empty();
+    let Some(end) = end else {
+        return usage;
+    };
+    let after = start.unwrap_or(0);
+    if end <= after {
+        return usage;
+    }
+    let Ok(session_id) = corelib::SessionId::new(session) else {
+        usage.skipped_corrupt += 1;
+        return usage;
+    };
+    let replay =
+        corelib::segments::replay_session_dir(&root.join("segments"), &session_id, |item| {
+            let corelib::journal::ReplayItem::Record(record) = item else {
+                return true;
+            };
+            let sequence = record.event().sequence.get();
+            if sequence <= after || sequence > end {
+                return true;
+            }
+            if record.event().kind != corelib::EventKind::Usage {
+                return true;
+            }
+            usage.rounds += 1;
+            let payload = String::from_utf8_lossy(record.event().payload.as_slice());
+            let Some(billed) = looplib::CallUsage::parse(&payload) else {
+                usage.skipped_corrupt += 1;
+                return true;
+            };
+            if !billed.reported {
+                usage.incomplete_rounds += 1;
+                return true;
+            }
+            usage.reported_rounds += 1;
+            usage.prompt_tokens = usage.prompt_tokens.saturating_add(billed.prompt_tokens);
+            usage.completion_tokens = usage
+                .completion_tokens
+                .saturating_add(billed.completion_tokens);
+            usage.total_tokens = usage.total_tokens.saturating_add(billed.total_tokens);
+            usage.cache_read_tokens = usage
+                .cache_read_tokens
+                .saturating_add(billed.cache_read_tokens);
+            usage.cache_write_tokens = usage
+                .cache_write_tokens
+                .saturating_add(billed.cache_write_tokens);
+            match billed.cost_usd_micro {
+                Some(micro) => {
+                    usage.priced_cost_usd_micro = usage.priced_cost_usd_micro.saturating_add(micro);
+                }
+                None => usage.unpriced_rounds += 1,
+            }
+            true
+        });
+    if replay.is_err() {
+        usage.skipped_corrupt += 1;
+    }
+    usage
+}
+
 /// `wisp usage [session-root]`: aggregates the EVE-55 ledger.
 fn run_usage(root: &Path) {
     let ledger = summarize_usage(root).unwrap_or_else(|error| {
@@ -4491,6 +4827,9 @@ fn run_usage(root: &Path) {
     );
     if ledger.unpriced > 0 {
         println!("unpriced turns (no estimate row): {}", ledger.unpriced);
+    }
+    if ledger.incomplete > 0 {
+        println!("incomplete usage turns: {}", ledger.incomplete);
     }
     println!("provider latency ms: {}", ledger.latency_ms);
     for (model, (model_turns, model_tokens)) in &ledger.by_model {
@@ -4524,6 +4863,9 @@ fn run_state(root: &Path) {
     println!("cache write tokens: {}", ledger.cache_write);
     println!("completion tokens: {}", ledger.completion);
     println!("total tokens: {}", ledger.total);
+    if ledger.incomplete > 0 {
+        println!("incomplete usage turns: {}", ledger.incomplete);
+    }
     println!(
         "estimated cost: ${:.6}",
         ledger.cost_micro as f64 / 1_000_000.0

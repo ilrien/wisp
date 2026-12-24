@@ -103,6 +103,18 @@ fn final_json_distinguishes_partial_and_interrupted_provider_runs() {
     assert_eq!(field("provider"), Some("mock"));
     assert_eq!(field("model"), Some("mock-model"));
     assert_eq!(field("run_id"), Some("chat:1"));
+    let partial_usage = partial.get("usage").expect("partial usage object");
+    assert_eq!(
+        partial_usage.get("complete"),
+        Some(&JVal::Bool(true)),
+        "provider reported usage for the partial turn: {partial_usage:?}"
+    );
+    assert_eq!(partial_usage.get("rounds"), Some(&JVal::Int(1)));
+    assert_eq!(partial_usage.get("reported_rounds"), Some(&JVal::Int(1)));
+    assert_eq!(partial_usage.get("incomplete_rounds"), Some(&JVal::Int(0)));
+    assert_eq!(partial_usage.get("total_tokens"), Some(&JVal::Int(7)));
+    assert_eq!(partial_usage.get("unpriced_rounds"), Some(&JVal::Int(1)));
+    assert_eq!(partial_usage.get("cost_usd_micro"), Some(&JVal::Null));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -152,6 +164,20 @@ fn final_json_distinguishes_partial_and_interrupted_provider_runs() {
     assert_eq!(cancelled.get("reply"), Some(&JVal::Null));
     assert_eq!(cancelled.get("event_start"), partial.get("event_end"));
     assert_ne!(cancelled.get("run_id"), partial.get("run_id"));
+    let cancelled_usage = cancelled.get("usage").expect("cancelled usage object");
+    assert_eq!(
+        cancelled_usage.get("complete"),
+        Some(&JVal::Bool(false)),
+        "an interrupted stream reported no usage: {cancelled_usage:?}"
+    );
+    assert_eq!(cancelled_usage.get("rounds"), Some(&JVal::Int(1)));
+    assert_eq!(cancelled_usage.get("reported_rounds"), Some(&JVal::Int(0)));
+    assert_eq!(
+        cancelled_usage.get("incomplete_rounds"),
+        Some(&JVal::Int(1))
+    );
+    assert_eq!(cancelled_usage.get("total_tokens"), Some(&JVal::Int(0)));
+    assert_eq!(cancelled_usage.get("cost_usd_micro"), Some(&JVal::Null));
 
     let resumed = command(&endpoint).output().unwrap();
     assert_success("resume after SIGINT", &resumed);
@@ -161,7 +187,36 @@ fn final_json_distinguishes_partial_and_interrupted_provider_runs() {
         Some("completed")
     );
     assert_eq!(resumed.get("event_start"), cancelled.get("event_end"));
+    let resumed_usage = resumed.get("usage").expect("resumed usage object");
+    assert_eq!(resumed_usage.get("complete"), Some(&JVal::Bool(true)));
+    assert_eq!(resumed_usage.get("rounds"), Some(&JVal::Int(1)));
+    assert_eq!(resumed_usage.get("total_tokens"), Some(&JVal::Int(7)));
     server.join().unwrap().unwrap();
+
+    let usage = Command::new(WISP_BIN)
+        .arg("usage")
+        .arg(&journal)
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("WISP_CONFIG_FILE", root.join("config"))
+        .env("WISP_CREDENTIALS_FILE", root.join("credentials"))
+        .output()
+        .unwrap();
+    assert!(
+        usage.status.success(),
+        "usage after mixed runs: {:?}",
+        String::from_utf8_lossy(&usage.stderr)
+    );
+    let usage_text = String::from_utf8_lossy(&usage.stdout);
+    assert!(usage_text.contains("billed turns: 2"), "{usage_text}");
+    assert!(usage_text.contains("prompt tokens: 10"), "{usage_text}");
+    assert!(usage_text.contains("completion tokens: 4"), "{usage_text}");
+    assert!(usage_text.contains("total tokens: 14"), "{usage_text}");
+    assert!(
+        usage_text.contains("incomplete usage turns: 1"),
+        "the interrupted round is reported incomplete, not zero-billed: {usage_text}"
+    );
     let resumed_request = requests.try_iter().last().unwrap();
     assert!(resumed_request.contains("partial answer"));
     assert!(!resumed_request.contains("interrupted suffix"));
@@ -176,6 +231,303 @@ fn final_json_distinguishes_partial_and_interrupted_provider_runs() {
             SessionPhase::Done
         ]
     );
+}
+
+#[cfg(unix)]
+fn loopback_final_json_command(
+    root: &Path,
+    journal: &Path,
+    endpoint: &str,
+    extra: &[&str],
+    prompt: &str,
+) -> Command {
+    let mut command = Command::new(WISP_BIN);
+    command
+        .current_dir(root)
+        .arg("exec")
+        .arg("--format")
+        .arg("final-json")
+        .args(extra)
+        .arg("--session-root")
+        .arg(journal)
+        .arg("--")
+        .arg(prompt)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", root)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env("WISP_CONFIG_FILE", root.join("config"))
+        .env("WISP_CREDENTIALS_FILE", root.join("credentials"))
+        .env("WISP_TRUST_FILE", root.join("trust"))
+        .env("WISP_PROVIDER_MOCK_API_KEY", "loopback-key")
+        .env("WISP_PROVIDER_MOCK_BASE_URL", endpoint)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+#[cfg(unix)]
+fn final_json_schema_validates_json_reply_and_reports_per_run_usage() {
+    use provider::{parse_json, JVal};
+
+    ensure_loadout_binaries();
+    let temp = TempDir::new("wisp-exec-schema");
+    let root = temp.path();
+    let journal = root.join("session");
+    fs::write(
+        root.join("catalog-mock.json"),
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
+    let schema = root.join("reply.schema.json");
+    fs::write(
+        &schema,
+        r#"{"type":"object","required":["answer"],"properties":{"answer":{"type":"string","minLength":2}},"additionalProperties":false}"#,
+    )
+    .unwrap();
+    let (endpoint, _requests, server) = start_fixture_server(vec![
+        text_response(r#"{"answer":"ok"}"#),
+        text_response(r#"{"answer":1}"#),
+    ]);
+    let command = |endpoint: &str| {
+        loopback_final_json_command(
+            root,
+            &journal,
+            endpoint,
+            &["--output-schema", schema.to_str().unwrap()],
+            "answer as schema-constrained JSON",
+        )
+    };
+    let valid = command(&endpoint).output().unwrap();
+    assert_eq!(
+        valid.status.code(),
+        Some(0),
+        "valid reply passes: {valid:?}"
+    );
+    let valid = parse_json(&valid.stdout).expect("one final result");
+    assert_eq!(
+        valid.get("outcome").and_then(JVal::as_str),
+        Some("completed")
+    );
+    assert_eq!(
+        valid.get("reply").and_then(JVal::as_str),
+        Some(r#"{"answer":"ok"}"#),
+        "the raw reply is preserved"
+    );
+    let result = valid.get("result").expect("validated structured result");
+    assert_eq!(result.get("answer").and_then(JVal::as_str), Some("ok"));
+    let usage = valid.get("usage").expect("usage object");
+    assert_eq!(usage.get("complete"), Some(&JVal::Bool(true)));
+    assert_eq!(usage.get("rounds"), Some(&JVal::Int(1)));
+    assert_eq!(usage.get("reported_rounds"), Some(&JVal::Int(1)));
+    assert_eq!(usage.get("incomplete_rounds"), Some(&JVal::Int(0)));
+    assert_eq!(usage.get("prompt_tokens"), Some(&JVal::Int(5)));
+    assert_eq!(usage.get("completion_tokens"), Some(&JVal::Int(2)));
+    assert_eq!(usage.get("total_tokens"), Some(&JVal::Int(7)));
+    assert_eq!(usage.get("unpriced_rounds"), Some(&JVal::Int(1)));
+    assert_eq!(usage.get("cost_usd_micro"), Some(&JVal::Null));
+
+    let invalid = command(&endpoint).output().unwrap();
+    assert_eq!(
+        invalid.status.code(),
+        Some(1),
+        "schema mismatch fails: {invalid:?}"
+    );
+    let stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        stderr.contains("output schema validation failed"),
+        "stderr carries the contract diagnostic: {stderr}"
+    );
+    let invalid = parse_json(&invalid.stdout).expect("one failure result");
+    assert_eq!(
+        invalid.get("outcome").and_then(JVal::as_str),
+        Some("failed")
+    );
+    assert_eq!(invalid.get("result"), Some(&JVal::Null));
+    assert_eq!(
+        invalid.get("reply").and_then(JVal::as_str),
+        Some(r#"{"answer":1}"#),
+        "the rejected reply remains inspectable"
+    );
+    assert!(invalid
+        .get("error")
+        .and_then(JVal::as_str)
+        .is_some_and(|error| error.contains("expected string")));
+    let second_usage = invalid.get("usage").expect("second run usage");
+    assert_eq!(second_usage.get("complete"), Some(&JVal::Bool(true)));
+    assert_eq!(
+        second_usage.get("rounds"),
+        Some(&JVal::Int(1)),
+        "usage is scoped to this run's event range"
+    );
+    assert_eq!(second_usage.get("reported_rounds"), Some(&JVal::Int(1)));
+    assert_eq!(second_usage.get("total_tokens"), Some(&JVal::Int(7)));
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn final_json_partial_output_is_not_schema_validated() {
+    use provider::{parse_json, JVal};
+
+    ensure_loadout_binaries();
+    let temp = TempDir::new("wisp-exec-schema-partial");
+    let root = temp.path();
+    let journal = root.join("session");
+    fs::write(
+        root.join("catalog-mock.json"),
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
+    let schema = root.join("reply.schema.json");
+    fs::write(&schema, r#"{"type":"object"}"#).unwrap();
+    let (endpoint, _requests, server) = start_fixture_server(vec![
+        text_response("partial answer").replace("\"stop\"", "\"length\"")
+    ]);
+    let output = loopback_final_json_command(
+        root,
+        &journal,
+        &endpoint,
+        &["--output-schema", schema.to_str().unwrap()],
+        "partial output with schema",
+    )
+    .output()
+    .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("provider reached its output limit"),
+        "the output-limit diagnostic stays: {stderr}"
+    );
+    assert!(
+        !stderr.contains("output schema validation failed"),
+        "partial output is not validated as a complete result: {stderr}"
+    );
+    let value = parse_json(&output.stdout).expect("one partial final result");
+    assert_eq!(value.get("outcome").and_then(JVal::as_str), Some("partial"));
+    assert_eq!(
+        value.get("reply").and_then(JVal::as_str),
+        Some("partial answer"),
+        "committed partial reply is delivered"
+    );
+    assert_eq!(value.get("result"), Some(&JVal::Null));
+    assert_eq!(value.get("error"), Some(&JVal::Null));
+    let usage = value.get("usage").expect("partial usage object");
+    assert_eq!(usage.get("complete"), Some(&JVal::Bool(true)));
+    assert_eq!(usage.get("total_tokens"), Some(&JVal::Int(7)));
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_session() {
+    use provider::{parse_json, JVal};
+
+    ensure_loadout_binaries();
+    let temp = TempDir::new("wisp-exec-plugin-cancel");
+    let root = temp.path();
+    let journal = root.join("session");
+    fs::write(
+        root.join("catalog-mock.json"),
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
+    let slow_command = "trap '' INT TERM; echo $$ > slow-plugin.pid; while :; do sleep 1; done";
+    let tool_args = format!(r#"{{"command":{}}}"#, json_string(slow_command));
+    let (endpoint, _requests, server) = start_fixture_server(vec![
+        single_tool_response("call-plugin-slow", "bash/run", &tool_args),
+        text_response("recovered after plugin cancellation"),
+    ]);
+    let mut child =
+        loopback_final_json_command(root, &journal, &endpoint, &[], "run a blocking plugin tool")
+            .spawn()
+            .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let shell_pid = loop {
+        if let Ok(pid) = fs::read_to_string(root.join("slow-plugin.pid")) {
+            if let Ok(pid) = pid.trim().parse::<i32>() {
+                break rustix::process::Pid::from_raw(pid).unwrap();
+            }
+        }
+        if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            panic!(
+                "plugin tool did not start: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::INT,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = rustix::process::kill_process(shell_pid, rustix::process::Signal::KILL);
+            panic!(
+                "plugin cancellation timed out: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let cancelled = parse_json(&output.stdout).expect("one cancelled final result");
+    assert_eq!(
+        cancelled.get("outcome").and_then(JVal::as_str),
+        Some("cancelled"),
+        "plugin cancellation uses the common cancelled outcome: {cancelled:?}"
+    );
+    assert_eq!(cancelled.get("reply"), Some(&JVal::Null));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rustix::process::test_kill_process(shell_pid) != Err(rustix::io::Errno::SRCH)
+        && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        rustix::process::test_kill_process(shell_pid),
+        Err(rustix::io::Errno::SRCH),
+        "the uncooperative shell dies with its plugin process group"
+    );
+
+    let resumed =
+        loopback_final_json_command(root, &journal, &endpoint, &[], "after plugin cancellation")
+            .output()
+            .unwrap();
+    assert_eq!(
+        resumed.status.code(),
+        Some(0),
+        "a later run reacquires the released session: {resumed:?}"
+    );
+    let resumed = parse_json(&resumed.stdout).expect("one resumed final result");
+    assert_eq!(
+        resumed.get("outcome").and_then(JVal::as_str),
+        Some("completed")
+    );
+    assert!(resumed
+        .get("reply")
+        .and_then(JVal::as_str)
+        .is_some_and(|reply| reply.contains("recovered after plugin cancellation")));
+    server.join().unwrap().unwrap();
 }
 
 #[test]

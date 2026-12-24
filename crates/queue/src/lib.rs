@@ -152,9 +152,10 @@ impl core::fmt::Display for QueueError {
 impl std::error::Error for QueueError {}
 
 /// A stop signal a host can raise while a run is going. Checked between
-/// items, never inside one: a raised flag closes the run with the rest of
-/// the queue `pending`, so a later run picks it up. Raising is
-/// idempotent.
+/// items and when an in-flight item reports an error: a raised flag
+/// closes the run with the rest of the queue `pending`, settles an
+/// interrupted attempt as `Unknown`, and lets a later run pick it up.
+/// Raising is idempotent.
 #[derive(Debug, Clone, Default)]
 pub struct StopFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
@@ -162,6 +163,17 @@ impl StopFlag {
     /// A new unset flag.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Shares a host-owned latch with the queue runner, so the same
+    /// signal handler can stop a session turn and close its queue.
+    pub fn from_shared(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self(flag)
+    }
+
+    /// The same latch for worker loops that need to observe the signal.
+    pub fn shared(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.0)
     }
 
     /// Raise the flag (idempotent).
@@ -1161,8 +1173,8 @@ impl QueueRun {
     /// Drives every outstanding item of `queue` in file order: one
     /// [`QueueRecord::ItemStarted`], one turn through `runner`, one
     /// [`QueueRecord::ItemSettled`]. A failed item does not abort the
-    /// queue; a raised stop flag closes the run early and leaves the
-    /// rest `pending`.
+    /// queue; a raised stop flag closes the run early, settles an
+    /// interrupted attempt as `Unknown`, and leaves the rest `pending`.
     pub fn run(
         mut self,
         queue: &Queue,
@@ -1232,6 +1244,10 @@ impl QueueRun {
             started += 1;
             let (outcome, text, bytes) = match runner.run_item(item, &run) {
                 Ok(done) => (ItemOutcome::Completed, done.summary, done.reply_bytes),
+                Err(detail) if stop.stopped() => {
+                    stopped = true;
+                    (ItemOutcome::Unknown, detail, 0)
+                }
                 Err(detail) => (ItemOutcome::Failed, detail, 0),
             };
             // The journal bounds terminal text at write time, never by

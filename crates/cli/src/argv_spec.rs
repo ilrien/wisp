@@ -228,6 +228,7 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
             "--format",
             "--max-budget-usd",
             "--model",
+            "--output-schema",
             "--provider",
             "--sandbox",
             "--session-root",

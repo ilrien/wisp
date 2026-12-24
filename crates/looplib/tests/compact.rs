@@ -1006,6 +1006,7 @@ impl CompactPolicy for BilledPolicy {
                 latency_ms: 7,
                 attempts: 1,
                 pricing_version: 0,
+                reported: true,
             }),
         })
     }
@@ -1100,6 +1101,7 @@ impl CompactPolicy for RefusedPolicy {
                 latency_ms: 3,
                 attempts: 1,
                 pricing_version: 0,
+                reported: true,
             })),
         })
     }

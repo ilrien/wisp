@@ -450,6 +450,7 @@ mod tests {
             cost_micro: 12_000,
             latency_ms: 4200,
             unpriced_turns: 0,
+            incomplete_turns: 0,
         };
         assert_eq!(
             render_run_report(&facts),

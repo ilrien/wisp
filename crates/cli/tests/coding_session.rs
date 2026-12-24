@@ -431,19 +431,28 @@ fn final_json_partial_output_is_not_schema_validated() {
     server.join().unwrap().unwrap();
 }
 
-/// Whether the plugin's uncooperative shell is gone. ESRCH means the
-/// pid no longer exists; a recycled pid carries a different command
-/// line, and a zombie's command line is empty, so the marker check
-/// covers both without trusting `kill(pid, 0)` alone.
+/// Reads one pid's `starttime` (field 22 of `/proc/<pid>/stat`), the
+/// OS counter a recycled pid can never inherit.
+fn shell_starttime(raw: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{raw}/stat")).ok()?;
+    let rest = stat.rsplit(") ").next()?;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Whether the plugin's uncooperative shell is gone: ESRCH, or the
+/// pid no longer carries the fixture's command line — a recycled pid
+/// moves `starttime` on, and a zombie's command line is empty.
 #[cfg(unix)]
-fn plugin_shell_gone(pid: rustix::process::Pid, raw: i32) -> bool {
+fn plugin_shell_gone(pid: rustix::process::Pid, raw: i32, started: u64) -> bool {
     match rustix::process::test_kill_process(pid) {
         Err(rustix::io::Errno::SRCH) => true,
         Ok(()) => {
             const MARKER: &[u8] = b"slow-plugin.pid";
-            std::fs::read(format!("/proc/{raw}/cmdline"))
-                .map(|cmd| !cmd.windows(MARKER.len()).any(|window| window == MARKER))
-                .unwrap_or(true)
+            let still_bash = shell_starttime(raw).map_or(false, |now| now == started)
+                && std::fs::read(format!("/proc/{raw}/cmdline"))
+                    .map(|cmd| cmd.windows(MARKER.len()).any(|window| window == MARKER))
+                    .unwrap_or(false);
+            !still_bash
         }
         Err(_) => false,
     }
@@ -490,6 +499,7 @@ fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_sessio
         thread::sleep(Duration::from_millis(5));
     };
     let shell_pid = rustix::process::Pid::from_raw(shell_raw).unwrap();
+    let started = shell_starttime(shell_raw).expect("plugin shell starttime");
     rustix::process::kill_process(
         rustix::process::Pid::from_child(&child),
         rustix::process::Signal::INT,
@@ -517,11 +527,11 @@ fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_sessio
     );
     assert_eq!(cancelled.get("reply"), Some(&JVal::Null));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !plugin_shell_gone(shell_pid, shell_raw) && Instant::now() < deadline {
+    while !plugin_shell_gone(shell_pid, shell_raw, started) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
     assert!(
-        plugin_shell_gone(shell_pid, shell_raw),
+        plugin_shell_gone(shell_pid, shell_raw, started),
         "the uncooperative shell dies with its plugin process group"
     );
 

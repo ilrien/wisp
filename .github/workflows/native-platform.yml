@@ -35,21 +35,23 @@ jobs:
           set -euo pipefail
           cargo fetch --locked
           cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
-      - name: Package, smoke, and provider tests (Linux arm64)
+      - name: Package and smoke (Linux arm64)
         shell: bash
-        run: timeout --kill-after=5s 2400s bash -c '
+        run: |
           set -euo pipefail
-          bash dist/package.sh "$1/dist"
-          bash dist/smoke.sh "$1/dist"
-        ' _ "$RUNNER_TEMP/wisp-arm64"
+          timeout --kill-after=5s 2400s bash -euo pipefail -c '
+            bash dist/package.sh "$1/dist"
+            bash dist/smoke.sh "$1/dist"
+          ' _ "$RUNNER_TEMP/wisp-arm64"
       - name: Provider and credential tests (Linux arm64)
         shell: bash
-        run: timeout --kill-after=5s 900s bash -c '
+        run: |
           set -euo pipefail
-          cargo test --locked --offline -p config --test credentials --test trust -- --test-threads=1
-          cargo test --locked --offline -p provider -- --test-threads=1
-          cargo test --locked --offline -p cli --test auth --test oauth -- --test-threads=1
-        '
+          timeout --kill-after=5s 900s bash -euo pipefail -c '
+            cargo test --locked --offline -p config --test credentials --test trust -- --test-threads=1
+            cargo test --locked --offline -p provider -- --test-threads=1
+            cargo test --locked --offline -p cli --test auth --test oauth -- --test-threads=1
+          '
 
   macos-arm64:
     runs-on: macos-15
@@ -83,12 +85,13 @@ jobs:
         run: gtimeout --kill-after=5s 1800s bash dist/runners/macos.sh "${{ runner.temp }}/wisp71-runner"
       - name: Provider and credential tests (macOS arm64)
         shell: bash
-        run: gtimeout --kill-after=5s 900s bash -c '
+        run: |
           set -euo pipefail
-          cargo test --locked --offline -p config --test credentials --test trust -- --test-threads=1
-          cargo test --locked --offline -p provider -- --test-threads=1
-          cargo test --locked --offline -p cli --test auth --test oauth -- --test-threads=1
-        '
+          gtimeout --kill-after=5s 900s bash -euo pipefail -c '
+            cargo test --locked --offline -p config --test credentials --test trust -- --test-threads=1
+            cargo test --locked --offline -p provider -- --test-threads=1
+            cargo test --locked --offline -p cli --test auth --test oauth -- --test-threads=1
+          '
 
   windows-x64:
     runs-on: windows-2025

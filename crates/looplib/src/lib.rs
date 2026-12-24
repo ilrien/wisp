@@ -439,7 +439,7 @@ impl CallUsage {
             return None;
         }
         let version = field_number(body, "\"v\":")?;
-        if !matches!(version, 1 | 2 | 3) && version != u64::from(USAGE_SCHEMA_VERSION) {
+        if !matches!(version, 1..=3) && version != u64::from(USAGE_SCHEMA_VERSION) {
             return None;
         }
         let reported = if version < 4 {
@@ -452,7 +452,7 @@ impl CallUsage {
         } else {
             field_string_or_null(body, "\"via\":")?
         };
-        let (cache_read_tokens, cache_write_tokens) = if version < 3 {
+        let (cache_read_tokens, cache_write_tokens) = if matches!(version, 1..=2) {
             (0, 0)
         } else {
             (

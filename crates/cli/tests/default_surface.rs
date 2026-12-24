@@ -67,6 +67,12 @@ fn isolated_wisp(dir: &Path) -> Command {
                 format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
             }),
         )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
         .env("WISP_CREDENTIALS_FILE", home.join("credentials.json"))
         .env("WISP_CONFIG_FILE", home.join("missing-config"))
         .env(
@@ -185,6 +191,12 @@ fn run_on_a_terminal_expecting(
             "RUSTUP_HOME",
             std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
                 format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
             }),
         )
         .env("WISP_CREDENTIALS_FILE", home.join("credentials.json"))
@@ -310,6 +322,12 @@ exit 1
             "RUSTUP_HOME",
             std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
                 format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
             }),
         )
         .env("WISP_CREDENTIALS_FILE", home.join("credentials.json"))
@@ -548,6 +566,12 @@ fn run_on_a_terminal_stepping(
             "RUSTUP_HOME",
             std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
                 format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
             }),
         )
         .env("WISP_CREDENTIALS_FILE", home.join("credentials.json"))

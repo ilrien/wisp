@@ -187,6 +187,12 @@ fn isolated_cmd(dir: &Path, creds: &Path, state_dir: &Path) -> Command {
                 format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
             }),
         )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
         .env("WISP_CONFIG_FILE", dir.join("config"))
         .env("WISP_PROJECT_CONFIG_FILE", dir.join("project-config"))
         .env("WISP_CREDENTIALS_FILE", creds)

@@ -399,7 +399,7 @@ def measure_replay(binary, root, home, repeats):
         session_root = project / ".wisp-chat"
         for turn in range(1, REPLAY_TURNS + 1):
             prompt = REPLAY_NEEDLE if turn == REPLAY_TURNS else f"replay-turn-{turn}"
-            run_checked(
+            result = run_checked(
                 [
                     str(binary),
                     "exec",
@@ -413,11 +413,15 @@ def measure_replay(binary, root, home, repeats):
                 env=env,
                 timeout=60,
             )
+            if turn == REPLAY_TURNS and REPLAY_NEEDLE not in result.stdout.decode(
+                errors="replace"
+            ):
+                raise RuntimeError("demo transcript marker missing from exec output")
         session = f"wisp-perf-replay-{index}-{os.getpid()}"
         started = time.perf_counter()
         start_pane(session, project, binary, env)
         try:
-            wait_for(session, REPLAY_NEEDLE, timeout=30.0)
+            wait_for(session, "Resumed session", timeout=30.0)
         finally:
             stop_pane(session)
         samples.append((time.perf_counter() - started) * 1000.0)
@@ -532,7 +536,7 @@ def main():
             "cli": "wall clock of one debug `wisp exec -- /find --files` process, fresh session root",
             "pty": f"{WIDTH}x{HEIGHT} tmux pane; tmux capture-pane polling at ~5 ms",
             "picker": "@src then measured '/' opening the 5,973-file src directory menu",
-            "replay": f"{REPLAY_TURNS}-turn demo session opened in a 44x16 pane to the last marker",
+            "replay": f"{REPLAY_TURNS}-turn demo session opened in a 44x16 pane to the resumed-session frame",
         },
         "failures": failures,
     }

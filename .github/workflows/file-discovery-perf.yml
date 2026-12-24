@@ -45,5 +45,25 @@ jobs:
       - name: Build debug CLI and coding companions
         run: cargo build --locked --offline -p cli -p fs -p bash -p git --bins
 
+      - name: Let the build load settle
+        run: |
+          python3 - <<'PY'
+          import os, time
+          deadline = time.time() + 120
+          while time.time() < deadline:
+              load = os.getloadavg()[0]
+              if load < 0.5:
+                  break
+              time.sleep(5)
+          print(f"loadavg before measurement: {os.getloadavg()}")
+          PY
+
       - name: Measure file discovery and picker latency
-        run: python3 scripts/file-discovery-perf.py --binary target/debug/wisp
+        run: |
+          python3 scripts/file-discovery-perf.py --binary target/debug/wisp \
+            --budget-cli-ms 250 \
+            --budget-pty-search-ms 300 \
+            --budget-picker-ms 150 \
+            --budget-launch-ms 150 \
+            --budget-keystroke-ms 50 \
+            --budget-replay-ms 300

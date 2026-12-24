@@ -455,6 +455,7 @@ def environment_report():
         ["tmux", "-V"], capture_output=True, text=True, check=False
     ).stdout.strip()
     return {
+        "revision": os.environ.get("GITHUB_SHA", "local"),
         "platform": platform.platform(),
         "machine": platform.machine(),
         "logical_cpus": os.cpu_count(),

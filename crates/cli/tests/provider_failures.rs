@@ -84,7 +84,7 @@ fn string_field(value: &provider::JVal, name: &str) -> Option<String> {
 }
 
 fn journal_text(dir: &Path) -> String {
-    let segments = session_root(dir).join(".wisp-chat/segments");
+    let segments = session_root(dir).join("segments");
     let entries = std::fs::read_dir(&segments)
         .unwrap_or_else(|error| panic!("journal segments at {}: {error}", segments.display()));
     let mut text = String::new();
@@ -100,7 +100,7 @@ fn journal_text(dir: &Path) -> String {
 
 /// Journal text for runs that may fail before a session is opened.
 fn journal_text_if_any(dir: &Path) -> String {
-    let segments = session_root(dir).join(".wisp-chat/segments");
+    let segments = session_root(dir).join("segments");
     let Ok(entries) = std::fs::read_dir(&segments) else {
         return String::new();
     };

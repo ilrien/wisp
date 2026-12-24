@@ -2,7 +2,7 @@
 
 The named set of first-party plugins a fresh `wisp` install ships:
 core + fs, bash, git, provider, and skills (the terminal surface draws
-through `wisp-cli`, not a loadout member).
+through the `cli` crate, not a loadout member).
 
 - Definition: [`default.json`](default.json) — machine-readable, versions
   pinned to the workspace crates. The `subprocess` members speak

@@ -26,7 +26,7 @@ Output:
   `plugin.wit`, notices, manifest. Platform-independent.
 - `SHA256SUMS`, `THIRD-PARTY-NOTICES`.
 
-The shipped binary is named `wisp` (built from the `wisp-cli`
+The shipped binary is named `wisp` (built from the `cli`
 crate). Its version probe is `wisp --version`.
 
 ## Reproducible builds

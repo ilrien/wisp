@@ -15,7 +15,7 @@ if [[ "${1:-}" == "--release" ]]; then
 fi
 [[ $# -ge 2 ]] || { echo "usage: package-plugin.sh [--release] <project-dir> <out-dir> [--target <triple>]" >&2; exit 2; }
 
-echo "package-plugin.sh: building wisp-cli"
+echo "package-plugin.sh: building wisp"
 cargo build --locked --offline -p cli --manifest-path "$ROOT/Cargo.toml" >&2
 WISP="$ROOT/target/debug/wisp"
 [[ -x "$WISP" ]] || { echo "package-plugin.sh: no wisp binary at target/debug" >&2; exit 1; }

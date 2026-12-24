@@ -1,4 +1,4 @@
-// Run after a locked offline wisp-cli build, with an existing Playwright and Chromium.
+// Run after a locked offline wisp build, with an existing Playwright and Chromium.
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'), os=require('node:os'), path=require('node:path');

@@ -57,7 +57,7 @@ this checkout on 64-bit Windows.
 ```
 
 What it does: host check (`x86_64-pc-windows-msvc`), `cargo
-build --locked --offline -p wisp-cli`, `wisp.exe --version`, then
+build --locked --offline -p cli`, `wisp.exe --version`, then
 the cargo-install channel check with a `Cargo.toml` version
 match. GNU tar is NOT required — packaging on Windows uses
 `Compress-Archive` equivalents; checksums via `Get-FileHash`.

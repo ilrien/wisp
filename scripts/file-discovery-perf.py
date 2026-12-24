@@ -38,6 +38,10 @@ PTY_NEEDLES = [f"p{index}" for index in range(1, 6)]
 PICKER_MARKER = "file-0000.txt"
 REPLAY_NEEDLE = "replay-marker-25"
 REPLAY_TURNS = 25
+ROOT_FILES = 20
+TARGET_FILES = 2
+BASE_FILES = FILE_COUNT - ROOT_FILES - TARGET_FILES - len(PTY_NEEDLES)
+SRC_FILES = FILE_COUNT - ROOT_FILES
 
 
 def percentile(samples, fraction):
@@ -117,10 +121,10 @@ def write_fixture(root, git_env):
         padding = pad_block[: max(0, per_file - len(head))]
         return head + padding
 
-    root_count = 20
-    target_count = 2
+    root_count = ROOT_FILES
+    target_count = TARGET_FILES
     pty_count = len(PTY_NEEDLES)
-    base_count = FILE_COUNT - root_count - target_count - pty_count
+    base_count = BASE_FILES
     assert base_count > 0
     total_bytes = 0
     for index in range(root_count):
@@ -146,7 +150,12 @@ def write_fixture(root, git_env):
     ).stdout
     entries = [entry for entry in tracked.split(b"\0") if entry]
     visible = len([entry for entry in entries if entry != b".gitignore"])
-    return project, {"files": FILE_COUNT, "bytes": total_bytes, "visible_git_files": visible}
+    return project, {
+        "files": FILE_COUNT,
+        "src_files": SRC_FILES,
+        "bytes": total_bytes,
+        "visible_git_files": visible,
+    }
 
 
 def measure_cli(binary, project, root, home, repeats):
@@ -536,7 +545,7 @@ def main():
         "method": {
             "cli": "wall clock of one debug `wisp exec -- /find --files` process, fresh session root",
             "pty": f"{WIDTH}x{HEIGHT} tmux pane; tmux capture-pane polling at ~5 ms",
-            "picker": "@src then measured '/' opening the 5,973-file src directory menu",
+            "picker": f"@src then measured '/' opening the {SRC_FILES}-file src directory menu",
             "replay": f"{REPLAY_TURNS}-turn demo session opened in a 44x16 pane to the resumed-session frame",
         },
         "failures": failures,

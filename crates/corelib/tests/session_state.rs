@@ -14,6 +14,7 @@ fn full_state() -> SessionState {
         name: Some("wisp".to_string()),
         project: Some("/work/wisp".to_string()),
         branch: Some("main".to_string()),
+        grant_scope: Some("/work/wisp".to_string()),
     }
 }
 
@@ -39,6 +40,7 @@ fn defaults_round_trip_empty() {
     assert!(back.name.is_none());
     assert!(back.project.is_none());
     assert!(back.branch.is_none());
+    assert!(back.grant_scope.is_none());
 }
 
 #[test]
@@ -121,15 +123,17 @@ fn a_payload_without_a_name_tag_decodes_with_name_none() {
         name: None,
         project: None,
         branch: None,
+        grant_scope: None,
         ..full_state()
     };
-    // Three one-byte `None` tags follow `model`; dropping them leaves
+    // Four one-byte `None` tags follow `model`; dropping them leaves
     // the payload ending right after `model`, like an older v1 file.
-    let v1_bytes = encode_without_tail(&v1_state, 3);
+    let v1_bytes = encode_without_tail(&v1_state, 4);
     let decoded = decode(&v1_bytes).expect("v1-shaped payload decodes");
     assert_eq!(decoded.name, None);
     assert_eq!(decoded.project, None);
     assert_eq!(decoded.branch, None);
+    assert_eq!(decoded.grant_scope, None);
     assert_eq!(decoded.provider, v1_state.provider);
     assert_eq!(decoded.model, v1_state.model);
     assert_eq!(decoded.approval_default, v1_state.approval_default);
@@ -143,14 +147,37 @@ fn a_payload_with_name_only_decodes_project_and_branch_none() {
         name: Some("wisp".to_string()),
         project: None,
         branch: None,
+        grant_scope: None,
         ..full_state()
     };
-    // Project and branch each write a one-byte `None` tag.
-    let bytes = encode_without_tail(&state, 2);
+    // Project, branch, and grant scope each write a one-byte `None` tag.
+    let bytes = encode_without_tail(&state, 3);
     let decoded = decode(&bytes).expect("name-only payload decodes");
     assert_eq!(decoded.name.as_deref(), Some("wisp"));
     assert_eq!(decoded.project, None);
     assert_eq!(decoded.branch, None);
+    assert_eq!(decoded.grant_scope, None);
+}
+
+/// A writer that knew the branch but not the persisted-grant scope ends
+/// after the branch tag: the scope reads as absent, not as a decode error.
+#[test]
+fn a_payload_without_a_grant_scope_tag_decodes_scope_none() {
+    let state = SessionState {
+        grant_scope: None,
+        ..full_state()
+    };
+    let bytes = encode_without_tail(&state, 1);
+    let decoded = decode(&bytes).expect("pre-scope payload decodes");
+    assert_eq!(decoded.branch, state.branch);
+    assert_eq!(decoded.grant_scope, None);
+}
+
+#[test]
+fn a_grant_scope_over_the_path_cap_is_refused_before_disk() {
+    let mut state = full_state();
+    state.grant_scope = Some("s".repeat(MAX_STATE_PATH_BYTES + 1));
+    assert!(matches!(encode(&state), Err(SessionStateError::TooLarge)));
 }
 
 /// The project folder uses the path cap, not the short id/name cap: a

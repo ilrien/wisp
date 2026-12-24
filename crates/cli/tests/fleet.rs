@@ -176,6 +176,75 @@ fn sigint_settles_active_and_queued_workers_in_the_final_snapshot() {
     );
 }
 
+/// RD-27 residual: fleet cultivation workers answer to the same
+/// authority model as every other entry point, checked at the CLI
+/// boundary. A cultivating worker's `fs/*` stays allowed while an
+/// execution-shaped call is denied headless, so the CLI row reports
+/// `waiting-for-human` instead of a failed executor call.
+#[test]
+fn fleet_cultivation_denies_an_execution_shaped_call_at_the_cli_boundary() {
+    let dir = testsupport::scratch::scratch("wisp-fleet-cultivation-policy");
+    let root = dir.as_path();
+    let repo = root.join("project");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    ] {
+        let output = Command::new("git")
+            .args(args)
+            .env("HOME", root)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let fleet = root.join("fleet");
+    let output = Command::new(wisp())
+        .args(["fleet", "run", "--dir"])
+        .arg(&fleet)
+        .args(["--sessions", "1", "--tools", "fleet/run", "--project"])
+        .arg(&repo)
+        .env("HOME", root)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        output.status.success(),
+        "a denied worker is not a fleet failure: {stdout} {stderr}"
+    );
+    assert!(
+        stdout.contains("s-0 opened outcome=Completed state=waiting-for-human"),
+        "the CLI row shows the policy denial: {stdout}"
+    );
+    assert!(stdout.contains("denied=1"), "{stdout}");
+    let rows = std::fs::read_to_string(fleet.join("fleet-status.tsv")).unwrap();
+    let denied_row = rows
+        .lines()
+        .find(|line| line.starts_with("s-0\t"))
+        .expect("one row per session");
+    let fields: Vec<&str> = denied_row.split('\t').collect();
+    assert_eq!(fields.len(), 8, "the persisted columns: {denied_row}");
+    assert_eq!(fields[1], "1", "opened");
+    assert_eq!(
+        fields[6], "1",
+        "the persisted row carries the denial: {denied_row}"
+    );
+}
+
 #[test]
 fn fleet_run_refuses_bad_counts_before_writing_anything() {
     let dir = scratch("refusals").join("fleet");

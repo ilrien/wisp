@@ -1233,6 +1233,45 @@ fn run_worker(args: &[String]) {
 /// skips — so the skill vanishes from the catalog until something
 /// restores it. The recovery rolls the parked tree back, so the
 /// catalog the operator reads is the state the root is really in.
+/// Repo-local skills follow the project's trust decision: `/trust never`
+/// disables the repo-local `skills` argv commands (list, install, run),
+/// exactly as it drops foreign docs and keeps agents, commands, and
+/// memory out of a session. Unreadable trust storage fails closed for
+/// repo-local skills; an explicit root outside the project is the
+/// operator's own choice and is not project content.
+fn check_skills_trust(root: &Path) -> Result<(), String> {
+    use config::trust::{canonical_key, default_path, Trust, TrustStore};
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("skills: current directory unreachable: {error}"))?;
+    let key = canonical_key(&cwd).map_err(|error| format!("skills: {error}"))?;
+    let project = PathBuf::from(key.as_str());
+    let absolute = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        project.join(root)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if !normalized.starts_with(&project) {
+        return Ok(());
+    }
+    let store_path = default_path().map_err(|error| error.to_string())?;
+    let store = TrustStore::load(&store_path)
+        .map_err(|error| format!("project trust unchecked: {error}"))?;
+    if store.decide(&key) == Some(Trust::Never) {
+        return Err("project untrusted: skills disabled (/trust always to load them)".to_string());
+    }
+    Ok(())
+}
+
 fn recover_skills_root(root: &Path) {
     match skills::recover_install_root(root) {
         Ok(report) => {
@@ -1259,6 +1298,10 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                 .unwrap_or_else(|| PathBuf::from(".wisp-chat/skills"));
             if args.next().is_some() {
                 usage();
+            }
+            if let Err(error) = check_skills_trust(&root) {
+                eprintln!("skills list refused: {error}");
+                std::process::exit(1);
             }
             recover_skills_root(&root);
             let report =
@@ -1302,6 +1345,10 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                 } else {
                     usage();
                 }
+            }
+            if let Err(error) = check_skills_trust(Path::new(&root)) {
+                eprintln!("skills install refused: {error}");
+                std::process::exit(1);
             }
             recover_skills_root(Path::new(&root));
             let installed = skills::SkillInstaller::new(&root)
@@ -1367,6 +1414,10 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                     usage();
                 }
             }
+            if let Err(error) = check_skills_trust(&root) {
+                eprintln!("skills run refused: {error}");
+                std::process::exit(1);
+            }
             let report =
                 skills::SkillCatalog::discover(&[Path::new(&root)]).unwrap_or_else(|error| {
                     eprintln!("skill discovery failed: {error}");
@@ -1376,6 +1427,36 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                 eprintln!("unknown skill {skill_name:?} in {root}");
                 std::process::exit(1);
             };
+            let mut registry = pluginapi::registry::Registry::new();
+            let catalog = report
+                .index
+                .build_tool_catalog(&mut registry, Vec::new())
+                .unwrap_or_else(|error| {
+                    eprintln!("skill catalog activation failed: {error}");
+                    std::process::exit(1);
+                });
+            let (hard_denies, legacy_notice) =
+                crate::session::ChatSession::hard_deny_tools_from_files(
+                    &config::default_config_path(),
+                    &config::default_project_config_path(),
+                )
+                .unwrap_or_else(|error| {
+                    eprintln!("skills run refused: policy config: {error}");
+                    std::process::exit(1);
+                });
+            if let Some(notice) = legacy_notice {
+                eprintln!("{notice}");
+            }
+            let mut gate = pluginapi::approval::ApprovalGate::headless(
+                catalog,
+                pluginapi::approval::ApprovalPolicy::new(pluginapi::approval::PolicyRule::Allow),
+            );
+            gate.add_hard_denies(hard_denies);
+            let qualified = skill.qualified_tool_name(&tool_name);
+            if let Err(error) = gate.check(&qualified, params.as_bytes()) {
+                eprintln!("skills run refused: {error}");
+                std::process::exit(1);
+            }
             match skills::run_skill_tool(
                 skill,
                 &tool_name,

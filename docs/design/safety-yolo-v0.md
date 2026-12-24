@@ -27,6 +27,42 @@ before dispatch, and headless calls that require an answer fail.
   Explicit cultivation delegates writes inside the worker's worktree
   through its tree executor. The session policy described above applies
   to the CLI sessions and queue turns that use the shared tool catalog.
+- **One authority model across discovery and dispatch (RD-27).** The
+  project-trust decision gates every repo-local resource a session can
+  discover or dispatch, not only foreign docs: instructions
+  (`AGENTS.md`/`CLAUDE.md` foreign, `WISP.md` first-party), contributed
+  commands under `.wisp-chat/commands`, agents under `.wisp-chat/agents`,
+  memory under `.wisp-chat/memory`, and the operator-named external
+  `WISP_CHAT_COMMANDS_DIR` / `WISP_CHAT_AGENTS_DIR` / `WISP_CHAT_MEMORY_DIR`
+  override directories all follow the same standing, and `/trust always`
+  brings every one back together on transition. Repo-local skills answer
+  to it at the argv boundary too: `wisp skills list` and `wisp skills run`
+  refuse for a root inside an untrusted project, while an explicit root
+  outside the project is the operator's own choice and is not project
+  content. Local plugins are the exception by design: their authority is
+  the user-layer `plugins.dir` + `plugins.allow` allowlist, independent
+  of project trust, and a project `.wisp/config` suggestion alone never
+  grants or starts anything even under `/trust always`.
+- **Every supported entry point checks policy before calling a tool.**
+  The approval gate's check — catalog entry, exact hard denies from user
+  and project `policy.deny_tools`, schema, then default — runs before
+  dispatch wherever the operator's policy is in force: session and queue
+  turns through the loop, `wisp exec` headless turns, `wisp skills run`
+  before the skill script spawns, and `wisp mcp probe --call` before
+  `tools/call` reaches the server. Fleet workers answer to the worker
+  policy instead — the armed destructive gate pins every classified
+  destructive name to Ask, the tree executor's `fs/*` methods are pinned
+  to Allow so cultivation keeps writing, and an execution-shaped call
+  asks nobody and is denied headless. Headless Ask-ruled calls deny
+  loudly (`DeniedHeadless`), so a saved Ask policy fails a headless queue
+  item, an exec turn, and a fleet worker whose call asks nobody — each
+  reported waiting for a human rather than silently allowed.
+- **Persisted grants carry their scope.** The durable session state
+  records the canonical project path the session approvals were granted
+  in (`grant_scope`); a reopened session restores grants only inside that
+  project and otherwise refuses them with a notice. A legacy state
+  without a grant scope falls back to its saved project provenance, and
+  one with neither stays usable until revoked.
 
 ## Project trust and execution boundary
 
@@ -80,3 +116,18 @@ exact-name denial keeps its own fixtures —
 `exec_workspace_denies_shell_independent_of_arguments`, and
 `exec_default_sandbox_blocks_invoked_shell_by_exact_name` — with the
 operator's `policy.deny_tools` supplying the name each time.
+
+The RD-27 authority model is covered by the process-level matrix
+`crates/cli/tests/authority_matrix.rs` — one table over fresh, trusted,
+forgotten, and reopened projects for instructions, contributed commands,
+agents, memory, and the external override directories, plus the plugin
+allowlist table and the entry-point policy rows — and by
+`persisted_grant_scope_restores_only_in_the_same_project` (unit) and
+`persisted_grant_scope_governs_reopen_across_projects` (process) for
+scoped grants. The argv entry points carry their own fixtures:
+`untrusted_project_refuses_repo_local_skills_argv` and
+`configured_deny_refuses_skills_run_before_the_script` in
+`crates/cli/tests/skills.rs`, `mcp_probe_call_refuses_a_configured_deny_before_the_server`
+in `crates/cli/tests/mcp.rs`, `a_saved_deny_policy_refuses_a_model_tool_call_headless`,
+and the fleet rows `a_cultivating_worker_denies_an_execution_shaped_call_headless`
+plus `fleet_cultivation_denies_an_execution_shaped_call_at_the_cli_boundary`.

@@ -590,6 +590,58 @@ fn fleet_workers_cultivate_their_own_trees_and_merge_back() {
     std::fs::remove_dir_all(&trees).ok();
 }
 
+/// A cultivating worker still answers to the worker authority
+/// policy: `fs/*` is what the tree executor serves and is pinned to
+/// Allow, while an execution-shaped call is classified destructive,
+/// asks a human who is not there, and is denied — the worker reads
+/// as waiting for a human rather than failing as unavailable.
+#[test]
+fn a_cultivating_worker_denies_an_execution_shaped_call_headless() {
+    let dir = scratch("cultivation-denial");
+    let repo = seed_repo(&dir);
+    let spec = FleetSpec {
+        sessions: 1,
+        concurrency: 1,
+        turns_each: 4,
+        tools: vec!["fleet/run".to_string()],
+        scripts: vec![vec![
+            ScriptEvent::Text("worker tries to run".to_string()),
+            ScriptEvent::ToolCall {
+                id: "exec-1".to_string(),
+                name: "fleet/run".to_string(),
+                args: b"{}".to_vec(),
+            },
+            ScriptEvent::TurnEnd,
+            ScriptEvent::RunEnd,
+        ]],
+        project: Some(repo.clone()),
+    };
+    let fleet_dir = dir.join("fleet");
+    let (handle, mut observer) = spawn(&fleet_dir, &spec).expect("spawn");
+    handle.join();
+    let reports = observer.poll();
+    assert_eq!(reports.len(), 1, "one report per session: {reports:?}");
+    let report = &reports[0];
+    assert!(report.opened, "session opened: {report:?}");
+    assert_eq!(report.error, None, "denial is not an error: {report:?}");
+    assert_eq!(
+        report.calls_denied, 1,
+        "execution-shaped call is denied: {report:?}"
+    );
+    assert_eq!(
+        report.state(),
+        WorkerState::WaitingForHuman,
+        "the denied call leaves the worker waiting for a human: {report:?}"
+    );
+    let stem = repo.file_name().expect("repo name").to_string_lossy();
+    let trees = repo
+        .parent()
+        .expect("repo parent")
+        .join(format!("{stem}-worktrees"));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&trees).ok();
+}
+
 fn journal_markers(root: &std::path::Path, session: &str) -> Vec<looplib::TurnOutcome> {
     let id = corelib::SessionId::new(session).expect("valid session id");
     let mut outcomes = Vec::new();

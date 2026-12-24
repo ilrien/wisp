@@ -1020,11 +1020,25 @@ fn mcp_tools_for_catalog(
 fn mcp_catalog_for(
     conns: &BTreeMap<String, McpConn>,
 ) -> Result<pluginapi::approval::ToolCatalog, String> {
+    let servers: Vec<(&str, &[mcps::McpTool])> = conns
+        .iter()
+        .map(|(server, conn)| (server.as_str(), conn.tools.as_slice()))
+        .collect();
+    mcp_catalog_for_tools(&servers)
+}
+
+/// Builds the MCP policy catalog for any set of `(server, tools)`
+/// pairs: the session merge and `wisp mcp probe --call` share this
+/// one path so an uncataloged or invalid descriptor cannot be
+/// dispatched by either entry point.
+pub(crate) fn mcp_catalog_for_tools(
+    servers: &[(&str, &[mcps::McpTool])],
+) -> Result<pluginapi::approval::ToolCatalog, String> {
     use pluginapi::registry::Registry;
     let mut contributions = Vec::new();
     let mut descriptors = Vec::new();
-    for (server, conn) in conns {
-        for (tool, descriptor) in mcp_tools_for_catalog(server, &conn.tools) {
+    for (server, tools) in servers {
+        for (tool, descriptor) in mcp_tools_for_catalog(server, tools) {
             contributions.push(mcps::contribution(server, &tool));
             descriptors.push(descriptor);
         }
@@ -5604,7 +5618,7 @@ impl ChatSession {
         )
     }
 
-    fn hard_deny_tools_from_files(
+    pub(crate) fn hard_deny_tools_from_files(
         user_path: &Path,
         project_path: &Path,
     ) -> Result<(BTreeSet<String>, Option<String>), String> {
@@ -6010,14 +6024,21 @@ impl ChatSession {
     }
 
     /// Durable UI choices for this session root: the approval default
-    /// as its `/policy` word, session grants as tool names, provider
-    /// and model from the live login (if any). Per-tool rules have no
+    /// as its `/policy` word, session grants as tool names plus the
+    /// canonical project path they were approved in, provider and
+    /// model from the live login (if any). Per-tool rules have no
     /// CLI setter yet, so none persist.
     fn ui_state(&self) -> corelib::session_state::SessionState {
+        let session_grants = self.agent_loop.session_approvals();
+        let grant_scope = if session_grants.is_empty() {
+            None
+        } else {
+            config::trust::canonical_key(&self.project_dir).ok()
+        };
         corelib::session_state::SessionState {
             approval_default: Self::policy_state_word(self.policy_rule).to_string(),
             per_tool: Vec::new(),
-            session_grants: self.agent_loop.session_approvals(),
+            session_grants,
             provider: self.live.as_ref().map(|live| live.name.clone()),
             model: self.live.as_ref().map(|live| live.model.clone()),
             name: if self.name.is_empty() {
@@ -6030,6 +6051,7 @@ impl ChatSession {
                 (!project.is_empty()).then_some(project)
             },
             branch: (!self.branch.is_empty()).then(|| self.branch.clone()),
+            grant_scope,
         }
     }
 
@@ -6117,11 +6139,31 @@ impl ChatSession {
         };
         self.apply_policy_rule(rule);
         if !state.session_grants.is_empty() {
-            let count = state.session_grants.len();
-            self.agent_loop
-                .restore_session_approvals(state.session_grants);
-            let n = format!("restored {count} session approval(s) (approved before the restart)");
-            push(&mut notices, n);
+            let stored_scope = state.grant_scope.clone().or_else(|| {
+                state
+                    .project
+                    .as_deref()
+                    .and_then(|path| config::trust::canonical_key(std::path::Path::new(path)).ok())
+            });
+            let current_scope = config::trust::canonical_key(&self.project_dir).ok();
+            let in_scope = match (&stored_scope, &current_scope) {
+                (Some(stored), Some(current)) => stored == current,
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+            if in_scope {
+                let count = state.session_grants.len();
+                self.agent_loop
+                    .restore_session_approvals(state.session_grants);
+                let n =
+                    format!("restored {count} session approval(s) (approved before the restart)");
+                push(&mut notices, n);
+            } else {
+                push(
+                    &mut notices,
+                    "stored session approvals belong to another project; not restored".to_string(),
+                );
+            }
         }
         if rule != PolicyRule::Allow {
             let n = format!("restored approval default: {rule:?}");
@@ -33480,6 +33522,7 @@ pub(crate) mod tests {
             session_grants: vec!["shell:run".to_string()],
             project: None,
             branch: None,
+            grant_scope: None,
         };
         // Reset the session's name so the notice fires.
         chat.name.clear();
@@ -34914,6 +34957,77 @@ pub(crate) mod tests {
                 .any(|record| format!("{:?}", record.decision) == "AllowedBySession"),
             "restored grant records as session approval"
         );
+    }
+
+    /// Persisted grants carry the canonical project path they were
+    /// approved in: reopening the root for another project drops them
+    /// with a notice, while the same project restores them. A legacy
+    /// state without a grant scope falls back to its saved project
+    /// provenance when it has one.
+    #[test]
+    fn persisted_grant_scope_restores_only_in_the_same_project() {
+        let dir = scratch();
+        let project_a = scratch();
+        let project_b = scratch();
+        let mut first = session(&dir, None);
+        first.project_dir = project_a.clone();
+        first
+            .agent_loop
+            .restore_session_approvals(vec![SHELL_TOOL.to_string()]);
+        let state = first.ui_state();
+        let scope_a = config::trust::canonical_key(&project_a).expect("project key");
+        assert_eq!(
+            state.grant_scope.as_deref(),
+            Some(scope_a.as_str()),
+            "the persisted grant carries the project scope"
+        );
+
+        let mut mismatch = session(&scratch(), None);
+        mismatch.project_dir = project_b.clone();
+        let notices = mismatch.apply_ui_state(state.clone());
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("another project; not restored")),
+            "a grant from another project is refused: {notices:?}"
+        );
+        assert!(
+            mismatch.agent_loop.session_approvals().is_empty(),
+            "another project inherits no grant"
+        );
+
+        let mut matching = session(&scratch(), None);
+        matching.project_dir = project_a.clone();
+        let notices = matching.apply_ui_state(state);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("restored 1 session approval(s)")),
+            "the same project restores its grant: {notices:?}"
+        );
+        assert_eq!(
+            matching.agent_loop.session_approvals(),
+            [SHELL_TOOL],
+            "the granted tool is restored"
+        );
+
+        let legacy = corelib::session_state::SessionState {
+            approval_default: "ask".to_string(),
+            session_grants: vec![SHELL_TOOL.to_string()],
+            project: Some(project_a.display().to_string()),
+            grant_scope: None,
+            ..Default::default()
+        };
+        let mut legacy_mismatch = session(&scratch(), None);
+        legacy_mismatch.project_dir = project_b;
+        let notices = legacy_mismatch.apply_ui_state(legacy);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("another project; not restored")),
+            "legacy saved project provenance scopes the grant too: {notices:?}"
+        );
+        assert!(legacy_mismatch.agent_loop.session_approvals().is_empty());
     }
 
     /// `/model` survives the kill when the stored provider matches
@@ -42827,6 +42941,7 @@ pub(crate) mod tests {
                 name: Some("Pinned Session".to_string()),
                 project: None,
                 branch: None,
+                grant_scope: None,
             },
         )
         .expect("seed old session cache");

@@ -66,6 +66,11 @@ pub struct SessionState {
     pub project: Option<String>,
     /// Git branch the project folder was on when the state was saved.
     pub branch: Option<String>,
+    /// Canonical project path the session grants were approved in.
+    /// A resumed session restores grants only inside this scope;
+    /// older writers that stopped before this tail field decode as
+    /// `None` and their unscoped grants stay usable until revoked.
+    pub grant_scope: Option<String>,
 }
 
 /// Decode/save failure. Callers treat every variant as "use defaults
@@ -191,6 +196,7 @@ pub fn encode(state: &SessionState) -> Result<Vec<u8>, SessionStateError> {
     put_optional(&mut payload, &state.name)?;
     put_optional_capped(&mut payload, &state.project, MAX_STATE_PATH_BYTES)?;
     put_optional(&mut payload, &state.branch)?;
+    put_optional_capped(&mut payload, &state.grant_scope, MAX_STATE_PATH_BYTES)?;
     if payload.len() as u64 > MAX_SESSION_STATE_BYTES {
         return Err(SessionStateError::TooLarge);
     }
@@ -357,6 +363,11 @@ pub fn decode(bytes: &[u8]) -> Result<SessionState, SessionStateError> {
     } else {
         take_optional(&mut body)?
     };
+    let grant_scope = if body.is_empty() {
+        None
+    } else {
+        take_optional_capped(&mut body, MAX_STATE_PATH_BYTES)?
+    };
     if !body.is_empty() {
         return Err(SessionStateError::Corrupt("payload trailing bytes"));
     }
@@ -369,6 +380,7 @@ pub fn decode(bytes: &[u8]) -> Result<SessionState, SessionStateError> {
         name,
         project,
         branch,
+        grant_scope,
     })
 }
 

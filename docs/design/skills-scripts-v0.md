@@ -100,6 +100,20 @@ Result bytes go to stdout verbatim (they need not be UTF-8);
 diagnostics go to stderr. Exit 0 on success, 1 on script failure,
 2 on usage errors.
 
+## CLI trust and deny gates (RD-27)
+
+The argv entry points answer to the same authority model as the
+session. A skill root inside the project follows the project's trust
+decision: `/trust never` refuses `wisp skills list` and `wisp skills run`
+for repo-local roots with the same wording the session uses
+(`project untrusted: skills disabled (/trust always to load them)`),
+while an explicit root outside the project is the operator's own choice
+and is never project content. Before the script spawns, `wisp skills run`
+checks policy through the approval gate over the skill's own catalog:
+exact `policy.deny_tools` names (`skill/<skill>/<tool>`) and schema
+validation refuse the call headless before `run_skill_tool` executes
+anything, exactly like a session dispatch.
+
 ## Non-goals
 
 - Long-running or interactive scripts (the deadline always applies).

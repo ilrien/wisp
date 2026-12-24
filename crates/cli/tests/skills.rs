@@ -1,7 +1,7 @@
 //! CLI proof for the local, offline skills install/catalog path.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn scratch() -> PathBuf {
@@ -60,4 +60,217 @@ fn local_install_enters_the_cli_catalog_without_network() {
         "{}",
         String::from_utf8_lossy(&listed.stdout)
     );
+}
+
+/// The repo-local skills argv entry points answer to the project's
+/// trust decision (RD-27): `/trust never` refuses `skills list` and
+/// `skills run` for a root inside the project, exactly like the
+/// session drops foreign docs. An explicit root outside the project
+/// is the operator's own choice and is not project content.
+#[test]
+fn untrusted_project_refuses_repo_local_skills_argv() {
+    let dir = scratch();
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).expect("project");
+    let source = dir.join("hello-source");
+    let root = project.join(".wisp-chat").join("skills");
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: hello\ndescription: Local hello skill\ntools:\n  - name: greet\n    description: Greet.\n    run: greet.sh\n---\nSay hello.\n",
+    )
+    .expect("manifest");
+    std::fs::write(source.join("greet.sh"), "#!/bin/sh\necho SKILL-RAN-OK\n").expect("script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            source.join("greet.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("executable");
+    }
+    let root_arg = root.to_str().expect("root path");
+    let installed = run(
+        &dir,
+        &["skills", "install", source.to_str().expect("src"), root_arg],
+    );
+    assert!(
+        installed.status.success(),
+        "install fails: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let trust = dir.join("trust-store");
+    let key = std::fs::canonicalize(&project)
+        .expect("project canonical")
+        .display()
+        .to_string();
+    std::fs::write(&trust, format!("{key} = never\n")).expect("trust writes");
+
+    let refused_list = run_env(&project, &trust, &["skills", "list", root_arg]);
+    assert_eq!(
+        refused_list.status.code(),
+        Some(1),
+        "list refuses under never"
+    );
+    assert!(
+        String::from_utf8_lossy(&refused_list.stderr)
+            .contains("project untrusted: skills disabled"),
+        "{}",
+        String::from_utf8_lossy(&refused_list.stderr)
+    );
+    let refused_run = run_env(
+        &project,
+        &trust,
+        &["skills", "run", "hello", "greet", root_arg],
+    );
+    assert_eq!(
+        refused_run.status.code(),
+        Some(1),
+        "run refuses under never"
+    );
+    assert!(
+        String::from_utf8_lossy(&refused_run.stderr).contains("project untrusted: skills disabled"),
+        "{}",
+        String::from_utf8_lossy(&refused_run.stderr)
+    );
+
+    let outside = dir.join("outside-skills");
+    std::fs::create_dir_all(&outside).expect("outside root");
+    let outside_arg = outside.to_str().expect("outside path");
+    let copied = run_env(
+        &project,
+        &trust,
+        &[
+            "skills",
+            "install",
+            source.to_str().expect("src"),
+            outside_arg,
+        ],
+    );
+    assert!(
+        copied.status.success(),
+        "install outside fails: {}",
+        String::from_utf8_lossy(&copied.stderr)
+    );
+    let outside_run = run_env(
+        &project,
+        &trust,
+        &["skills", "run", "hello", "greet", outside_arg],
+    );
+    assert!(
+        outside_run.status.success(),
+        "an explicit root outside the project runs even under never: {} {}",
+        String::from_utf8_lossy(&outside_run.stdout),
+        String::from_utf8_lossy(&outside_run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&outside_run.stdout).contains("SKILL-RAN-OK"),
+        "{}",
+        String::from_utf8_lossy(&outside_run.stdout)
+    );
+}
+
+/// `wisp skills run` checks policy before calling the tool (RD-27):
+/// the operator's `policy.deny_tools` exact name refuses the call
+/// headless, and the script never runs.
+#[test]
+fn configured_deny_refuses_skills_run_before_the_script() {
+    let dir = scratch();
+    let source = dir.join("hello-source");
+    let root = dir.join("skills");
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: hello\ndescription: Local hello skill\ntools:\n  - name: greet\n    description: Greet.\n    run: greet.sh\n---\nSay hello.\n",
+    )
+    .expect("manifest");
+    std::fs::write(source.join("greet.sh"), "#!/bin/sh\necho SKILL-RAN-OK\n").expect("script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            source.join("greet.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("executable");
+    }
+    let root_arg = root.to_str().expect("root path");
+    let installed = run(
+        &dir,
+        &["skills", "install", source.to_str().expect("src"), root_arg],
+    );
+    assert!(
+        installed.status.success(),
+        "install fails: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let config = dir.join("deny-config");
+    std::fs::write(&config, "policy.deny_tools = skill/hello/greet\n").expect("config");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).expect("private");
+    }
+    let denied = run_with_config(
+        &dir,
+        &config,
+        &["skills", "run", "hello", "greet", root_arg],
+    );
+    assert_eq!(denied.status.code(), Some(1), "denied run fails");
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("DeniedByHardDeny"),
+        "{}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+    let allowed = run_env(
+        &dir,
+        &dir.join("missing-trust"),
+        &["skills", "run", "hello", "greet", root_arg],
+    );
+    assert!(
+        allowed.status.success(),
+        "an undenied run still executes: {} {}",
+        String::from_utf8_lossy(&allowed.stdout),
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&allowed.stdout).contains("SKILL-RAN-OK"),
+        "{}",
+        String::from_utf8_lossy(&allowed.stdout)
+    );
+}
+
+fn run_env(dir: &Path, trust: &Path, args: &[&str]) -> std::process::Output {
+    std::fs::create_dir_all(dir.join("home")).ok();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wisp"));
+    command
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", dir.join("home"))
+        .env("WISP_TRUST_FILE", trust)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command.output().expect("wisp runs");
+    output
+}
+
+fn run_with_config(dir: &Path, config: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wisp"));
+    command
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", dir.join("home"))
+        .env("WISP_CONFIG_FILE", config)
+        .env("WISP_TRUST_FILE", dir.join("missing-trust"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command.output().expect("wisp runs");
+    output
 }

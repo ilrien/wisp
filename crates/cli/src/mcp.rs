@@ -94,6 +94,7 @@ pub fn probe(
         "mcp: {server} negotiated (tools={} resources={} prompts={})",
         caps.tools as u8, caps.resources as u8, caps.prompts as u8
     );
+    let mut listed_tools: Vec<mcps::McpTool> = Vec::new();
     if caps.tools {
         let tools = client
             .list_tools()
@@ -106,6 +107,7 @@ pub fn probe(
                 out.push_str(&format!("\ntool {mapped} — {}", tool.description));
             }
         }
+        listed_tools = tools;
     }
     if caps.resources {
         let resources = client
@@ -128,6 +130,27 @@ pub fn probe(
     }
     if let Some((name, params)) = call {
         let mapped = mcps::mapped_name(server, name);
+        // Every supported entry point checks policy before calling a
+        // tool: the probe catalog mirrors the session's MCP catalog and
+        // the configured exact denials apply before `tools/call`.
+        let catalog = crate::session::mcp_catalog_for_tools(&[(server, listed_tools.as_slice())])
+            .map_err(|error| format!("call {mapped}: policy catalog: {error}"))?;
+        let (hard_denies, legacy_notice) = crate::session::ChatSession::hard_deny_tools_from_files(
+            &config::default_config_path(),
+            &config::default_project_config_path(),
+        )
+        .map_err(|error| format!("call {mapped}: policy config: {error}"))?;
+        if let Some(notice) = legacy_notice {
+            eprintln!("{notice}");
+        }
+        let mut gate = pluginapi::approval::ApprovalGate::headless(
+            catalog,
+            pluginapi::approval::ApprovalPolicy::new(pluginapi::approval::PolicyRule::Allow),
+        );
+        gate.add_hard_denies(hard_denies);
+        if let Err(error) = gate.check(&mapped, params.as_bytes()) {
+            return Err(format!("call {mapped}: policy refused: {error}"));
+        }
         let raw = client
             .execute(&mapped, params)
             .map_err(|error| format!("call {mapped}: {error}"))?;

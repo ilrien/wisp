@@ -590,10 +590,12 @@ fn run_one_inner(
     // the fleet cultivates a project. A cultivating worker makes its
     // tree before the session opens — the tree is the session's
     // working directory, not something the session makes for itself —
-    // and runs without the destructive gate: the supervisor delegated
-    // these trees, and the tree executor only writes files, so an
-    // execution-shaped call fails as unavailable rather than asking
-    // nobody.
+    // and runs under the same armed destructive gate as every other
+    // worker: the supervisor delegated these trees, so the file tools
+    // the tree executor actually serves (`fs/*`) are pinned to Allow,
+    // while an execution-shaped call asks nobody and is denied, which
+    // leaves the worker waiting for a human instead of failing as an
+    // unavailable executor call.
     let (executor, policy, cultivation) = match &spec.project {
         None => (
             FleetExecutor::Echo(EchoExecutor),
@@ -626,9 +628,13 @@ fn run_one_inner(
                 git,
                 tree: added.path.clone(),
             };
+            let mut policy = ApprovalPolicy::new(PolicyRule::Allow).with_destructive_gate(true);
+            for method in fs::METHODS {
+                policy = policy.with_rule(method.to_string(), PolicyRule::Allow);
+            }
             (
                 FleetExecutor::Tree(TreeExecutor { tree: added.path }),
-                ApprovalPolicy::new(PolicyRule::Allow),
+                policy,
                 Some(cultivation),
             )
         }

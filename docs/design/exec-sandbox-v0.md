@@ -149,3 +149,27 @@ stale approval state and ordinary TOCTOU movement; a future kernel API
 can tighten the final write primitive without changing the ladder.
 
 Recommended CI: `wisp exec <root> --sandbox workspace -- <prompt>`.
+
+## Scope fixture table (RD-27)
+
+`crates/cli/tests/sandbox_scope.rs` drives the supported sandbox path
+boundaries through `wisp exec` at the CLI boundary, one row per shape:
+
+| Shape | `workspace` verdict |
+|---|---|
+| inside relative (`inside.txt`) | applies |
+| inside absolute | applies |
+| normalized `sub/../inside.txt` | applies (stays inside) |
+| `../outside` escape | refused, word `escapes`, target untouched |
+| absolute outside | refused, word `escapes`, target untouched |
+| symlink escape inside the root | refused, word `escapes`, target untouched |
+| hardlink alias inside the root | refused, word `hardlink`, outside file untouched |
+| directory target | refused, word `is a directory` |
+| `read-only` edit / shell | refused before dispatch (`edits disabled`, `shell escapes disabled`) |
+| `off` outside edit | applies (no checks) |
+| workspace shell writing `/workspace/inside.txt` | read-only project bind keeps the file unchanged |
+
+The host edit resolver (`resolve_workspace_edit`) owns the path rows;
+the namespace rows stay verified by the existing `exec_workspace_*`
+fixtures plus the bind row above, which needs no privilege beyond what
+those already require.

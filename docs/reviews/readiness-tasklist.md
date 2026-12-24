@@ -93,8 +93,27 @@ resume context checks, and cancellation coverage from installed binaries.
   gate foreign docs across refreshes, policy rules persist per session
   root, a saved Ask policy fails a headless queue item that needs an
   answer, and approvals journal as replay facts. The fleet cultivation
-  worker-policy denial at the CLI boundary remains open.
+  worker-policy denial at the CLI boundary is closed: a cultivating
+  worker answers to the armed destructive gate with the tree executor's
+  `fs/*` methods pinned to Allow, so an execution-shaped call denies
+  headless and the CLI row reads `waiting-for-human`
+  (`a_cultivating_worker_denies_an_execution_shaped_call_headless`,
+  `fleet_cultivation_denies_an_execution_shaped_call_at_the_cli_boundary`).
   [Tool approval contract](../design/safety-yolo-v0.md)
+- **RD-27.** One authority model across discovery and dispatch: the
+  project-trust table covers instructions, contributed commands,
+  agents, memory, and the external `WISP_CHAT_*_DIR` override
+  directories over fresh, trusted, forgotten, and reopened projects at
+  the CLI boundary, repo-local skills answer to trust at the argv
+  boundary with an outside-root carve-out, plugins keep the
+  user-allowlist authority independent of project trust, every entry
+  point checks policy before calling a tool (session, queue, exec,
+  fleet echo and cultivation, skills run, mcp probe `--call`), and
+  persisted grants carry their canonical project scope with legacy
+  provenance fallback. Scope fixtures document the sandbox path
+  boundaries row by row.
+  [Authority matrix](../../crates/cli/tests/authority_matrix.rs) ·
+  [Sandbox scope table](../design/exec-sandbox-v0.md#scope-fixture-table-rd-27)
 - **RD-09.** Help and completion teach bare `wisp`. The old terminal
   spelling still resolves for scripts that use it.
   [Registry checks](../../crates/cli/tests/command_registry.rs)

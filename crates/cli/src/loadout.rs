@@ -965,7 +965,11 @@ pub(crate) fn activate_with_local_plugins(
     })
 }
 
-const COMPANIONS: [&str; 3] = ["fs", "bash", "git"];
+const COMPANIONS: [(&str, &str); 3] = [
+    ("fs", "wisp-fs"),
+    ("bash", "wisp-bash"),
+    ("git", "wisp-git"),
+];
 
 /// Only build companions beside a CLI in its own checkout. A copied
 /// installation must pass normal sibling preflight even under target/debug.
@@ -995,7 +999,7 @@ fn companion_build(bin_dir: &Path) -> Option<std::process::Command> {
             "--target-dir",
         ])
         .arg(target);
-    for package in COMPANIONS {
+    for (package, _) in COMPANIONS {
         cargo.args(["-p", package]);
     }
     cargo.stdout(Stdio::null()).stderr(Stdio::null());
@@ -1011,7 +1015,7 @@ fn ensure_source_tree_companions() -> Result<(), String> {
     };
     if !COMPANIONS
         .iter()
-        .any(|name| matches!(bin_dir.join(name).try_exists(), Ok(false)))
+        .any(|(_, binary)| matches!(bin_dir.join(binary).try_exists(), Ok(false)))
     {
         return Ok(());
     }
@@ -1055,6 +1059,23 @@ mod tests {
         }
         for dir in ["bin", "other/target/debug", "target/debug/deps"] {
             assert!(companion_build(&workspace.join(dir)).is_none());
+        }
+    }
+
+    #[test]
+    fn companion_preflight_checks_the_shipped_binary_names() {
+        let loadout = load_default_loadout().expect("manifest parses");
+        for (name, binary) in COMPANIONS {
+            let member = loadout
+                .members
+                .iter()
+                .find(|member| member.name == name)
+                .expect("the default loadout member exists");
+            assert_eq!(
+                member.binary.as_deref(),
+                Some(binary),
+                "preflight must look for the binary the manifest names"
+            );
         }
     }
 

@@ -23720,6 +23720,7 @@ pub(crate) mod tests {
     fn in_process_resume_request_carries_capability_state_and_history() {
         let project = scratch();
         let root_a = project.join(".wisp-chat");
+        std::fs::create_dir_all(&root_a).expect("first root exists");
         let target_id;
         {
             let mut setup = session(&root_a, None);
@@ -26451,6 +26452,7 @@ pub(crate) mod tests {
     fn resume_picker_shows_saved_project_and_branch_provenance() {
         let project = scratch();
         let root = project.join(".wisp-chat");
+        std::fs::create_dir_all(&root).expect("root exists");
         std::fs::create_dir_all(project.join(".git")).expect("git directory exists");
         std::fs::write(
             project.join(".git").join("HEAD"),

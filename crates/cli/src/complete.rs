@@ -806,10 +806,7 @@ pub(crate) fn ignored_paths(root: &std::path::Path, paths: &[String]) -> Vec<boo
             }
         };
         let _ = writer.join();
-        let output = match reader.join() {
-            Ok(output) => output,
-            Err(_) => Vec::new(),
-        };
+        let output: Vec<u8> = reader.join().unwrap_or_default();
         (status, output)
     });
     let Some(status) = status else {

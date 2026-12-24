@@ -34970,7 +34970,7 @@ pub(crate) mod tests {
         let project_a = scratch();
         let project_b = scratch();
         let mut first = session(&dir, None);
-        first.project_dir = project_a.clone();
+        first.project_dir = project_a.as_path().to_path_buf();
         first
             .agent_loop
             .restore_session_approvals(vec![SHELL_TOOL.to_string()]);
@@ -34983,7 +34983,7 @@ pub(crate) mod tests {
         );
 
         let mut mismatch = session(&scratch(), None);
-        mismatch.project_dir = project_b.clone();
+        mismatch.project_dir = project_b.as_path().to_path_buf();
         let notices = mismatch.apply_ui_state(state.clone());
         assert!(
             notices
@@ -34997,7 +34997,7 @@ pub(crate) mod tests {
         );
 
         let mut matching = session(&scratch(), None);
-        matching.project_dir = project_a.clone();
+        matching.project_dir = project_a.as_path().to_path_buf();
         let notices = matching.apply_ui_state(state);
         assert!(
             notices
@@ -35019,7 +35019,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let mut legacy_mismatch = session(&scratch(), None);
-        legacy_mismatch.project_dir = project_b;
+        legacy_mismatch.project_dir = project_b.as_path().to_path_buf();
         let notices = legacy_mismatch.apply_ui_state(legacy);
         assert!(
             notices

@@ -10,7 +10,8 @@
 //! external `WISP_CHAT_*_DIR` override directories. Plugins answer to
 //! the user-layer allowlist, not project trust.
 
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -536,8 +537,6 @@ fn run_wisp(
 /// lands, and the run fails.
 #[test]
 fn a_saved_deny_policy_refuses_a_model_tool_call_headless() {
-    use std::io::{BufRead, Read, Write};
-    use std::net::TcpListener;
     let scratch = Scratch::new("exec-deny");
     let dir = scratch.path();
     let project = dir.join("project");

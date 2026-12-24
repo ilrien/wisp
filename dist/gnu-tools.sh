@@ -19,11 +19,27 @@ _resolve_gnu_tool() {
     # $1: the GNU name, $2..: the alternatives to try.
     local name=$1
     shift
+    local candidate
+    # macOS ships BSD stat and tar under the plain names while Homebrew
+    # installs the GNU tools as gstat and gtar, so on Darwin the
+    # alternatives must win before the plain name is considered.
+    if [ "$(uname -s)" = "Darwin" ]; then
+        for candidate in "$@"; do
+            if command -v "$candidate" >/dev/null 2>&1; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+        if command -v "$name" >/dev/null 2>&1; then
+            printf '%s\n' "$name"
+            return 0
+        fi
+        return 1
+    fi
     if command -v "$name" >/dev/null 2>&1; then
         printf '%s\n' "$name"
         return 0
     fi
-    local candidate
     for candidate in "$@"; do
         if command -v "$candidate" >/dev/null 2>&1; then
             printf '%s\n' "$candidate"

@@ -13,21 +13,33 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The rustup toolchain running this build, so the nested guest cargo uses
-/// the same one. The nested manifest lives in its own workspace without a
-/// `rust-toolchain.toml`, and the parent environment is scrubbed below;
-/// without an explicit toolchain the rustup shim falls back to its default
-/// channel and concurrent build scripts can race updating it.
+/// the same one when it can compile for the wasm target. The nested
+/// manifest lives in its own workspace without a `rust-toolchain.toml`, and
+/// the parent environment is scrubbed below; without an explicit toolchain
+/// the rustup shim falls back to its default channel and concurrent build
+/// scripts can race updating it. A host toolchain without the
+/// `wasm32-unknown-unknown` target installed (the MSRV check runs `+1.95`
+/// while CI installs the wasm target on the default channel) returns None so
+/// the nested build resolves the target through the default toolchain.
 fn host_toolchain() -> Option<String> {
+    let rustc = PathBuf::from(std::env::var("RUSTC").ok()?);
+    let toolchain = rustc.parent()?.parent()?;
+    if toolchain.parent()?.file_name()? != "toolchains" {
+        return None;
+    }
+    if !toolchain
+        .join("lib")
+        .join("rustlib")
+        .join("wasm32-unknown-unknown")
+        .is_dir()
+    {
+        return None;
+    }
     if let Some(value) = std::env::var("RUSTUP_TOOLCHAIN")
         .ok()
         .filter(|value| !value.trim().is_empty())
     {
         return Some(value);
-    }
-    let rustc = PathBuf::from(std::env::var("RUSTC").ok()?);
-    let toolchain = rustc.parent()?.parent()?;
-    if toolchain.parent()?.file_name()? != "toolchains" {
-        return None;
     }
     Some(toolchain.file_name()?.to_string_lossy().into_owned())
 }

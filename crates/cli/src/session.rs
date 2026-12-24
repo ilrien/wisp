@@ -6302,6 +6302,10 @@ impl ChatSession {
             self.note_run_failure();
             return Err(reason);
         }
+        if let Some(reason) = self.turn_provider_failure.take() {
+            self.note_run_failure();
+            return Err(reason);
+        }
         // Never echo an earlier turn as this turn's result. The rule
         // is the view's, because both surfaces ask it: the
         // assistant's text is the answer, a turn that ended on a call
@@ -6326,15 +6330,8 @@ impl ChatSession {
         let waiting_on_tool = self.pending_tool.is_some()
             && self.calls.borrow().len() == first_call
             && self.view.banner().is_none();
-        if !waiting_on_tool {
-            // The interactive surface reports the last dispatch: a turn
-            // that failed (including a provider failure) marks the run
-            // failed, and a later turn that answers clears it so a
-            // recovered session closes cleanly. The line surface keeps
-            // its own rule through `prompt_turn`.
-            let failed = self.turn_failure(first_line, first_call).is_some();
-            self.turn_provider_failure = None;
-            self.run_failed = failed;
+        if !waiting_on_tool && self.turn_failure(first_line, first_call).is_some() {
+            self.note_run_failure();
         }
     }
 
@@ -6359,9 +6356,6 @@ impl ChatSession {
             None => None,
         };
         if let Some(reason) = banner {
-            return Some(reason);
-        }
-        if let Some(reason) = self.turn_provider_failure.clone() {
             return Some(reason);
         }
         // Never echo an earlier turn as this turn's result: the

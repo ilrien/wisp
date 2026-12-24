@@ -65,8 +65,17 @@ impl TreeSnapshot {
 /// `/proc/<pid>/stat` reports RSS in pages and never reports the page
 /// size, so a hardcoded 4096 fabricates the metric on hosts with 16
 /// KiB or 64 KiB pages while `missing` claims nothing is missing.
+#[cfg(not(windows))]
 fn page_size() -> u64 {
     rustix::param::page_size() as u64
+}
+
+/// Windows has no `/proc`: `snapshot_tree` reports every process metric
+/// missing from its unreadable proc directory before a stat row can be
+/// parsed. The fallback only keeps a synthetic proc fixture compiling.
+#[cfg(windows)]
+fn page_size() -> u64 {
+    4096
 }
 
 /// Parses `/proc/<pid>/stat`: comm may contain spaces/parens, so split

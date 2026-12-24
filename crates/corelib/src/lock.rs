@@ -74,12 +74,20 @@ fn boot_fingerprint() -> u64 {
     })
 }
 pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
-    File::open(
-        path.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new(".")),
-    )?
-    .sync_all()
+    #[cfg(unix)]
+    {
+        File::open(
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new(".")),
+        )?
+        .sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 fn write_owner(file: &mut File, owner: &LockOwner) -> io::Result<()> {
     file.seek(SeekFrom::Start(0))?;

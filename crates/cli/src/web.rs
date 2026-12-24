@@ -164,12 +164,15 @@ impl Run {
     }
 
     fn interrupt(&mut self) -> Result<(), Failure> {
-        let child = self.child.as_ref().ok_or((409, "Already finished"))?;
+        let child = self.child.as_mut().ok_or((409, "Already finished"))?;
+        #[cfg(unix)]
         rustix::process::kill_process(
             rustix::process::Pid::from_child(child),
             rustix::process::Signal::INT,
         )
         .map_err(|_| (409, "Could not interrupt run"))?;
+        #[cfg(not(unix))]
+        child.kill().map_err(|_| (409, "Could not interrupt run"))?;
         self.state = "stopping";
         Ok(())
     }

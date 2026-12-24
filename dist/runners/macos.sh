@@ -13,8 +13,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="${1:?usage: runners/macos.sh <work-dir>}"
 mkdir -p "$WORK"
 
-rustc -vV | grep -q "host: aarch64-apple-darwin" \
-  || { echo "run this on an Apple-silicon Mac" >&2; exit 1; }
+# Capture first: piping into `grep -q` under `pipefail` makes
+# rustc's SIGPIPE after the matching line fail a pipeline that matched.
+host="$(rustc -vV)"
+case "$host" in
+  *"host: aarch64-apple-darwin"*) ;;
+  *) echo "run this on an Apple-silicon Mac" >&2; exit 1 ;;
+esac
 
 "$ROOT/dist/package.sh" "$WORK/debug"
 "$ROOT/dist/smoke.sh" "$WORK/debug"

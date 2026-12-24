@@ -1026,10 +1026,12 @@ mod tests {
 /// in place. Carrying the full mode therefore made an ordinary edit of
 /// a 04755 file produce setuid content: the edit changed what the file
 /// runs while keeping the privilege it runs with.
+#[cfg(target_os = "linux")]
 fn inheritable_mode(mode: rustix::fs::Mode) -> rustix::fs::Mode {
     rustix::fs::Mode::from_bits_truncate(mode.bits() & 0o777)
 }
 
+#[cfg(target_os = "linux")]
 fn target_mode_at(parent: &std::fs::File, name: &str) -> Option<rustix::fs::Mode> {
     let stat = rustix::fs::statat(parent, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).ok()?;
     Some(rustix::fs::Mode::from_raw_mode(stat.st_mode))

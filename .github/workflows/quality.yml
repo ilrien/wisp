@@ -25,6 +25,8 @@ jobs:
           set -euo pipefail
           timeout --kill-after=5s 180s rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
           timeout --kill-after=5s 180s rustup toolchain install 1.95 --profile minimal
+          rustup default 1.97.1
+          rustup target add wasm32-unknown-unknown --toolchain 1.97.1
       # The pty smoke test drives the real binary through tmux. It is not
       # optional: without a pty there is no way to see what the terminal
       # does, and a gate that quietly skips itself is the failure this
@@ -64,6 +66,8 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
           rustup toolchain install 1.95 --profile minimal
+          rustup default 1.97.1
+          rustup target add wasm32-unknown-unknown --toolchain 1.97.1
       - name: Provision GNU tools (the packaging scripts need GNU sha256sum, stat and tar)
         timeout-minutes: 5
         shell: bash
@@ -79,7 +83,7 @@ jobs:
           # not. The step below therefore uses `gtimeout`, which is what
           # this command actually installs. `docs/development.md` states
           # the same rule for operators.
-          brew install coreutils gnu-tar
+          brew install coreutils gnu-tar tmux
       - name: Fetch locked crates from crates.io
         shell: bash
         run: |
@@ -105,6 +109,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
           rustup toolchain install 1.95 --profile minimal
+          rustup default 1.97.1
       - name: Fetch locked crates from crates.io
         shell: pwsh
         run: |

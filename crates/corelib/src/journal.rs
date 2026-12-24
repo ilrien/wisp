@@ -791,11 +791,7 @@ impl Journal<File> {
         prev_high: Option<Sequence>,
     ) -> Result<Self, JournalError> {
         let journal = Self::reopen_continuing(storage, prev_high)?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        File::open(parent)?.sync_all()?;
+        crate::lock::sync_parent(path)?;
         Ok(journal)
     }
 
@@ -808,11 +804,7 @@ impl Journal<File> {
             .create_new(true)
             .open(path)?;
         let journal = Self::create(storage, session)?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        File::open(parent)?.sync_all()?;
+        crate::lock::sync_parent(path)?;
         Ok(journal)
     }
     /// Opens an existing exclusively owned file, without create or truncation.

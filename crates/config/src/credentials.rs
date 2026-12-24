@@ -707,12 +707,11 @@ fn write_entries(path: &Path, entries: &CredentialEntries) -> Result<(), Credent
         // already opens with the mode at create time.
         #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt as _;
-        let file = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = match options.open(&tmp) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(io(path, error)),
@@ -737,6 +736,7 @@ fn write_entries(path: &Path, entries: &CredentialEntries) -> Result<(), Credent
             file.sync_all()?;
             drop(file);
             std::fs::rename(&tmp, path)?;
+            #[cfg(unix)]
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
                     std::fs::File::open(parent)?.sync_all()?;

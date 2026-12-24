@@ -410,9 +410,12 @@ pub fn save(root: &Path, state: &SessionState) -> Result<(), SessionStateError> 
                 return Err(SessionStateError::Io("read-back mismatch".to_string()));
             }
             fs::rename(&tmp, &path).map_err(|error| SessionStateError::Io(error.to_string()))?;
+            #[cfg(unix)]
             File::open(&parent)
                 .and_then(|dir| dir.sync_all())
-                .map_err(|error| SessionStateError::DirSyncUnconfirmed(error.to_string()))
+                .map_err(|error| SessionStateError::DirSyncUnconfirmed(error.to_string()))?;
+            let _ = &parent;
+            Ok(())
         })();
         if result.is_err() {
             let _ = fs::remove_file(&tmp);

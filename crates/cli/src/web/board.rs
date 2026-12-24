@@ -4,6 +4,7 @@ use super::*;
 use corelib::journal::ReplayItem;
 use provider::{parse_json, JVal};
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 const BAD: Failure = (400, "Invalid board action");
@@ -125,26 +126,52 @@ impl Task {
         }
         f.write_all(row.as_bytes())
             .and_then(|_| f.sync_all())
-            .and_then(|_| File::open(parent)?.sync_all())
-            .map_err(|_| IO)
+            .map_err(|_| IO)?;
+        #[cfg(unix)]
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| IO)?;
+        let _ = parent;
+        Ok(())
     }
 }
 fn open_log(parent: &Path, write: bool) -> std::io::Result<File> {
-    let f = OpenOptions::new()
-        .read(true)
-        .append(write)
-        .create(write)
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut options = OpenOptions::new();
+    options.read(true).append(write).create(write);
+    #[cfg(unix)]
+    options
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(parent.join(LOG))?;
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let f = options.open(parent.join(LOG))?;
     let meta = f.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > LIMIT {
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err(std::io::Error::other("invalid board"));
+    }
+    #[cfg(unix)]
+    if meta.nlink() != 1 {
         return Err(std::io::Error::other("invalid board"));
     }
     Ok(f)
 }
+/// Opens the lock target the board coordinates on: the directory itself
+/// on Unix (a kernel advisory lock on the directory handle); a sibling
+/// lock file on hosts where a directory cannot be opened as a file.
+#[cfg(unix)]
+fn open_lock_target(parent: &Path) -> std::io::Result<File> {
+    File::open(parent)
+}
+#[cfg(not(unix))]
+fn open_lock_target(parent: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(parent.join(".board.lock"))
+}
 fn load(parent: &Path) -> Result<(File, BTreeMap<u64, Task>), Failure> {
-    let lock = File::open(parent).map_err(|_| IO)?;
+    let lock = open_lock_target(parent).map_err(|_| IO)?;
     // Bound contention with the reaper: readers should normally see either
     // side of a transition, not an intermittent 409 during settlement.
     let deadline = std::time::Instant::now() + Duration::from_millis(500);
@@ -212,6 +239,38 @@ fn load(parent: &Path) -> Result<(File, BTreeMap<u64, Task>), Failure> {
     Ok((lock, tasks))
 }
 
+fn random_worker_key() -> Result<String, Failure> {
+    let mut bytes = [0u8; 16];
+    #[cfg(unix)]
+    {
+        File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .map_err(|_| IO)?;
+    }
+    #[cfg(not(unix))]
+    {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|span| span.as_nanos())
+            .unwrap_or(0);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut state = nanos
+            .wrapping_add(u128::from(std::process::id()) << 64)
+            .wrapping_add(u128::from(seq));
+        for slot in &mut bytes {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *slot = (state >> 96) as u8;
+        }
+    }
+    Ok(format!(
+        ".wisp-chat-board-{:032x}",
+        u128::from_le_bytes(bytes)
+    ))
+}
+
 fn writer_available(path: &Path) -> bool {
     let lock = corelib::segments::LockedSegmentWriter::lock_path(&path.join("segments"));
     directory(path)
@@ -232,7 +291,7 @@ pub(super) fn read(parent: &Path) -> Result<String, Failure> {
         .join(","))
 }
 fn lease(project: &Path) -> Result<File, Failure> {
-    let file = File::open(project).map_err(|_| IO)?;
+    let file = open_lock_target(project).map_err(|_| IO)?;
     file.try_lock()
         .map_err(|_| (409, "Project worker active"))?;
     Ok(file)
@@ -549,11 +608,7 @@ fn start(
         return Err(STALE);
     }
     if !resume {
-        let mut bytes = [0u8; 16];
-        File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut bytes))
-            .map_err(|_| IO)?;
-        t.key = format!(".wisp-chat-board-{:032x}", u128::from_le_bytes(bytes));
+        t.key = random_worker_key()?;
         std::fs::create_dir(p.dir.join(&t.key)).map_err(|_| IO)?;
     } else if t.key.is_empty()
         || !directory(&p.dir.join(&t.key))

@@ -228,12 +228,11 @@ pub(crate) fn atomic_save(path: &Path, text: &str) -> Result<(), TrustError> {
         // were briefly group/other-readable under a permissive umask.
         #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt as _;
-        let file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = match options.open(&tmp) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
@@ -264,6 +263,7 @@ pub(crate) fn atomic_save(path: &Path, text: &str) -> Result<(), TrustError> {
             file.sync_all()?;
             drop(file);
             std::fs::rename(&tmp, path)?;
+            #[cfg(unix)]
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
                     std::fs::File::open(parent)?.sync_all()?;

@@ -12,6 +12,26 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// The rustup toolchain running this build, so the nested guest cargo uses
+/// the same one. The nested manifest lives in its own workspace without a
+/// `rust-toolchain.toml`, and the parent environment is scrubbed below;
+/// without an explicit toolchain the rustup shim falls back to its default
+/// channel and concurrent build scripts can race updating it.
+fn host_toolchain() -> Option<String> {
+    if let Some(value) = std::env::var("RUSTUP_TOOLCHAIN")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    {
+        return Some(value);
+    }
+    let rustc = PathBuf::from(std::env::var("RUSTC").ok()?);
+    let toolchain = rustc.parent()?.parent()?;
+    if toolchain.parent()?.file_name()? != "toolchains" {
+        return None;
+    }
+    Some(toolchain.file_name()?.to_string_lossy().into_owned())
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=../wasmguestfixture/src/lib.rs");
     println!("cargo:rerun-if-changed=wit/plugin.wit");
@@ -38,6 +58,9 @@ fn main() {
         }
     }
     cmd.env("CARGO_NET_OFFLINE", "true");
+    if let Some(toolchain) = host_toolchain() {
+        cmd.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
     let status = cmd.status().expect("nested cargo runs");
     assert!(status.success(), "guest fixture wasm build failed");
 

@@ -18,12 +18,14 @@ $Root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 rustc -vV | Select-String "host: x86_64-pc-windows-msvc" `
   || { Write-Error "run this on 64-bit Windows with MSVC"; exit 1 }
 
-cargo build --locked --offline -p wisp-cli
+cargo build --locked --offline -p cli
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & "$Root\target\debug\wisp.exe" --version
 
 $InstallRoot = Join-Path $WorkDir "install-root"
 if (Test-Path $InstallRoot) { Remove-Item -Recurse $InstallRoot }
-cargo install --locked --offline --path "$Root\crates\wisp-cli" --root $InstallRoot
+cargo install --locked --offline --path "$Root\crates\cli" --root $InstallRoot
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $Want = (Select-String '^version = "(.*)"' "$Root\Cargo.toml").Matches[0].Groups[1].Value
 $Got = (& "$InstallRoot\bin\wisp.exe" --version).Split(" ")[1]

@@ -8,8 +8,10 @@ use super::{
     MAX_STDERR_TAIL_BYTES,
 };
 use provider::{esc, parse_json, JVal};
+#[cfg(unix)]
 use rustix::process::{kill_process_group, Pid, Signal};
 use std::io::{BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};

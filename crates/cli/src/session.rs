@@ -2067,11 +2067,15 @@ fn trim_to_whole_frames(
 /// pid and a serial, so another local user can neither plant a file
 /// inside it nor take it over, and two calls never share a name.
 fn private_scratch_dir(prefix: &str, serial: u64) -> Result<PathBuf, String> {
+    #[cfg(unix)]
     use std::os::unix::fs::DirBuilderExt as _;
     let pid = std::process::id();
     for attempt in 0..100u64 {
         let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{serial}-{attempt}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        match builder.create(&dir) {
             Ok(()) => return Ok(dir),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("{prefix} directory failed: {error}")),
@@ -2613,9 +2617,17 @@ fn stage_snapshot_file(dir: &Path, file: &str, bytes: &[u8]) -> Result<PathBuf, 
 
 /// `fsync`s a directory so a rename into or out of it is durable.
 fn sync_dir(path: &std::path::Path) -> Result<(), String> {
-    std::fs::File::open(path)
-        .and_then(|handle| handle.sync_all())
-        .map_err(|error| format!("checkpoint store failed: {error}"))
+    #[cfg(unix)]
+    {
+        std::fs::File::open(path)
+            .and_then(|handle| handle.sync_all())
+            .map_err(|error| format!("checkpoint store failed: {error}"))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 /// Heals an interrupted name swap. `persist_checkpoint` parks the previous
@@ -18826,6 +18838,7 @@ struct ShellCapture {
     stderr: Vec<u8>,
 }
 
+#[cfg(unix)]
 fn capture_shell(
     mut spawn: std::process::Command,
     workdir: Option<&Path>,
@@ -18899,6 +18912,100 @@ fn capture_shell(
     })
 }
 
+#[cfg(not(unix))]
+fn capture_shell(
+    mut spawn: std::process::Command,
+    workdir: Option<&Path>,
+    timeout: std::time::Duration,
+    cap: usize,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<ShellCapture, String> {
+    use std::io::Read as _;
+    let (stdout, stdout_writer) =
+        std::io::pipe().map_err(|error| format!("shell pipe: {error}"))?;
+    let (stderr, stderr_writer) =
+        std::io::pipe().map_err(|error| format!("shell pipe: {error}"))?;
+    spawn
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout_writer)
+        .stderr(stderr_writer);
+    if let Some(dir) = workdir {
+        spawn.current_dir(dir);
+    }
+    if stop() {
+        return Err("cancelled".into());
+    }
+    let mut child = spawn
+        .spawn()
+        .map_err(|error| format!("shell spawn failed: {error}"))?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let drain = |mut pipe: std::io::PipeReader,
+                 sender: std::sync::mpsc::Sender<(bool, Vec<u8>)>,
+                 is_stdout: bool| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        let keep = cap.saturating_add(1).saturating_sub(kept.len()).min(read);
+                        kept.extend_from_slice(&chunk[..keep]);
+                        if kept.len() > cap {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = sender.send((is_stdout, kept));
+        });
+    };
+    drain(stdout, sender.clone(), true);
+    drain(stderr, sender.clone(), false);
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let collect = |out: &mut Vec<u8>, err: &mut Vec<u8>| {
+        while let Ok((is_stdout, kept)) =
+            receiver.recv_timeout(std::time::Duration::from_millis(500))
+        {
+            if is_stdout {
+                *out = kept;
+            } else {
+                *err = kept;
+            }
+        }
+    };
+    let started = std::time::Instant::now();
+    let status = loop {
+        let cancelled = stop();
+        let waited = child
+            .try_wait()
+            .map_err(|error| format!("shell wait failed: {error}"))?;
+        if waited.is_none() && (cancelled || started.elapsed() >= timeout) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if !cancelled {
+                break None;
+            }
+        }
+        if cancelled {
+            collect(&mut out, &mut err);
+            return Err("cancelled".into());
+        }
+        if waited.is_some() {
+            break waited;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    collect(&mut out, &mut err);
+    Ok(ShellCapture {
+        status,
+        stdout: out,
+        stderr: err,
+    })
+}
+
+#[cfg(unix)]
 fn drain_shell_pipe(pipe: &mut Option<std::io::PipeReader>, retained: &mut Vec<u8>, cap: usize) {
     use std::io::{ErrorKind, Read};
 

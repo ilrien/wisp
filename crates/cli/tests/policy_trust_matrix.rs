@@ -272,9 +272,9 @@ fn a_saved_ask_policy_fails_a_headless_queue_item_that_needs_an_answer() {
             )
             .env("WISP_PROVIDER_MOCK_API_KEY", "queue-ask-key")
             .env("WISP_PROVIDER_MOCK_BASE_URL", &endpoint)
-            .stdin(std::io::Stdio::null())
-            .stdout(std::io::Stdio::piped())
-            .stderr(std::io::Stdio::piped())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .output()
             .expect("seed runs");
         assert!(

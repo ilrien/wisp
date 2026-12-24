@@ -90,6 +90,12 @@ tests, captures, and design artifacts remain recorded under
   escapes. A picker that recommends a name the resolver then rejects
   costs the operator the pick, the submit, and their trust in the
   list, so the rules live in one place and the picker asks them.
+  Git ignore rules (`.gitignore`, `.git/info/exclude`, and configured
+  global excludes) also hide ignored files and directories before
+  ranking; a refresh checks up to 256 candidates in one
+  `git check-ignore --stdin` process rather than spawning one process
+  per file, so a large directory does not turn a keystroke into dozens
+  of Git startups.
 - Only a regular file is inlined, and both the picker and the resolver
   check for one *positively*, before opening anything. Opening a named
   pipe blocks in the kernel until a writer appears, so a project holding
@@ -187,7 +193,9 @@ paths. The command caps results at 200 matching lines and reports
 when the file, output, or byte limit cuts a search short. Git's local
 and global exclude files apply to untracked files along with
 `.gitignore`. Press Escape while a fullscreen search is running to
-cancel it.
+cancel it. The measured 6,000-file fixture, declared thresholds, and
+reproducible quiet-host probe are recorded in
+[responsiveness budgets](responsiveness-budget-v0.md).
 
 The default coding session offers the same search to the model as
 `tool/search` with a required `query` string and a smaller result byte

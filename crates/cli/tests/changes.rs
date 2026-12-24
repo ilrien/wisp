@@ -21,6 +21,18 @@ fn changes(project: &Path, session: &Path, query: &str) -> Output {
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", session.parent().unwrap())
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "exec",

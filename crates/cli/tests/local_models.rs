@@ -318,6 +318,18 @@ fn run_wisp(
             std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
         )
         .env("HOME", home)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
         .env("WISP_CREDENTIALS_FILE", credentials)
         .env("WISP_CONFIG_FILE", config)
         .env("WISP_TRUST_FILE", trust)

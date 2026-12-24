@@ -73,6 +73,18 @@ fn final_json_distinguishes_partial_and_interrupted_provider_runs() {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", root)
+            .env(
+                "RUSTUP_HOME",
+                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env(
+                "CARGO_HOME",
+                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
             .env("WISP_CONFIG_FILE", root.join("config"))
             .env("WISP_CREDENTIALS_FILE", root.join("credentials"))
             .env("WISP_TRUST_FILE", root.join("trust"))
@@ -210,6 +222,18 @@ fn a_direct_edit_is_recoverable_after_reopen_without_touching_the_index() {
             .current_dir(project)
             .env_clear()
             .env("HOME", &home)
+            .env(
+                "RUSTUP_HOME",
+                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env(
+                "CARGO_HOME",
+                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
             .env("PATH", std::env::var_os("PATH").unwrap())
             .args(["exec", "--session-root", root.to_str().unwrap(), "--", line])
             .output()
@@ -1384,6 +1408,18 @@ fn run_wisp_at(
             std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
         )
         .env("HOME", home)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
         .env("WISP_CREDENTIALS_FILE", credentials)
         .env("WISP_CONFIG_FILE", config)
         .env("WISP_TRUST_FILE", trust)

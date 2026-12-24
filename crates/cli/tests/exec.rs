@@ -43,6 +43,18 @@ fn run(dir: &std::path::Path, creds: &std::path::Path, args: &[&str]) -> std::pr
         .env_clear()
         .env("PATH", std::env::var_os("PATH").expect("Git is on PATH"))
         .env("HOME", dir)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
         .env("WISP_CONFIG_FILE", dir.join("config"))
         .env("WISP_PROJECT_CONFIG_FILE", dir.join("project-config"))
         .env("WISP_CREDENTIALS_FILE", creds)
@@ -308,6 +320,18 @@ fn exec_sigint_stops_a_running_shell_and_releases_the_session() {
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("HOME", &dir)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
         .env("WISP_CONFIG_FILE", dir.join("config"))
         .env("WISP_PROJECT_CONFIG_FILE", dir.join("project-config"))
         .env("WISP_CREDENTIALS_FILE", &creds)
@@ -1019,6 +1043,18 @@ fn capped_exec_checks_the_physical_virtual_route_before_sending() {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", dir)
+            .env(
+                "RUSTUP_HOME",
+                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env(
+                "CARGO_HOME",
+                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
             .env("WISP_CONFIG_FILE", &config)
             .env("WISP_CREDENTIALS_FILE", dir.join("credentials.env"))
             .env("WISP_PROVIDER_BPRICE_API_KEY", "fixture")
@@ -1209,6 +1245,18 @@ fn exec_budget_limits_refuse_unbounded_or_unpriced_routes_before_connecting() {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", dir)
+            .env(
+                "RUSTUP_HOME",
+                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env(
+                "CARGO_HOME",
+                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
             .env("WISP_CREDENTIALS_FILE", dir.join("credentials.env"))
             .env("WISP_PROVIDER_BUDGET_FIXTURE_API_KEY", "fixture-key")
             .env(

@@ -1,0 +1,68 @@
+name: Live provider check
+
+# Opt-in live/paid provider smoke (RD-32). Manual dispatch only: nothing
+# here runs on push, pull requests, or the locked/offline workspace gates.
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: OpenAI-compatible base URL (https:// or loopback)
+        required: true
+        type: string
+      model:
+        description: Model id for the one live request
+        required: true
+        type: string
+      allow_paid:
+        description: Confirm the dispatched request may incur provider charges
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  live-provider:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Require paid confirmation
+        shell: bash
+        env:
+          ALLOW_PAID: ${{ inputs.allow_paid }}
+        run: |
+          set -euo pipefail
+          if [ "$ALLOW_PAID" != "true" ]; then
+            echo "live provider check refused: dispatch with allow_paid=true after confirming billing" >&2
+            exit 1
+          fi
+      - name: Provision declared toolchain
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+      - name: Fetch locked crates from crates.io
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+      - name: One live OpenAI-compatible request
+        shell: bash
+        timeout-minutes: 10
+        env:
+          WISP_LIVE_TEST: "1"
+          WISP_LIVE_TEST_BASE_URL: ${{ inputs.base_url }}
+          WISP_LIVE_TEST_MODEL: ${{ inputs.model }}
+          WISP_LIVE_TEST_API_KEY: ${{ secrets.WISP_LIVE_TEST_API_KEY }}
+        run: |
+          set -euo pipefail
+          timeout --kill-after=5s 600s cargo test --locked --offline -p cli --test live_provider_smoke -- --ignored --nocapture --test-threads=1

@@ -2964,3 +2964,47 @@ fn a_peer_echoed_credential_never_reaches_a_diagnostic() {
         "the prefixed credential was redacted, not merely dropped: {text}"
     );
 }
+
+/// The support matrix is a contract, not prose drift: every provider the
+/// adapter advertises appears in it, the capability columns stay present,
+/// and opt-in live checks stay documented as outside the offline gates.
+#[test]
+fn support_matrix_doc_names_every_known_provider_and_capability() {
+    const DOC: &str = include_str!("../../../docs/design/provider-support-matrix-v0.md");
+    for (provider, _) in known_providers() {
+        let token = format!("`");
+        assert!(
+            DOC.contains(&format!("{token}{provider}{token}")),
+            "support matrix omits known provider {provider}"
+        );
+    }
+    for column in [
+        "Wire shape",
+        "Auth",
+        "Model discovery",
+        "Streaming",
+        "Tools",
+        "Images",
+        "Cancellation",
+        "Usage",
+    ] {
+        assert!(
+            DOC.contains(column),
+            "support matrix lost capability column {column}"
+        );
+    }
+    for shape in ["OpenAi", "Anthropic", "Gemini"] {
+        assert!(
+            DOC.contains(&format!("| {shape} |")),
+            "support matrix lost wire shape {shape}"
+        );
+    }
+    assert!(
+        DOC.contains("WISP_LIVE_TEST=1") && DOC.contains("live-provider.yml"),
+        "support matrix names the opt-in live path"
+    );
+    assert!(
+        DOC.contains("opt-in") && DOC.contains("offline"),
+        "support matrix keeps live checks outside offline gates"
+    );
+}

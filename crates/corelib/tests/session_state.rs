@@ -1,7 +1,7 @@
 //! Session-state codec: round trips, fail-closed decodes, atomic save/load.
 use corelib::session_state::{
-    decode, encode, load, save, SessionState, SessionStateError, MAX_STATE_STRING_BYTES,
-    SESSION_STATE_FILENAME,
+    decode, encode, load, save, SessionState, SessionStateError, MAX_STATE_PATH_BYTES,
+    MAX_STATE_STRING_BYTES, SESSION_STATE_FILENAME,
 };
 
 fn full_state() -> SessionState {
@@ -12,6 +12,8 @@ fn full_state() -> SessionState {
         provider: Some("acme".to_string()),
         model: Some("acme-large".to_string()),
         name: Some("wisp".to_string()),
+        project: Some("/work/wisp".to_string()),
+        branch: Some("main".to_string()),
     }
 }
 
@@ -35,6 +37,8 @@ fn defaults_round_trip_empty() {
     assert!(back.provider.is_none());
     assert!(back.model.is_none());
     assert!(back.name.is_none());
+    assert!(back.project.is_none());
+    assert!(back.branch.is_none());
 }
 
 #[test]
@@ -80,36 +84,20 @@ fn flipped_checksum_fails_closed() {
     assert!(matches!(decode(&bytes), Err(SessionStateError::Corrupt(_))));
 }
 
-/// A payload written by a build that did not know about `name`
-/// (every file in the wild today) ends after `model` with no name
-/// tag at all. The decoder must treat that body-exhausted state as
-/// "no name" rather than refusing the file and forcing the operator
-/// to rebuild their approval posture.
-#[test]
-fn a_payload_without_a_name_tag_decodes_with_name_none() {
-    // Encode a state with name=None. The encoder writes the name
-    // tag (0) as the last payload byte. To simulate a v1 file —
-    // a writer that did not know about name at all — we drop the
-    // final tag byte and recompute the checksum over the shorter
-    // payload. The decoder must accept a body that runs out after
-    // model.
-    let v1_state = SessionState {
-        name: None,
-        ..full_state()
-    };
-    let full = encode(&v1_state).expect("encodes");
-    // Layout: magic(8) | version(4) | payload_len(8) | payload | checksum(8).
+/// Rebuilds an encoded state with the last `drop` payload bytes
+/// removed and a fresh checksum: the shape an older writer's shorter
+/// payload has.
+fn encode_without_tail(state: &SessionState, drop: usize) -> Vec<u8> {
+    let full = encode(state).expect("encodes");
     let payload_start = 8 + 4 + 8;
-    let checksum_len = 8;
     let payload_len =
         u64::from_le_bytes(full[payload_start - 8..payload_start].try_into().unwrap());
     let payload = &full[payload_start..payload_start + payload_len as usize];
-    let truncated_payload = &payload[..payload.len() - 1];
-    let mut v1_bytes = Vec::new();
-    v1_bytes.extend_from_slice(&full[..payload_start - 8]);
-    v1_bytes.extend_from_slice(&(payload_len - 1).to_le_bytes());
-    v1_bytes.extend_from_slice(truncated_payload);
-    // Recompute the checksum for the truncated payload.
+    let truncated_payload = &payload[..payload.len() - drop];
+    let mut shorter = Vec::new();
+    shorter.extend_from_slice(&full[..payload_start - 8]);
+    shorter.extend_from_slice(&(payload_len - drop as u64).to_le_bytes());
+    shorter.extend_from_slice(truncated_payload);
     let hash = {
         let mut h: u64 = 0xcbf29ce484222325;
         for b in truncated_payload {
@@ -118,17 +106,74 @@ fn a_payload_without_a_name_tag_decodes_with_name_none() {
         }
         h
     };
-    v1_bytes.extend_from_slice(&hash.to_le_bytes());
-    // The outer `input` (magic..checksum) must be exactly consumed.
-    assert_eq!(
-        v1_bytes.len(),
-        payload_start + truncated_payload.len() + checksum_len
-    );
+    shorter.extend_from_slice(&hash.to_le_bytes());
+    shorter
+}
+
+/// A payload written by a build that did not know about `name`,
+/// `project`, or `branch` ends after `model` with none of the tail
+/// tags. The decoder must treat that body-exhausted state as absent
+/// fields rather than refusing the file and forcing the operator to
+/// rebuild their approval posture.
+#[test]
+fn a_payload_without_a_name_tag_decodes_with_name_none() {
+    let v1_state = SessionState {
+        name: None,
+        project: None,
+        branch: None,
+        ..full_state()
+    };
+    // Three one-byte `None` tags follow `model`; dropping them leaves
+    // the payload ending right after `model`, like an older v1 file.
+    let v1_bytes = encode_without_tail(&v1_state, 3);
     let decoded = decode(&v1_bytes).expect("v1-shaped payload decodes");
     assert_eq!(decoded.name, None);
+    assert_eq!(decoded.project, None);
+    assert_eq!(decoded.branch, None);
     assert_eq!(decoded.provider, v1_state.provider);
     assert_eq!(decoded.model, v1_state.model);
     assert_eq!(decoded.approval_default, v1_state.approval_default);
+}
+
+/// The writer that knew `name` but not project provenance ends after
+/// the name tag: project and branch read as absent, the name survives.
+#[test]
+fn a_payload_with_name_only_decodes_project_and_branch_none() {
+    let state = SessionState {
+        name: Some("wisp".to_string()),
+        project: None,
+        branch: None,
+        ..full_state()
+    };
+    // Project and branch each write a one-byte `None` tag.
+    let bytes = encode_without_tail(&state, 2);
+    let decoded = decode(&bytes).expect("name-only payload decodes");
+    assert_eq!(decoded.name.as_deref(), Some("wisp"));
+    assert_eq!(decoded.project, None);
+    assert_eq!(decoded.branch, None);
+}
+
+/// The project folder uses the path cap, not the short id/name cap: a
+/// normal checkout path longer than 256 bytes round-trips intact.
+#[test]
+fn saved_project_path_uses_the_path_cap_and_round_trips() {
+    let long = format!("/home/operator/{}", "p".repeat(MAX_STATE_STRING_BYTES + 64));
+    assert!(long.len() > MAX_STATE_STRING_BYTES);
+    let state = SessionState {
+        project: Some(long.clone()),
+        branch: Some("feature/resume".to_string()),
+        ..full_state()
+    };
+    let back = decode(&encode(&state).expect("encodes")).expect("decodes");
+    assert_eq!(back.project.as_deref(), Some(long.as_str()));
+    assert_eq!(back.branch.as_deref(), Some("feature/resume"));
+}
+
+#[test]
+fn a_project_path_over_the_path_cap_is_refused_before_disk() {
+    let mut state = full_state();
+    state.project = Some("p".repeat(MAX_STATE_PATH_BYTES + 1));
+    assert!(matches!(encode(&state), Err(SessionStateError::TooLarge)));
 }
 
 #[test]

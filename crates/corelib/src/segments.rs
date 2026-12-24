@@ -501,6 +501,36 @@ pub fn replay_session_dir(
     Ok(())
 }
 
+/// Scans a session's segments from newest to oldest and returns the
+/// last value `select` yields inside the newest segment that yields
+/// any. Segments are read read-only without locks, and the walk stops
+/// as soon as a matching segment is found, so a long or old history
+/// costs one head segment rather than a full replay. A torn trailing
+/// frame ends that segment's scan cleanly; other framing defects fail
+/// so a caller treats the outcome as unknown rather than guessing.
+pub fn newest_session_match<T>(
+    dir: &Path,
+    session: &SessionId,
+    mut select: impl FnMut(&EventEnvelope) -> Option<T>,
+) -> Result<Option<T>, WriterError> {
+    let indexes = list_segments(dir)?;
+    for index in indexes.into_iter().rev() {
+        let path = segment_path(dir, index);
+        let mut last = None;
+        Journal::<File>::peek_frames(&path, |event| {
+            if event.session == *session {
+                if let Some(value) = select(event) {
+                    last = Some(value);
+                }
+            }
+        })?;
+        if last.is_some() {
+            return Ok(last);
+        }
+    }
+    Ok(None)
+}
+
 /// File-backed lossless segment set. The active head stays open for appends;
 /// sealed segments are reopened one at a time only for indexing and replay.
 #[derive(Debug)]

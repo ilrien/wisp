@@ -900,6 +900,51 @@ impl Journal<File> {
         Ok(read_header(&mut storage)?.session)
     }
 
+    /// Visits complete decodable envelopes in one segment file without
+    /// opening writable, taking a lock, repairing, or enforcing dense
+    /// sequence continuity across frames or segments. A torn final
+    /// frame ends the walk cleanly; framing defects before the tail are
+    /// errors. Listing peeks (saved-session outcomes) read one segment
+    /// this way instead of replaying a whole history.
+    pub fn peek_frames(
+        path: &Path,
+        mut visit: impl FnMut(&EventEnvelope),
+    ) -> Result<(), JournalError> {
+        let mut storage = File::open(path).map_err(JournalError::Io)?;
+        let header = read_header(&mut storage)?;
+        loop {
+            let mut length = [0u8; 4];
+            match storage.read(&mut length[..1]) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+            if let Err(error) = exact(&mut storage, &mut length[1..]) {
+                if matches!(error, JournalError::Corrupt("truncated frame/header")) {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            let length = u32::from_be_bytes(length) as usize;
+            if length == 0 || length > MAX_ENVELOPE_BYTES {
+                return Err(JournalError::RecordSize);
+            }
+            let mut raw = vec![0; length];
+            if let Err(error) = exact(&mut storage, &mut raw) {
+                if matches!(error, JournalError::Corrupt("truncated frame/header")) {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            let event = crate::decode_envelope(&raw)?;
+            if event.session != header.session {
+                return Err(JournalError::ForeignSession);
+            }
+            visit(&event);
+        }
+    }
+
     /// Base-relative open for a continuation segment: evidence validation,
     /// namespace sync, and frame validation all continue `prev_high`.
     pub fn reopen_file_continuing(

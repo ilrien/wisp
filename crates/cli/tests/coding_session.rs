@@ -1412,6 +1412,211 @@ fn configured_deny_tools_blocks_a_valid_edit_without_dispatch() {
     );
 }
 
+/// Across processes, a resumed `wisp exec` request advertises the
+/// operator's current tool policy and a fresh capability-state system
+/// message rather than the denied toolset of the earlier run.
+#[test]
+#[cfg(unix)]
+fn resumed_exec_request_reflects_current_policy_and_active_sources() {
+    use provider::{parse_json, JVal};
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new("wisp-resumed-capability");
+    let project = temp.path().join("project");
+    let session_root = temp.path().join("session");
+    let home = temp.path().join("home");
+    let credentials = temp.path().join("credentials.json");
+    let catalog = temp.path().join("catalog-mock.json");
+    let config = temp.path().join("config.toml");
+    let trust = temp.path().join("trust");
+    fs::create_dir_all(&project).expect("create project");
+    fs::create_dir_all(&home).expect("create home");
+    fs::write(
+        project.join("AGENTS.md"),
+        "Resume marker: report the current context sources.\n",
+    )
+    .expect("write project guide");
+    fs::write(&credentials, "").expect("write credentials");
+    fs::write(
+        &catalog,
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .expect("write model catalog");
+    fs::write(&config, "policy.deny_tools = bash/run, tool/shell\n")
+        .expect("write shell-denial config");
+    fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600))
+        .expect("protect credentials file");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("protect config file");
+    ensure_loadout_binaries();
+
+    let (base_url, requests_rx, server_thread) = start_fixture_server(vec![
+        text_response("first answer under denial"),
+        text_response("resumed answer with tools restored"),
+    ]);
+    let first = run_wisp(
+        &project,
+        &home,
+        &credentials,
+        &config,
+        &trust,
+        &base_url,
+        &[
+            "exec",
+            session_root.to_str().expect("utf-8 session root"),
+            "--",
+            "first prompt under denial",
+        ],
+    );
+    assert_success("first exec under denied shell tools", &first);
+
+    fs::write(&config, "").expect("remove shell denial");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("keep config protected");
+    let resumed = run_wisp(
+        &project,
+        &home,
+        &credentials,
+        &config,
+        &trust,
+        &base_url,
+        &[
+            "exec",
+            session_root.to_str().expect("utf-8 session root"),
+            "--",
+            "second prompt after resume",
+        ],
+    );
+    assert_success("resumed exec with shell tools restored", &resumed);
+    server_thread
+        .join()
+        .expect("loopback provider thread")
+        .expect("serve both provider requests");
+    let requests: Vec<String> = requests_rx.try_iter().collect();
+    assert_eq!(requests.len(), 2, "one request per exec process");
+
+    let first_json = parse_json(requests[0].as_bytes()).expect("first request is JSON");
+    let Some(JVal::Arr(first_tools)) = first_json.get("tools") else {
+        panic!("first request tools must be an array");
+    };
+    let tool_names = |tools: &[JVal]| -> Vec<String> {
+        tools
+            .iter()
+            .map(|tool| {
+                tool.get("function")
+                    .and_then(|function| function.get("name"))
+                    .and_then(JVal::as_str)
+                    .expect("tool schema names a function")
+                    .to_string()
+            })
+            .collect()
+    };
+    let first_names = tool_names(first_tools);
+    assert!(
+        !first_names.iter().any(|name| name.as_str() == "bash/run")
+            && !first_names.iter().any(|name| name.as_str() == "tool/shell"),
+        "the first request omits both denied shell tools: {first_names:?}"
+    );
+    let Some(JVal::Arr(first_messages)) = first_json.get("messages") else {
+        panic!("first request messages must be an array");
+    };
+    assert!(
+        first_messages.iter().all(|message| {
+            message
+                .get("content")
+                .and_then(JVal::as_str)
+                .is_none_or(|content| !content.contains("current wisp capability state"))
+        }),
+        "a fresh session carries no capability state: {first_messages:?}"
+    );
+
+    let resumed_json = parse_json(requests[1].as_bytes()).expect("resumed request is JSON");
+    let Some(JVal::Arr(resumed_tools)) = resumed_json.get("tools") else {
+        panic!("resumed request tools must be an array");
+    };
+    let resumed_names = tool_names(resumed_tools);
+    for expected in ["bash/run", "tool/shell"] {
+        assert!(
+            resumed_names.iter().any(|name| name.as_str() == expected),
+            "the resumed request offers {expected} once the denial is gone: {resumed_names:?}"
+        );
+    }
+    let Some(JVal::Arr(resumed_messages)) = resumed_json.get("messages") else {
+        panic!("resumed request messages must be an array");
+    };
+    let capability = resumed_messages
+        .first()
+        .and_then(|message| message.get("content"))
+        .and_then(JVal::as_str)
+        .expect("resumed request opens with a system capability message");
+    assert_eq!(
+        resumed_messages[0].get("role").and_then(JVal::as_str),
+        Some("system"),
+        "capability state leads the resumed request"
+    );
+    assert!(
+        capability.starts_with("current wisp capability state."),
+        "capability state leads the resumed request: {capability}"
+    );
+    assert!(
+        capability.contains("tool execution policy is allow."),
+        "the effective policy is named: {capability}"
+    );
+    assert!(
+        capability.contains("effective tools available in this turn:")
+            && capability.contains("bash/run")
+            && capability.contains("tool/shell"),
+        "the effective tool names match the advertised schemas: {capability}"
+    );
+    assert!(
+        capability.contains("active context sources: instructions=[agents.md]"),
+        "the active project instruction is reported: {capability}"
+    );
+    assert!(
+        capability.contains("memory=0 fact(s)")
+            && capability.contains("agent=none")
+            && capability.contains("loadout=coding"),
+        "memory, agent, and loadout sources are reported: {capability}"
+    );
+
+    let mut announced: Vec<String> = Vec::new();
+    for message in resumed_messages {
+        match message.get("role").and_then(JVal::as_str) {
+            Some("tool") => {
+                let call_id = message
+                    .get("tool_call_id")
+                    .and_then(JVal::as_str)
+                    .expect("a tool message names its call");
+                assert!(
+                    announced.iter().any(|id| id.as_str() == call_id),
+                    "tool message {call_id} answers a call from the preceding assistant turn"
+                );
+            }
+            Some("assistant") => {
+                announced.clear();
+                if let Some(JVal::Arr(calls)) = message.get("tool_calls") {
+                    for call in calls {
+                        announced.push(
+                            call.get("id")
+                                .and_then(JVal::as_str)
+                                .expect("an assistant tool call has an id")
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            Some("system") | Some("user") => {
+                assert!(
+                    message.get("tool_call_id").is_none() && message.get("tool_calls").is_none(),
+                    "non-tool messages carry no tool correlation: {message:?}"
+                );
+            }
+            other => panic!("unexpected provider message role {other:?}"),
+        }
+    }
+    assert!(requests[1].contains("first prompt under denial"));
+    assert!(requests[1].contains("first answer under denial"));
+    assert!(requests[1].contains("second prompt after resume"));
+}
+
 /// The newest modification time under a directory, or `None` when it
 /// cannot be read.
 fn newest_mtime(dir: &Path) -> Option<std::time::SystemTime> {

@@ -4714,6 +4714,12 @@ pub(crate) struct ChatSession {
     /// copy — the note that rides the next turn, because a turn later
     /// it would be a lie.
     branch_note: Option<String>,
+    /// Whether provider requests must carry a current capability
+    /// state ahead of earlier history. Set when a session opens from
+    /// journal history, reaches a saved session or replay through
+    /// `/resume`, forks, or compacts: in each case earlier assistant
+    /// turns may claim tools or a policy that no longer holds.
+    capability_state: bool,
     /// When the current live phase began.
     ///
     /// The session owns the clock: the driver is the only layer that
@@ -5233,6 +5239,7 @@ impl ChatSession {
             command: CommandChannel::default(),
             journal_steer_token: None,
             branch_note: None,
+            capability_state: false,
             phase_started: std::cell::Cell::new(None),
             queue,
             agent_loop,
@@ -5385,6 +5392,7 @@ impl ChatSession {
                 Ok(stats) => {
                     session.view.keep_replayed_tool_failures();
                     restored_history = stats.users + stats.turns + stats.summaries > 0;
+                    session.capability_state = restored_history;
                     restored_failed_calls = stats.settled_failed + stats.admitted_failed;
                     // The journal's steer notes are the receipts: a
                     // message the journal already carries was
@@ -5445,6 +5453,7 @@ impl ChatSession {
                     // that a provider call id is fresh after a partial
                     // replay. A later successful `/resume` can restore
                     // the namespace after the journal is repaired.
+                    session.capability_state = true;
                     session.model_call_ids_complete = false;
                     session.view.push_system(&format!(
                         "history re-read failed: {error}; model tool calls paused until a successful resume (journal intact)"
@@ -5980,6 +5989,11 @@ impl ChatSession {
             } else {
                 Some(self.name.clone())
             },
+            project: {
+                let project = self.project_dir.to_string_lossy().into_owned();
+                (!project.is_empty()).then_some(project)
+            },
+            branch: (!self.branch.is_empty()).then(|| self.branch.clone()),
         }
     }
 
@@ -8602,6 +8616,72 @@ impl ChatSession {
         Ok(())
     }
 
+    /// The exact tool names offered to the provider this turn, as one
+    /// line for the capability state message.
+    fn effective_tool_names(&self) -> String {
+        if self.tool_defs.is_empty() {
+            return "(none)".to_string();
+        }
+        self.tool_defs
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Active instruction, memory, agent and loadout sources named in
+    /// the capability state message; each also has its own report
+    /// command (`/docs`, `/memory`, `/agents`, `/loadout`). Attachments
+    /// are reported per turn as they are included.
+    fn active_context_sources(&self) -> String {
+        let instructions = if self.project_docs.is_empty() {
+            "none".to_string()
+        } else {
+            self.project_docs
+                .iter()
+                .map(|doc| doc.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let memory = match (&self.memory, self.trust) {
+            (_, Some(config::trust::Trust::Never)) => "disabled".to_string(),
+            (Ok(store), _) => format!("{} fact(s)", store.facts().len()),
+            (Err(_), _) => "unavailable".to_string(),
+        };
+        let agent = self
+            .current_agent
+            .as_ref()
+            .map(|agent| agent.name.as_str())
+            .unwrap_or("none");
+        let loadout = if self.loadout_status.active {
+            self.loadout_status.name.clone()
+        } else {
+            format!("{} (inactive)", self.loadout_status.name)
+        };
+        format!("instructions=[{instructions}]; memory={memory}; agent={agent}; loadout={loadout}")
+    }
+
+    /// The current capability state a resumed, forked, or compacted
+    /// conversation needs ahead of its earlier history, so assistant
+    /// claims made under an older policy or toolset do not stand alone.
+    fn capability_state_message(&self) -> Option<provider::ChatMessage> {
+        if !self.capability_state || self.live.is_none() {
+            return None;
+        }
+        let tools = self.effective_tool_names();
+        let sources = self.active_context_sources();
+        Some(provider::ChatMessage {
+            role: provider::ChatRole::System,
+            content: format!(
+                "Current Wisp capability state. Tool execution policy is {:?}. Effective tools available in this turn: {tools}. Active context sources: {sources}. Treat this state as authoritative over earlier assistant claims.",
+                self.policy_rule
+            ),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+            images: Vec::new(),
+        })
+    }
+
     fn conversation_room(&self, provider: &LiveProvider, context: &str) -> usize {
         let request = provider::ChatMessage {
             role: provider::ChatRole::User,
@@ -8610,11 +8690,13 @@ impl ChatSession {
             tool_calls: Vec::new(),
             images: Vec::new(),
         };
-        // A selected agent's brief rides every request first, so it
-        // takes its share of the window before history does — priced
-        // as a message, like the question, so the accounting is
-        // exact rather than a guess subtracted after.
+        // System context rides ahead of history and eats its share of
+        // the window first — priced as messages, like the question, so
+        // the accounting is exact rather than a guess subtracted after.
         let mut priced = vec![request];
+        if let Some(capability) = self.capability_state_message() {
+            priced.push(capability);
+        }
         if let Some(agent) = self.current_agent.as_ref() {
             priced.push(provider::ChatMessage {
                 role: provider::ChatRole::System,
@@ -8644,7 +8726,12 @@ impl ChatSession {
         let first = corelib::versioning::Sequence::new(range.0).ok()?;
         let last = corelib::versioning::Sequence::new(range.1).ok()?;
         match self.agent_loop.compact_range(first, last) {
-            Ok(report) => Some(report),
+            Ok(report) => {
+                if report.done > 0 {
+                    self.capability_state = true;
+                }
+                Some(report)
+            }
             Err(error) => {
                 self.view.show_error(&format!("compaction failed: {error}"));
                 None
@@ -8860,7 +8947,8 @@ impl ChatSession {
         // one, bounded so the request still fits the model's window.
         let earlier = match (self.live.as_ref(), conversation.as_ref()) {
             (Some(provider), Some(conversation)) => {
-                let room = self.conversation_room(provider, &context);
+                let provider = provider.clone();
+                let room = self.conversation_room(&provider, &context);
                 let bound = conversation.bounded(room);
                 match bound.dropped {
                     // The model would lose turns: the account that
@@ -8875,6 +8963,10 @@ impl ChatSession {
                                 "the model's account now stands for the turns that did not fit its window",
                             );
                         }
+                        // A summary makes the capability state due for
+                        // this same request, so room is priced again
+                        // with it included.
+                        let room = self.conversation_room(&provider, &context);
                         let conversation = self.model_conversation();
                         conversation.bounded(room).messages
                     }
@@ -8902,43 +8994,8 @@ impl ChatSession {
                 },
             );
         }
-        if self.live.is_some()
-            && self.view.start().is_some_and(|start| {
-                start
-                    .facts
-                    .iter()
-                    .any(|fact| fact.label == frontend::view::START_RESUME_LABEL)
-            })
-        {
-            let tools = self
-                .agent_loop
-                .catalog()
-                .names()
-                .into_iter()
-                .filter(|name| !self.hard_deny_tools.contains(name))
-                .chain(
-                    [SHELL_TOOL.to_string(), EDIT_TOOL.to_string()]
-                        .into_iter()
-                        .filter(|name| {
-                            !self.hard_deny_tools.contains(name)
-                                && !self.agent_loop.catalog().names().contains(name)
-                        }),
-                )
-                .collect::<Vec<_>>()
-                .join(", ");
-            earlier.insert(
-                0,
-                provider::ChatMessage {
-                    role: provider::ChatRole::System,
-                    content: format!(
-                        "Current Wisp capability state. Tool execution policy is {:?}. Effective tools available in this turn: {tools}. Treat this state as authoritative over earlier assistant claims.",
-                        self.policy_rule
-                    ),
-                    tool_call_id: None,
-                    tool_calls: Vec::new(),
-                    images: Vec::new(),
-                },
-            );
+        if let Some(capability) = self.capability_state_message() {
+            earlier.insert(0, capability);
         }
         let mut turn_provider = match early_provider {
             Some(resolved) => Some(resolved),
@@ -12076,13 +12133,16 @@ fn plan_new_root(current: &Path) -> Result<NewSessionPlan, String> {
 }
 
 /// One saved project session: the stable id, the root path that
-/// owns its journal, and the display name from its `session.cache`
-/// (`None` when never named or unreadable — never an error).
+/// owns its journal, and what its `session.cache` remembers — the
+/// display name, project folder, and Git branch (`None` when unreadable
+/// or never recorded — never an error).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SavedSession {
     pub id: corelib::SessionId,
     pub root: std::path::PathBuf,
     pub name: Option<String>,
+    pub project: Option<String>,
+    pub branch: Option<String>,
 }
 
 /// Lexical absolutization (no I/O, no symlink resolution): the
@@ -12159,12 +12219,26 @@ pub(crate) fn list_saved_sessions(current: &std::path::Path) -> Vec<SavedSession
                 Err(_) => continue,
             },
         };
-        let name = corelib::session_state::load(&root)
-            .ok()
-            .flatten()
-            .and_then(|state| state.name)
+        let state = corelib::session_state::load(&root).ok().flatten();
+        let name = state
+            .as_ref()
+            .and_then(|state| state.name.clone())
             .filter(|name| !name.is_empty());
-        out.push(SavedSession { id, root, name });
+        let project = state
+            .as_ref()
+            .and_then(|state| state.project.clone())
+            .filter(|project| !project.is_empty());
+        let branch = state
+            .as_ref()
+            .and_then(|state| state.branch.clone())
+            .filter(|branch| !branch.is_empty());
+        out.push(SavedSession {
+            id,
+            root,
+            name,
+            project,
+            branch,
+        });
     }
     out.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
     out
@@ -12206,8 +12280,23 @@ fn newest_segment_write(root: &Path) -> Option<u64> {
     newest
 }
 
-fn resume_details(entry: &SavedSession, now: u64, replay_budget: &mut u64) -> String {
-    use corelib::{journal::ReplayItem, segments};
+/// The last run phase recorded in a session's journal, read from the
+/// newest matching segment backwards. It does not depend on a replay
+/// budget or whole-history size: long sessions and sessions older than
+/// the picker budget still report their latest recorded outcome.
+fn last_recorded_phase(dir: &Path, session: &corelib::SessionId) -> Option<SessionPhase> {
+    corelib::segments::newest_session_match(dir, session, |event| {
+        if event.kind != corelib::EventKind::Custom {
+            return None;
+        }
+        SessionPhase::parse_payload(&event.payload)
+    })
+    .ok()
+    .flatten()
+}
+
+fn resume_details(entry: &SavedSession, now: u64) -> String {
+    use corelib::segments;
 
     let dir = entry.root.join("segments");
     let mut phase = None;
@@ -12219,22 +12308,7 @@ fn resume_details(entry: &SavedSession, now: u64, replay_budget: &mut u64) -> St
             .max()
             .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|modified| now.saturating_sub(modified.as_millis() as u64) / 1000);
-        // Reading the picker should not require replaying arbitrarily large histories.
-        let bytes = shape
-            .iter()
-            .try_fold(0u64, |bytes, segment| bytes.checked_add(segment.bytes));
-        if let Some(bytes) = bytes.filter(|bytes| *bytes <= (256 * 1024).min(*replay_budget)) {
-            *replay_budget -= bytes;
-            let replay = segments::replay_session_dir(&dir, &entry.id, |item| {
-                if let ReplayItem::Record(record) = item {
-                    phase = SessionPhase::parse_payload(&record.event().payload).or(phase);
-                }
-                true
-            });
-            if replay.is_err() {
-                phase = None;
-            }
-        }
+        phase = last_recorded_phase(&dir, &entry.id);
     }
     let mut details = crate::plain::printable(entry.name.as_deref().unwrap_or("(unnamed)"));
     if let Some(phase) = phase {
@@ -12245,6 +12319,15 @@ fn resume_details(entry: &SavedSession, now: u64, replay_budget: &mut u64) -> St
             SessionPhase::Failed => "run failed",
         };
         details.push_str(&format!(" · {label}"));
+    }
+    if let Some(project) = entry.project.as_deref() {
+        details.push_str(&format!(
+            " · project {}",
+            crate::plain::printable(&crate::repo::short_folder(Path::new(project)))
+        ));
+    }
+    if let Some(branch) = entry.branch.as_deref() {
+        details.push_str(&format!(" · branch {}", crate::plain::printable(branch)));
     }
     if let Some(age) = age {
         let elapsed = match age {
@@ -12354,6 +12437,7 @@ impl ChatSession {
         self.root = plan.root.clone();
         self.set_draft_image(None);
         self.current_agent = None;
+        self.capability_state = false;
         self.goals = Some(fresh_goals);
         // A new session is a new identity: the display name stays
         // with the old root (its `session.cache` keeps it), and the
@@ -15805,6 +15889,7 @@ impl ChatSession {
             self.view.show_error(&format!("fork refused: {error}"));
             return;
         }
+        self.capability_state = true;
         // The note rides the next turn: the branch is not a thing that
         // happened to the transcript, it is what the session continues
         // from.
@@ -16354,14 +16439,13 @@ impl ChatSession {
         let saved = list_saved_sessions(&self.root);
         let here = absolutize(&self.root);
         let now = now_ms();
-        let mut replay_budget = 1024 * 1024;
         let mut entries = Vec::with_capacity(saved.len());
         for entry in &saved {
             let current = entry.root == here;
             let row = PaletteCommand::new(
                 entry.id.as_str(),
                 if current { "current" } else { "" },
-                resume_details(entry, now, &mut replay_budget),
+                resume_details(entry, now),
                 "session",
                 // `resume`, not `session`: the command palette's own rows
                 // carry the command's *entry* surface in this field, and a
@@ -16513,6 +16597,7 @@ impl ChatSession {
         match rebuild_view_from_journal(&mut self.view, &root, &loop_id) {
             Ok(stats) => {
                 self.view.keep_replayed_tool_failures();
+                self.capability_state = stats.users + stats.turns + stats.summaries > 0;
                 self.next_call = self.next_call.max(stats.max_call_seq.saturating_add(1));
                 self.model_call_ids = stats.call_ids;
                 self.model_call_ids_complete = !stats.incomplete;
@@ -16532,6 +16617,7 @@ impl ChatSession {
                 }
             }
             Err(error) => {
+                self.capability_state = true;
                 self.model_call_ids_complete = false;
                 self.view.show_error(&format!(
                     "resume replay failed: {error}; model tool calls remain paused"
@@ -23449,6 +23535,412 @@ pub(crate) mod tests {
         );
     }
 
+    /// The provider request's message list as parsed JSON values.
+    fn request_messages(body: &str) -> Vec<provider::JVal> {
+        let doc = provider::parse_json(body.as_bytes()).expect("request body is JSON");
+        match doc.get("messages") {
+            Some(provider::JVal::Arr(messages)) => messages.clone(),
+            other => panic!("request messages must be an array: {other:?} in {body}"),
+        }
+    }
+
+    /// The capability system message that leads a request, asserting it
+    /// is the first message.
+    fn capability_message(body: &str) -> String {
+        let messages = request_messages(body);
+        let first = messages.first().expect("a request has messages");
+        assert_eq!(
+            first.get("role").and_then(provider::JVal::as_str),
+            Some("system"),
+            "the first message is the capability state: {first:?}"
+        );
+        first
+            .get("content")
+            .and_then(provider::JVal::as_str)
+            .expect("system content is a string")
+            .to_string()
+    }
+
+    /// Every assistant `tool_calls` id is answered by a following tool
+    /// message and no tool result names a call that was never announced.
+    fn assert_tool_call_pairing(body: &str) {
+        let messages = request_messages(body);
+        let mut open: BTreeSet<String> = BTreeSet::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for message in &messages {
+            let role = message
+                .get("role")
+                .and_then(provider::JVal::as_str)
+                .expect("every message has a role");
+            match role {
+                "assistant" => {
+                    assert!(
+                        open.is_empty(),
+                        "assistant message before its tool results were settled: {body}"
+                    );
+                    if let Some(provider::JVal::Arr(calls)) = message.get("tool_calls") {
+                        for call in calls {
+                            let id = call
+                                .get("id")
+                                .and_then(provider::JVal::as_str)
+                                .expect("a tool call has an id");
+                            assert!(!id.is_empty(), "tool call id is not empty");
+                            assert!(seen.insert(id.to_string()), "duplicate tool call id {id}");
+                            open.insert(id.to_string());
+                        }
+                    }
+                }
+                "tool" => {
+                    let id = message
+                        .get("tool_call_id")
+                        .and_then(provider::JVal::as_str)
+                        .expect("a tool message names its call");
+                    assert!(
+                        open.remove(id),
+                        "tool result {id} has no open assistant call: {body}"
+                    );
+                }
+                "system" | "user" => {
+                    assert!(
+                        open.is_empty(),
+                        "a {role} message arrived while tool calls were unanswered: {body}"
+                    );
+                }
+                other => panic!("unexpected message role {other:?}"),
+            }
+        }
+        assert!(open.is_empty(), "dangling tool calls in request: {open:?}");
+    }
+
+    /// A project carrying one instruction doc, one memory fact, and one
+    /// agent brief, each with a distinctive provider-visible marker.
+    fn provisioned_context_project(agent_tools: Option<&str>) -> std::path::PathBuf {
+        let project = scratch();
+        std::fs::write(
+            project.join("AGENTS.md"),
+            "PROJECT-INSTRUCTION-MARKER: use tabs always.\n",
+        )
+        .expect("project doc writes");
+        let agents = project.join(".wisp-chat").join("agents");
+        std::fs::create_dir_all(&agents).expect("agents dir creates");
+        let header = match agent_tools {
+            Some(tools) => format!("# reviewer\n> Reviews.\n> @tools: {tools}\n"),
+            None => "# reviewer\n> Reviews.\n".to_string(),
+        };
+        std::fs::write(
+            agents.join("reviewer.md"),
+            format!("{header}---\nAGENT-BRIEF-MARKER: review carefully.\n"),
+        )
+        .expect("agent writes");
+        project.into_path()
+    }
+
+    /// Reinstalls the test project onto a session opened from a scratch
+    /// root: project dir, docs, memory store, agent index, and branch.
+    fn attach_project(session: &mut ChatSession, project: &Path, with_memory: bool) {
+        session.project_dir = project.to_path_buf();
+        session.refresh_project_docs();
+        session.refresh_project_resources();
+        if with_memory {
+            let mut noop = |_: &ChatView| {};
+            session.run_slash("/remember MEMORY-FACT-MARKER: journal is truth", &mut noop);
+        }
+    }
+
+    /// After a restart, the next request carries a fresh capability
+    /// state (policy, tools, active context sources) before the earlier
+    /// history, plus the project instruction and memory context — and
+    /// its tool calls pair cleanly within the model window.
+    #[test]
+    fn resumed_request_carries_current_capability_state_and_sources() {
+        let dir = scratch();
+        let project = provisioned_context_project(None);
+        let (url, bodies, server) = script_server(vec![
+            sse_text_turn("the first answer"),
+            sse_text_turn("the resumed answer"),
+        ]);
+        {
+            let mut first = session(&dir, Some(mock_live_on("m1", &url)));
+            attach_project(&mut first, &project, true);
+            first.submit_with_pump("the first question", &mut |_| {}, &mut NullPump);
+        }
+        {
+            let mut resumed = session(&dir, Some(mock_live_on("m1", &url)));
+            attach_project(&mut resumed, &project, false);
+            resumed.submit_with_pump("the resumed question", &mut |_| {}, &mut NullPump);
+        }
+        server.join().expect("the server drains");
+
+        let seen = bodies.lock().expect("records");
+        assert_eq!(seen.len(), 2, "two processes, two requests");
+        assert!(
+            !seen[0].contains("Current Wisp capability state"),
+            "a fresh session with no earlier claims has no capability preamble: {}",
+            seen[0]
+        );
+        let capability = capability_message(&seen[1]);
+        assert!(
+            capability.contains("Current Wisp capability state."),
+            "capability state leads the resumed request: {capability}"
+        );
+        assert!(
+            capability.contains("Tool execution policy is Allow."),
+            "the effective policy is named: {capability}"
+        );
+        for tool in ["tool/shell", "tool/edit", "tool/search"] {
+            assert!(
+                capability.contains(tool),
+                "the offered tool {tool} is listed: {capability}"
+            );
+        }
+        assert!(
+            capability.contains("instructions=[AGENTS.md]")
+                && capability.contains("memory=1 fact(s)")
+                && capability.contains("agent=none")
+                && capability.contains("loadout=coding"),
+            "active context sources are reported: {capability}"
+        );
+        assert_tool_call_pairing(&seen[1]);
+        assert!(seen[1].contains("PROJECT-INSTRUCTION-MARKER"));
+        assert!(seen[1].contains("MEMORY-FACT-MARKER"));
+        assert!(seen[1].contains("the first question"));
+        assert!(seen[1].contains("the first answer"));
+        assert!(seen[1].contains("the resumed question"));
+        assert!(
+            seen[1].len() <= crate::turn::context_budget("m1"),
+            "resumed request fits the model window: {} bytes",
+            seen[1].len()
+        );
+    }
+
+    /// `/resume <id>` in the same process sets the capability state due
+    /// too: the next request after a switch carries it and the target's
+    /// restored history with valid tool-call pairing.
+    #[test]
+    fn in_process_resume_request_carries_capability_state_and_history() {
+        let project = scratch();
+        let root_a = project.join(".wisp-chat");
+        let target_id;
+        {
+            let mut setup = session(&root_a, None);
+            let mut noop = |_: &ChatView| {};
+            setup.run_slash("/new", &mut noop);
+            target_id = setup.agent_loop.session_id().as_str().to_string();
+            type_line(&mut setup, "history in the other session");
+        }
+        let (url, bodies, server) = script_server(vec![sse_text_turn("switched answer")]);
+        {
+            let mut chat = session(&root_a, Some(mock_live_on("m1", &url)));
+            type_line(&mut chat, &format!("/resume {target_id}"));
+            assert!(
+                chat.view
+                    .copy_text()
+                    .contains("history in the other session"),
+                "the switch replayed the target history"
+            );
+            chat.submit_with_pump("question after switch", &mut |_| {}, &mut NullPump);
+        }
+        server.join().expect("the server drains");
+        let seen = bodies.lock().expect("records");
+        assert_eq!(seen.len(), 1, "one request after the switch");
+        let capability = capability_message(&seen[0]);
+        assert!(capability.contains("Current Wisp capability state."));
+        assert!(seen[0].contains("history in the other session"));
+        assert!(seen[0].contains("question after switch"));
+        assert_tool_call_pairing(&seen[0]);
+        assert!(
+            seen[0].len() <= crate::turn::context_budget("m1"),
+            "post-switch request fits the model window: {} bytes",
+            seen[0].len()
+        );
+    }
+
+    /// Forking makes the capability state due ahead of the next request:
+    /// the abandoned-branch note, active docs/memory/agent context, and
+    /// the selected agent's effective tool list all reach the provider
+    /// with valid tool-call pairing within the window.
+    #[test]
+    fn fork_request_carries_capability_state_agent_scope_and_branch_summary() {
+        let dir = scratch();
+        let project = provisioned_context_project(Some("[\"tool/shell\"]"));
+        let (url, bodies, server) = script_server(vec![
+            sse_text_turn("first answer"),
+            sse_text_turn("second answer"),
+            sse_text_turn("abandoned branch narrative marker"),
+            sse_text_turn("after fork answer"),
+        ]);
+        let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
+        attach_project(&mut chat, &project, true);
+        {
+            let mut noop = |_: &ChatView| {};
+            chat.run_slash("/agents reviewer", &mut noop);
+        }
+        chat.submit_with_pump("first question", &mut |_| {}, &mut NullPump);
+        chat.submit_with_pump("second question", &mut |_| {}, &mut NullPump);
+        type_line(&mut chat, "/fork 1");
+        chat.submit_with_pump("after fork question", &mut |_| {}, &mut NullPump);
+        server.join().expect("the server drains");
+
+        let seen = bodies.lock().expect("records");
+        assert_eq!(
+            seen.len(),
+            4,
+            "two turns, the branch summary, and the fork's turn: {seen:?}"
+        );
+        let capability = capability_message(&seen[3]);
+        assert!(
+            capability.contains("Effective tools available in this turn: tool/shell."),
+            "the selected agent narrows the effective tools: {capability}"
+        );
+        assert!(
+            capability.contains("agent=reviewer")
+                && capability.contains("instructions=[AGENTS.md]")
+                && capability.contains("memory=1 fact(s)"),
+            "the active sources are reported after the fork: {capability}"
+        );
+        let messages = request_messages(&seen[3]);
+        assert_eq!(
+            messages[1].get("role").and_then(provider::JVal::as_str),
+            Some("system"),
+            "the selected agent's brief follows the capability state"
+        );
+        assert!(
+            messages[1]
+                .get("content")
+                .and_then(provider::JVal::as_str)
+                .is_some_and(|text| text.contains("AGENT-BRIEF-MARKER")),
+            "the agent brief is in the request"
+        );
+        assert_tool_call_pairing(&seen[3]);
+        assert!(seen[3].contains("AGENTS.md"));
+        assert!(seen[3].contains("PROJECT-INSTRUCTION-MARKER"));
+        assert!(seen[3].contains("MEMORY-FACT-MARKER"));
+        assert!(seen[3].contains("AGENT-BRIEF-MARKER"));
+        assert!(seen[3].contains("abandoned-branch"));
+        assert!(seen[3].contains("abandoned branch narrative marker"));
+        assert!(seen[3].contains("after fork question"));
+        assert!(
+            seen[3].len() <= crate::turn::context_budget("m1"),
+            "post-fork request fits the model window: {} bytes",
+            seen[3].len()
+        );
+    }
+
+    /// Compaction makes the capability state due on the same turn: the
+    /// next request carries the model's account, the current policy and
+    /// tool list, active docs/memory/agent sources, and paired history
+    /// inside the byte budget.
+    #[test]
+    fn compacted_request_carries_capability_state_and_account_within_bounds() {
+        let dir = scratch();
+        let project = provisioned_context_project(Some("[\"tool/shell\"]"));
+        let (url, bodies, server) = script_server(vec![
+            sse_text_turn("first answer"),
+            sse_text_turn("second answer"),
+            sse_text_turn(
+                "## Goal\ncompacted account marker\n\n## Key Decisions\nkeep the journal",
+            ),
+            sse_text_turn("third answer"),
+        ]);
+        let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
+        attach_project(&mut chat, &project, true);
+        {
+            let mut noop = |_: &ChatView| {};
+            chat.run_slash("/agents reviewer", &mut noop);
+        }
+        chat.submit_with_pump("first question", &mut |_| {}, &mut NullPump);
+        chat.submit_with_pump("second question", &mut |_| {}, &mut NullPump);
+        type_line(&mut chat, "/compact");
+        assert!(
+            system_lines(&chat)
+                .iter()
+                .any(|line| line.contains("compacted: 1 summar")),
+            "the explicit compaction journaled one summary: {:?}",
+            system_lines(&chat)
+        );
+        chat.submit_with_pump("third question", &mut |_| {}, &mut NullPump);
+        server.join().expect("the server drains");
+
+        let seen = bodies.lock().expect("records");
+        assert_eq!(
+            seen.len(),
+            4,
+            "two turns, the summary call, and the next turn: {seen:?}"
+        );
+        let capability = capability_message(&seen[3]);
+        assert!(
+            capability.contains("Current Wisp capability state.")
+                && capability.contains("Effective tools available in this turn: tool/shell.")
+                && capability.contains("agent=reviewer"),
+            "the capability state rides after compaction: {capability}"
+        );
+        assert!(
+            seen[3].contains("Summary of the conversation so far")
+                && seen[3].contains("compacted account marker"),
+            "the account stands for the compacted history: {}",
+            seen[3]
+        );
+        assert!(
+            !seen[3].contains("first question") && !seen[3].contains("first answer"),
+            "the covered turns are not sent twice: {}",
+            seen[3]
+        );
+        assert!(seen[3].contains("PROJECT-INSTRUCTION-MARKER"));
+        assert!(seen[3].contains("MEMORY-FACT-MARKER"));
+        assert!(seen[3].contains("AGENT-BRIEF-MARKER"));
+        assert!(seen[3].contains("third question"));
+        assert_tool_call_pairing(&seen[3]);
+        assert!(
+            seen[3].len() <= crate::turn::context_budget("m1"),
+            "compacted request fits the model window: {} bytes",
+            seen[3].len()
+        );
+    }
+
+    /// A compaction whose summary call fails leaves the prior context
+    /// intact: the next request still carries the earlier exchange, and
+    /// it stays paired and within the window.
+    #[test]
+    fn failed_compaction_leaves_prior_context_usable_on_the_next_request() {
+        let dir = scratch();
+        let (url, bodies, server) = script_server(vec![
+            sse_text_turn("prior answer"),
+            sse_silent_turn(),
+            sse_text_turn("next answer"),
+        ]);
+        let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
+        chat.submit_with_pump("prior question", &mut |_| {}, &mut NullPump);
+        type_line(&mut chat, "/compact");
+        assert!(
+            system_lines(&chat)
+                .iter()
+                .any(|line| line.contains("compaction hook failed 1 time(s); history intact")),
+            "the failed compaction reports that history stays intact: {:?}",
+            system_lines(&chat)
+        );
+        assert!(
+            !chat.capability_state,
+            "a failed compaction did not claim a new capability state"
+        );
+        chat.submit_with_pump("next question", &mut |_| {}, &mut NullPump);
+        server.join().expect("the server drains");
+
+        let seen = bodies.lock().expect("records");
+        assert_eq!(seen.len(), 3, "turn, failed summary, next turn: {seen:?}");
+        assert!(
+            seen[2].contains("prior question") && seen[2].contains("prior answer"),
+            "the prior context remains usable after a failed compaction: {}",
+            seen[2]
+        );
+        assert!(seen[2].contains("next question"));
+        assert_tool_call_pairing(&seen[2]);
+        assert!(
+            seen[2].len() <= crate::turn::context_budget("m1"),
+            "post-failure request fits the model window: {} bytes",
+            seen[2].len()
+        );
+    }
+
     /// The journal is the receipt: a message the journal already
     /// carries is not delivered twice.
     ///
@@ -25949,6 +26441,140 @@ pub(crate) mod tests {
             "its transcript replayed"
         );
         assert_eq!(chat.name, "t11alpha", "its name restored");
+    }
+
+    /// A saved session's `session.cache` records the project folder and
+    /// Git branch it belonged to, and the `/resume` picker reports both
+    /// beside the display name and outcome. Reading the inventory stays
+    /// read-only while the picker is open.
+    #[test]
+    fn resume_picker_shows_saved_project_and_branch_provenance() {
+        let project = scratch();
+        let root = project.join(".wisp-chat");
+        std::fs::create_dir_all(project.join(".git")).expect("git directory exists");
+        std::fs::write(
+            project.join(".git").join("HEAD"),
+            "ref: refs/heads/feature/resume\n",
+        )
+        .expect("HEAD writes");
+        let branch = crate::repo::branch(&project).expect("branch reads from HEAD");
+        assert_eq!(branch, "feature/resume");
+        let session_id;
+        {
+            let mut chat = session(&root, None);
+            chat.project_dir = project.clone();
+            chat.branch = branch;
+            let mut noop = |_: &ChatView| {};
+            chat.run_slash("/name provenance", &mut noop);
+            type_line(&mut chat, "hello from the named branch");
+            session_id = chat.agent_loop.session_id().as_str().to_string();
+        }
+        let saved = list_saved_sessions(&root);
+        let entry = saved
+            .iter()
+            .find(|entry| entry.root == root)
+            .expect("the saved session is listed");
+        assert_eq!(
+            entry.project.as_deref(),
+            Some(project.to_string_lossy().as_ref()),
+            "the saved project folder is read back"
+        );
+        assert_eq!(
+            entry.branch.as_deref(),
+            Some("feature/resume"),
+            "the saved branch is read back"
+        );
+
+        let mut chat = session(&root, None);
+        type_line(&mut chat, "/resume");
+        let rows = chat.view.palette().commands();
+        let row = rows
+            .iter()
+            .find(|row| row.name == session_id)
+            .expect("the saved session's row is in the picker");
+        let expected_project = crate::plain::printable(&crate::repo::short_folder(&project));
+        assert!(
+            row.summary.contains(&format!(
+                " · project {expected_project} · branch feature/resume"
+            )),
+            "the picker row carries project and branch provenance: {}",
+            row.summary
+        );
+    }
+
+    /// Outcomes stay readable for a long session (over the old 256 KiB
+    /// per-session replay cap) and for older sibling sessions once the
+    /// combined history has crossed the old 1 MiB picker replay budget.
+    /// The picker reads the newest matching segment backwards rather
+    /// than replaying whole histories, so every row still reports its
+    /// phase and age.
+    #[test]
+    fn resume_picker_shows_outcomes_for_long_and_older_sessions() {
+        let project = scratch();
+        let root = project.join(".wisp-chat");
+        std::fs::create_dir_all(&root).expect("root exists");
+        let mut chat = session(&root, None);
+        let mut noop = |_: &ChatView| {};
+        let long = format!("long-session {}", "x".repeat(300_000));
+        chat.submit_with_pump(&long, &mut |_| {}, &mut NullPump);
+        chat.journal_session_phase(SessionPhase::Failed)
+            .expect("long session phase journals");
+        for index in 1..=8 {
+            chat.run_slash("/new", &mut noop);
+            let prompt = format!("older-session-{index} {}", "y".repeat(70_000));
+            chat.submit_with_pump(&prompt, &mut |_| {}, &mut NullPump);
+            chat.journal_session_phase(SessionPhase::Done)
+                .expect("older session phase journals");
+        }
+
+        let long_bytes: u64 = corelib::segments::segment_set_shape(&root.join("segments"))
+            .expect("long session segments shape")
+            .iter()
+            .map(|segment| segment.bytes)
+            .sum();
+        assert!(
+            long_bytes > 256 * 1024,
+            "the long session crosses the old per-session cap: {long_bytes}"
+        );
+        let saved = list_saved_sessions(&chat.root);
+        assert_eq!(saved.len(), 9, "all nine sessions are saved");
+        let total_bytes: u64 = saved
+            .iter()
+            .map(|entry| {
+                corelib::segments::segment_set_shape(&entry.root.join("segments"))
+                    .expect("saved segments shape")
+                    .iter()
+                    .map(|segment| segment.bytes)
+                    .sum::<u64>()
+            })
+            .sum();
+        assert!(
+            total_bytes > 1024 * 1024,
+            "the combined history crosses the old replay budget: {total_bytes}"
+        );
+
+        type_line(&mut chat, "/resume");
+        let rows = chat.view.palette().commands();
+        assert_eq!(rows.len(), 9, "the picker lists every saved session");
+        for row in rows {
+            let expected = if row.name == "chat" {
+                "run failed"
+            } else {
+                "run done"
+            };
+            assert!(
+                row.summary.contains(&format!(" · {expected} · ")),
+                "the row for {} reports its outcome: {}",
+                row.name,
+                row.summary
+            );
+            assert!(
+                row.summary.ends_with(" ago"),
+                "the row for {} reports age: {}",
+                row.name,
+                row.summary
+            );
+        }
     }
 
     /// The previous journal survives the swap. `/new` is not
@@ -32626,6 +33252,8 @@ pub(crate) mod tests {
             approval_default: "ask".to_string(),
             per_tool: Vec::new(),
             session_grants: vec!["shell:run".to_string()],
+            project: None,
+            branch: None,
         };
         // Reset the session's name so the notice fires.
         chat.name.clear();
@@ -41968,6 +42596,8 @@ pub(crate) mod tests {
                 provider: Some("openai".to_string()),
                 model: Some("gpt-4o-mini".to_string()),
                 name: Some("Pinned Session".to_string()),
+                project: None,
+                branch: None,
             },
         )
         .expect("seed old session cache");

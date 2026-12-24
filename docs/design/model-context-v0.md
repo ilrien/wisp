@@ -16,15 +16,25 @@ answer from the request it was given.
 
 A message array, oldest first:
 
-1. **The account** (only when a compaction has happened): the summary
+1. **The capability state** (only after a resume, session switch, fork,
+   or successful compaction): a `system` message naming the current
+   execution policy, the effective tool names offered this turn, and the
+   active context sources — project instructions, memory fact count,
+   selected agent, and loadout. Earlier assistant turns may claim tools
+   or a policy that no longer holds; this state leads the request and
+   says it is authoritative over those claims. A fresh session with no
+   restored history carries no capability preamble.
+2. **The agent brief** (when `/agents` selected one): the named agent's
+   profile brief, after the capability state and before the account.
+3. **The account** (only when a compaction has happened): the summary
    the model wrote of the history it no longer sees, as a `system`
    message. It stands in for the turns it covers — see "The account"
    below.
-2. **The conversation.** The journal's own turns as real provider
+4. **The conversation.** The journal's own turns as real provider
    messages: the operator's lines as `user`, the model's answers as
    `assistant`. The turns are *exchanges* — a question and the answers
    that followed it — and an exchange is admitted whole or not at all.
-3. **This turn's question.** The operator's line with the project docs
+5. **This turn's question.** The operator's line with the project docs
    and the branch note above it, exactly as it was: a turn's own
    request does not change shape because the model now remembers.
 
@@ -94,9 +104,10 @@ turns stay in the model's view.
 The per-model input ceiling (`turn::context_budget`) is the whole
 budget for the request.
 
-- **This turn's question and the tool schemas take their share first.**
-  They are what the turn is about, and the schemas are re-sent on every
-  round of a chain.
+- **This turn's question, the capability state and agent brief when
+  present, and the tool schemas take their share first.** They are what
+  the turn is about, and the schemas are re-sent on every round of a
+  chain.
 - **What is left is what the earlier turns may have.** The history is
   admitted **newest exchange first, whole**: an exchange that does not
   fit is dropped, and so is everything older. The conversation the model
@@ -134,9 +145,11 @@ compactor — the summary that stands for those turns is written about
 The account is written **before the turn**, not after it. The model
 that is about to lose a turn gets the account of that turn in the same
 request, so there is no turn in which the model is given a gap and
-nothing in its place. A compaction that fails leaves the turns where
-they were: the model loses them for that turn, the journal keeps
-them, and the next turn tries again.
+nothing in its place. A successful compaction also makes the capability
+state due for that same request, so the room is priced again with it
+included. A compaction that fails leaves the turns where they were and
+does not mark a new capability state: the prior context stays in the
+request, the journal keeps them, and the next turn tries again.
 
 The compaction is therefore **range-driven**: the host measures the
 conversation the model reads and names the range; the loop owns the
@@ -151,6 +164,19 @@ two would drift.
   the first question and the first answer.
 - `a_resumed_session_still_gives_the_model_its_history` — the reopened
   session's request carries the earlier exchange.
+- `resumed_request_carries_current_capability_state_and_sources`,
+  `in_process_resume_request_carries_capability_state_and_history`,
+  `fork_request_carries_capability_state_agent_scope_and_branch_summary`,
+  `compacted_request_carries_capability_state_and_account_within_bounds`,
+  and `failed_compaction_leaves_prior_context_usable_on_the_next_request`
+  — resume, session switch, fork, and compaction lead with the current
+  policy, effective tools (including an agent's narrowed scope), and
+  active sources; tool calls stay paired and within the model window.
+  `crates/cli/tests/coding_session.rs`:
+  `resumed_exec_request_reflects_current_policy_and_active_sources`
+  proves the production binary drops denied shell tools from the first
+  request and offers them again in the resumed request's schemas and
+  capability state.
 - `the_conversation_the_model_is_given_is_bounded` — a conversation that
   does not fit drops its oldest exchange whole, and the request still
   fits the model's window.

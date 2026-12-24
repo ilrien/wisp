@@ -48,8 +48,15 @@ priority.
   ledger (event/byte counts), never model prose; original frames
   stay journaled.
 - `/resume [id]` — bare form opens the project picker over saved
-  sessions (current first, searchable by id or display name);
-  with an id, jumps straight there, swapping the whole session
+  sessions (current first, searchable by id or display name). Each row
+  carries the session's display name, last recorded run outcome
+  (`run open`, `awaiting input`, `run done`, or `run failed`), saved
+  project folder and Git branch from `session.cache`, and activity age
+  from the segment files. The outcome peeks the newest matching segment
+  backwards without taking the lock or replaying whole histories, so
+  long sessions and older sessions beyond the former picker replay
+  budget still report their latest phase. With an id, jumps straight
+  there, swapping the whole session
   onto the chosen root (a jump onto a locked session refuses and
   keeps the old session live). A jump to the live session rebuilds
   the view from the journaled transcript: assistant turns plus

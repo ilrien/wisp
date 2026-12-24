@@ -38,6 +38,9 @@ pub const SESSION_STATE_FILENAME: &str = "session.cache";
 pub const MAX_SESSION_STATE_BYTES: u64 = 65536;
 /// Per-string cap: model ids, provider names, tool names, rule words.
 pub const MAX_STATE_STRING_BYTES: usize = 256;
+/// Per-path cap for the saved project folder; large enough for a POSIX
+/// path, still bounded so the state file stays tiny.
+pub const MAX_STATE_PATH_BYTES: usize = 4096;
 /// Per-list cap: per-tool overrides and session grants each.
 pub const MAX_STATE_ENTRIES: usize = 256;
 const MAGIC: &[u8; 8] = b"EVESESS1";
@@ -57,6 +60,12 @@ pub struct SessionState {
     /// older writers (v1, no name) decode cleanly: the body runs out
     /// after provider+model and the name slot is `None`.
     pub name: Option<String>,
+    /// Project folder this session belonged to when the state was
+    /// saved. Provenance for the resume picker; appended after `name`
+    /// so older writers still decode cleanly.
+    pub project: Option<String>,
+    /// Git branch the project folder was on when the state was saved.
+    pub branch: Option<String>,
 }
 
 /// Decode/save failure. Callers treat every variant as "use defaults
@@ -112,8 +121,8 @@ fn put_u16(out: &mut Vec<u8>, value: usize) -> Result<(), SessionStateError> {
     Ok(())
 }
 
-fn put_string(out: &mut Vec<u8>, value: &str) -> Result<(), SessionStateError> {
-    if value.len() > MAX_STATE_STRING_BYTES {
+fn put_string_capped(out: &mut Vec<u8>, value: &str, cap: usize) -> Result<(), SessionStateError> {
+    if value.len() > cap {
         return Err(SessionStateError::TooLarge);
     }
     put_u16(out, value.len())?;
@@ -121,15 +130,27 @@ fn put_string(out: &mut Vec<u8>, value: &str) -> Result<(), SessionStateError> {
     Ok(())
 }
 
-fn put_optional(out: &mut Vec<u8>, value: &Option<String>) -> Result<(), SessionStateError> {
+fn put_string(out: &mut Vec<u8>, value: &str) -> Result<(), SessionStateError> {
+    put_string_capped(out, value, MAX_STATE_STRING_BYTES)
+}
+
+fn put_optional_capped(
+    out: &mut Vec<u8>,
+    value: &Option<String>,
+    cap: usize,
+) -> Result<(), SessionStateError> {
     match value {
         None => out.push(0),
         Some(text) => {
             out.push(1);
-            put_string(out, text)?;
+            put_string_capped(out, text, cap)?;
         }
     }
     Ok(())
+}
+
+fn put_optional(out: &mut Vec<u8>, value: &Option<String>) -> Result<(), SessionStateError> {
+    put_optional_capped(out, value, MAX_STATE_STRING_BYTES)
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -168,6 +189,8 @@ pub fn encode(state: &SessionState) -> Result<Vec<u8>, SessionStateError> {
     put_optional(&mut payload, &state.provider)?;
     put_optional(&mut payload, &state.model)?;
     put_optional(&mut payload, &state.name)?;
+    put_optional_capped(&mut payload, &state.project, MAX_STATE_PATH_BYTES)?;
+    put_optional(&mut payload, &state.branch)?;
     if payload.len() as u64 > MAX_SESSION_STATE_BYTES {
         return Err(SessionStateError::TooLarge);
     }
@@ -198,22 +221,33 @@ fn take_bytes<'b>(input: &mut &'b [u8], len: usize) -> Option<&'b [u8]> {
     Some(head)
 }
 
-fn take_string(input: &mut &[u8]) -> Result<String, SessionStateError> {
+fn take_string_capped(input: &mut &[u8], cap: usize) -> Result<String, SessionStateError> {
     let len = take_u16(input).ok_or(SessionStateError::Corrupt("truncated string"))?;
-    if len > MAX_STATE_STRING_BYTES {
+    if len > cap {
         return Err(SessionStateError::Corrupt("string over cap"));
     }
     let bytes = take_bytes(input, len).ok_or(SessionStateError::Corrupt("truncated string"))?;
     String::from_utf8(bytes.to_vec()).map_err(|_| SessionStateError::Corrupt("string not UTF-8"))
 }
 
-fn take_optional(input: &mut &[u8]) -> Result<Option<String>, SessionStateError> {
+fn take_string(input: &mut &[u8]) -> Result<String, SessionStateError> {
+    take_string_capped(input, MAX_STATE_STRING_BYTES)
+}
+
+fn take_optional_capped(
+    input: &mut &[u8],
+    cap: usize,
+) -> Result<Option<String>, SessionStateError> {
     let tag = take_bytes(input, 1).ok_or(SessionStateError::Corrupt("truncated option"))?[0];
     match tag {
         0 => Ok(None),
-        1 => Ok(Some(take_string(input)?)),
+        1 => Ok(Some(take_string_capped(input, cap)?)),
         _ => Err(SessionStateError::Corrupt("bad option tag")),
     }
+}
+
+fn take_optional(input: &mut &[u8]) -> Result<Option<String>, SessionStateError> {
+    take_optional_capped(input, MAX_STATE_STRING_BYTES)
 }
 
 /// Decodes bytes produced by [`encode`]. Any defect — including a newer
@@ -310,6 +344,19 @@ pub fn decode(bytes: &[u8]) -> Result<SessionState, SessionStateError> {
     } else {
         take_optional(&mut body)?
     };
+    // `project` and `branch` are the next tail fields: a payload that
+    // ran out after `name` (or after `model`) reads them as absent
+    // rather than refusing the file.
+    let project = if body.is_empty() {
+        None
+    } else {
+        take_optional_capped(&mut body, MAX_STATE_PATH_BYTES)?
+    };
+    let branch = if body.is_empty() {
+        None
+    } else {
+        take_optional(&mut body)?
+    };
     if !body.is_empty() {
         return Err(SessionStateError::Corrupt("payload trailing bytes"));
     }
@@ -320,6 +367,8 @@ pub fn decode(bytes: &[u8]) -> Result<SessionState, SessionStateError> {
         provider,
         model,
         name,
+        project,
+        branch,
     })
 }
 

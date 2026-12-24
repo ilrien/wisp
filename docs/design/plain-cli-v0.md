@@ -333,6 +333,26 @@ has only the agent line. The marker's `scope` field encodes the event's
 sequence in hexadecimal. Old markers and unrestricted agents omit it.
 
 
+## Resumed context and capability state
+
+The `/resume` picker reports each saved session's id, display name,
+current marker, last recorded run outcome, saved project folder and Git
+branch, and activity age. `session.cache` records the project folder
+and branch, and the outcome is read from the newest matching segment
+backwards, so long sessions and older sessions beyond the former
+picker replay budget keep their latest phase.
+
+After a session resumes, switches through `/resume`, forks, or
+compacts, the next provider request opens with a current Wisp
+capability system message naming the effective tool policy, the exact
+tool names offered this turn, and active context sources: project
+instructions, memory fact count, selected agent, and loadout.
+`/docs`, `/memory`, `/agents`, and `/loadout` report the same sources
+on demand, and included `@` attachments are reported per turn. A fresh
+session with no restored history carries no capability preamble. A
+compaction that fails leaves the prior context usable and does not
+claim a new capability state.
+
 ## Theme
 
 The shipped default theme (`dist/themes/default.toml`) is a **dark

@@ -1790,3 +1790,121 @@ fn the_shape_of_a_segment_set_changes_when_the_writer_appends() {
         second[0].bytes
     );
 }
+
+fn raw_marker(seq: u64, payload: &[u8]) -> Vec<u8> {
+    let event = EventEnvelope {
+        session: session(),
+        branch: BranchId::new("b").unwrap(),
+        sequence: Sequence::new(seq).unwrap(),
+        parent: None,
+        kind: EventKind::Custom,
+        call: None,
+        plugin: Some(corelib::PluginId::new("loop").unwrap()),
+        schema: SchemaVersion::V0,
+        payload: payload.to_vec(),
+    };
+    encode_envelope(&event).into_bytes()
+}
+
+/// The listing peek reads from the newest segment backwards and stops
+/// at the first segment that carries a match: an old or long history
+/// yields its latest outcome without replaying the rest.
+#[test]
+fn newest_session_match_reads_the_tail_without_replaying_older_segments() {
+    use corelib::segments::newest_session_match;
+
+    let root = dir("newest-match");
+    let set_dir = root.join("set.segments");
+    let (mut writer, _) =
+        LockedSegmentWriter::create_or_recover(&set_dir, session(), WriteMode::Strict, config())
+            .unwrap();
+    let mut seq = 1u64;
+    writer.append(&raw_marker(seq, b"phase: EARLY")).unwrap();
+    for _ in 0..12 {
+        seq += 1;
+        writer.append(&raw_marker(seq, &[b'x'; 120])).unwrap();
+    }
+    seq += 1;
+    let late_seq = seq;
+    writer.append(&raw_marker(seq, b"phase: LATE")).unwrap();
+    for _ in 0..4 {
+        seq += 1;
+        writer.append(&raw_marker(seq, &[b'y'; 120])).unwrap();
+    }
+    drop(writer);
+    let segments = std::fs::read_dir(&set_dir)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.file_name().to_string_lossy().ends_with(".wispj"))
+        })
+        .count();
+    assert!(
+        segments >= 3,
+        "the fixture spans several segments: {segments}"
+    );
+    let before = list_files(&set_dir);
+
+    let mut visited = Vec::new();
+    let found: Option<String> = newest_session_match(&set_dir, &session(), |event| {
+        visited.push(event.sequence.get());
+        if event.payload.starts_with(b"phase: ") {
+            Some(String::from_utf8_lossy(&event.payload).into_owned())
+        } else {
+            None
+        }
+    })
+    .expect("the peek reads the tail");
+    assert_eq!(found.as_deref(), Some("phase: LATE"));
+    assert!(
+        visited.contains(&late_seq),
+        "the matching segment was scanned: {visited:?}"
+    );
+    assert!(
+        !visited.contains(&1),
+        "the older segment holding the stale outcome was not read: {visited:?}"
+    );
+    assert_eq!(list_files(&set_dir), before, "the peek writes nothing");
+}
+
+/// A torn trailing frame ends the peek cleanly and earlier complete
+/// frames in the same segment still answer; the file is left alone.
+#[test]
+fn newest_session_match_tolerates_a_torn_tail_without_writing() {
+    use corelib::segments::newest_session_match;
+
+    let root = dir("newest-torn");
+    let set_dir = root.join("set.segments");
+    let roomy = SegmentConfig {
+        max_segment_bytes: 1 << 20,
+    };
+    let (mut writer, _) =
+        LockedSegmentWriter::create_or_recover(&set_dir, session(), WriteMode::Strict, roomy)
+            .unwrap();
+    writer
+        .append(&raw_marker(1, b"phase: LAST-COMPLETE"))
+        .unwrap();
+    writer.append(&raw_marker(2, b"plain")).unwrap();
+    drop(writer);
+    let segment = set_dir.join("seg-000001.wispj");
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&segment)
+            .unwrap();
+        // A length prefix promising 50 bytes followed by only 3.
+        file.write_all(&[0, 0, 0, 50, 1, 2, 3]).unwrap();
+    }
+    let before = list_files(&set_dir);
+    let found = newest_session_match(&set_dir, &session(), |event| {
+        event
+            .payload
+            .starts_with(b"phase: ")
+            .then(|| String::from_utf8_lossy(&event.payload).into_owned())
+    })
+    .expect("a torn tail is not an error for the peek");
+    assert_eq!(found.as_deref(), Some("phase: LAST-COMPLETE"));
+    assert_eq!(list_files(&set_dir), before, "the peek writes nothing");
+}

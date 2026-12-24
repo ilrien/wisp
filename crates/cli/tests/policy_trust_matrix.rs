@@ -206,7 +206,7 @@ fn a_saved_ask_policy_fails_a_headless_queue_item_that_needs_an_answer() {
                 }
                 Err(_) => return,
             };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
             let mut reader = std::io::BufReader::new(&mut stream);
             let mut request_line = String::new();
             if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
@@ -241,7 +241,7 @@ fn a_saved_ask_policy_fails_a_headless_queue_item_that_needs_an_answer() {
                 )
                 .to_string()
             };
-            let kind = if served == 1 {
+            let kind = if request_line.starts_with("GET") {
                 "application/json"
             } else {
                 "text/event-stream"
@@ -281,9 +281,9 @@ fn a_saved_ask_policy_fails_a_headless_queue_item_that_needs_an_answer() {
         )
         .env("WISP_PROVIDER_MOCK_API_KEY", "queue-ask-key")
         .env("WISP_PROVIDER_MOCK_BASE_URL", &endpoint)
-        .stdin(std::io::Stdio::null())
-        .stdout(std::io::Stdio::piped())
-        .stderr(std::io::Stdio::piped())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .output()
         .expect("queue run runs");
     let stdout = String::from_utf8_lossy(&child.stdout);

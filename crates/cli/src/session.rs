@@ -34603,7 +34603,7 @@ pub(crate) mod tests {
         assert!(
             system_lines(&session)
                 .iter()
-                .any(|line| line.contains("1 assistant turn(s)")),
+                .any(|line| line.contains("1 tool call(s) settled")),
             "resume reports counts: {:?}",
             system_lines(&session)
         );
@@ -34987,13 +34987,12 @@ pub(crate) mod tests {
             system_lines(&reopened)
         );
         // Call ids continue past the journaled max, never reused:
-        // the dispatch consumes call-2, leaving next_call at 3.
-        // The pre-kill `y` persisted the shell grant, so the
-        // reopened escape runs without re-prompting.
+        // two journaled escapes leave the max at call-2, so the
+        // reopened dispatch consumes call-3, leaving next_call at 4.
         type_line(&mut reopened, "!printf 'again'");
         assert_eq!(
             reopened.next_call,
-            3,
+            4,
             "call ids unique across resume; strip: {:?}",
             reopened.view.tools()
         );

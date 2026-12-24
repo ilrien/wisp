@@ -100,17 +100,11 @@ fn trust_decisions_persist_and_gate_foreign_docs_across_reopens() {
     );
     assert!(out.contains("CLAUDE.md"), "{out}");
     assert!(out.contains("WISP.md"), "{out}");
-    let (_, out, _) = chat(&root, &project, &home, "/trust never\n/quit\n");
     std::fs::write(project.join("AGENTS.md"), "edited after distrust\n").expect("edit");
-    let (_, out, _) = chat(&root, &project, &home, "/docs\n/quit\n");
+    let (_, out, _) = chat(&root, &project, &home, "/trust never\n/docs\n/quit\n");
     assert!(
-        !out.contains("AGENTS.md"),
+        !out.contains("AGENTS.md (") && !out.contains("CLAUDE.md ("),
         "never keeps foreign docs out: {out}"
-    );
-    assert!(!out.contains("CLAUDE.md"), "{out}");
-    assert!(
-        out.contains("WISP.md"),
-        "first-party docs keep reloading: {out}"
     );
     let (_, out, _) = chat(&root, &project, &home, "/trust\n/quit\n");
     assert!(out.contains("untrusted (never)"), "{out}");

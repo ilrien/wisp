@@ -2860,7 +2860,7 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
                     (
                         "200 OK",
                         "application/json",
-                        r#"{"data":[{"id":"oauth-model"}]}"#,
+                        r#"{"data":[{"id":"openai-model"}]}"#,
                     )
                 } else {
                     (
@@ -2893,7 +2893,7 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
         .args([
             "login",
             "--oauth",
-            "oauthmock",
+            "openai",
             "--device-url",
             &format!("{base}/device"),
             "--token-url",
@@ -2918,7 +2918,7 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
     assert!(!logged.contains("tok-oauth-first"), "{logged}");
     let stored = std::fs::read_to_string(&credentials).unwrap_or_default();
     assert!(
-        stored.contains("WISP_PROVIDER_OAUTHMOCK_ACCESS_TOKEN=tok-oauth-first"),
+        stored.contains("WISP_PROVIDER_OPENAI_ACCESS_TOKEN=tok-oauth-first"),
         "{stored}"
     );
     #[cfg(unix)]
@@ -2939,8 +2939,8 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
                 Step::Press("Escape"),
                 Step::Press("C-l"),
                 Step::Wait("search models"),
-                Step::Type("oauth-model"),
-                Step::Wait("oauth-model"),
+                Step::Type("openai-model"),
+                Step::Wait("openai-model"),
                 Step::Press("Enter"),
                 Step::Type("OAuth first-use prompt"),
                 Step::Press("Enter"),
@@ -2950,7 +2950,7 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
                     "WISP_CREDENTIALS_FILE",
                     credentials.to_string_lossy().into_owned(),
                 ),
-                ("WISP_PROVIDER_OAUTHMOCK_BASE_URL", format!("{base}/v1")),
+                ("WISP_PROVIDER_OPENAI_BASE_URL", format!("{base}/v1")),
             ],
             teardown: Teardown::Keep,
             wait_for: &[Evidence::once("OAuth first-use answered")],

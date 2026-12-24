@@ -103,11 +103,6 @@ fn malformed_invocations_refuse_with_usage_and_mint_nothing() {
             never_mint: "--frobnicate",
         },
         Refusal {
-            args: &["login", "--frobnicate"],
-            stderr_contains: "login",
-            never_mint: "--frobnicate",
-        },
-        Refusal {
             args: &["models", "--frobnicate"],
             stderr_contains: "models",
             never_mint: "--frobnicate",

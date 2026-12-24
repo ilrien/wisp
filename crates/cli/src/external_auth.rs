@@ -817,8 +817,7 @@ mod tests {
             br#"{
                 "bad-expiry":{"type":"oauth","access":"tok","expires":"tomorrow"},
                 "empty":{"type":"api","key":"   "},
-                "newline":{"type":"api","key":"bad
-key"},
+                "newline":{"type":"api","key":"bad\nkey"},
                 "unknown-type":{"type":"bearer","key":"tok"}
             }"#,
         )

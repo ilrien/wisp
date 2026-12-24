@@ -83,35 +83,36 @@ fn string_field(value: &provider::JVal, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn journal_text(dir: &Path) -> String {
+fn replay_journal(dir: &Path) -> String {
+    use corelib::SessionId;
+    use frontend::headless::HeadlessRunner;
     let segments = session_root(dir).join("segments");
-    let entries = std::fs::read_dir(&segments)
-        .unwrap_or_else(|error| panic!("journal segments at {}: {error}", segments.display()));
-    let mut text = String::new();
-    for entry in entries.flatten() {
-        if entry.path().extension().is_some_and(|ext| ext == "wispj") {
-            let bytes = std::fs::read(entry.path()).expect("read journal segment");
-            text.push_str(&String::from_utf8_lossy(&bytes));
-        }
-    }
-    assert!(!text.is_empty(), "the run wrote a journal segment");
-    text
+    let runner = HeadlessRunner::open(
+        &segments,
+        SessionId::new("chat").expect("production session id"),
+        "provider-failure-fixture",
+    )
+    .unwrap_or_else(|error| panic!("open journal at {}: {error}", segments.display()));
+    let replay = runner.replay(None).expect("replay journal");
+    assert!(!replay.events.is_empty(), "the run wrote a journal segment");
+    replay
+        .events
+        .iter()
+        .map(|event| String::from_utf8_lossy(&event.payload).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn journal_text(dir: &Path) -> String {
+    replay_journal(dir)
 }
 
 /// Journal text for runs that may fail before a session is opened.
 fn journal_text_if_any(dir: &Path) -> String {
-    let segments = session_root(dir).join("segments");
-    let Ok(entries) = std::fs::read_dir(&segments) else {
+    if !session_root(dir).join("segments").is_dir() {
         return String::new();
-    };
-    let mut text = String::new();
-    for entry in entries.flatten() {
-        if entry.path().extension().is_some_and(|ext| ext == "wispj") {
-            let bytes = std::fs::read(entry.path()).expect("read journal segment");
-            text.push_str(&String::from_utf8_lossy(&bytes));
-        }
     }
-    text
+    replay_journal(dir)
 }
 
 struct Reply {

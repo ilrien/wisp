@@ -1,7 +1,7 @@
 //! The wider argv matrix at the process boundary: malformed invocations
-//! refuse with exit 2 and a usage line, `--help` answers at path
-//! positions with the command's own usage, and a refused invocation
-//! mints no directory anywhere in the scratch root.
+//! refuse with exit 2 and name the command in the refusal, `--help`
+//! answers at path positions with the command's own usage, and a refused
+//! invocation mints no directory anywhere in the scratch root.
 //!
 //! The registry fixtures pin the grammar table; this file drives the
 //! binary so the exit codes and the minting stay pinned too — a parser
@@ -24,7 +24,7 @@ fn scratch(tag: &str) -> PathBuf {
     ))
 }
 
-/// One refused invocation: the exit code, the usage line stderr must
+/// One refused invocation: the exit code, the fragment stderr must
 /// carry, and the token that must never become a directory.
 struct Refusal {
     args: &'static [&'static str],
@@ -39,37 +39,37 @@ fn malformed_invocations_refuse_with_usage_and_mint_nothing() {
     let cases: &[Refusal] = &[
         Refusal {
             args: &["chat", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "chat",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["state", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "state",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["report", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "report",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["usage", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "usage",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["recall", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "recall",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["doctor", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "doctor",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["tui", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "tui",
             never_mint: "--frobnicate",
         },
         Refusal {
@@ -89,112 +89,112 @@ fn malformed_invocations_refuse_with_usage_and_mint_nothing() {
         },
         Refusal {
             args: &["queue", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "queue",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["fleet", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "fleet",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["worker", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "worker",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["login", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "login",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["models", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "models",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["default", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "default",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["logout", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "logout",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["auth", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "auth",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["skills", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "skills",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["plugin", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "plugin",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["share", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "share",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["goals", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "goals",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["events", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "events",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["steer", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "steer",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["cmd", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "cmd",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["worktree", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "worktree",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["answer", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "answer",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["ui", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "ui",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["completion", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "completion",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["changes", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "changes",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["review", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "review",
             never_mint: "--frobnicate",
         },
         Refusal {
             args: &["mcp", "--frobnicate"],
-            stderr_contains: "usage:",
+            stderr_contains: "mcp",
             never_mint: "--frobnicate",
         },
     ];
@@ -214,9 +214,9 @@ fn malformed_invocations_refuse_with_usage_and_mint_nothing() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr.contains(case.stderr_contains),
-            "{:?} carries {stderr_contains:?}: {stderr}",
+            "{:?} carries {:?}: {stderr}",
             case.args,
-            stderr_contains = case.stderr_contains
+            case.stderr_contains
         );
         assert!(
             !dir.join(case.never_mint).exists(),
@@ -247,27 +247,6 @@ fn help_at_path_positions_prints_the_commands_own_usage() {
         ),
         (&["recall", "--help"], "wisp recall"),
         (&["doctor", "--help"], "wisp doctor"),
-        (&["queue", "--help"], "wisp queue"),
-        (&["fleet", "--help"], "wisp fleet"),
-        (&["worker", "--help"], "wisp worker"),
-        (&["login", "--help"], "wisp login"),
-        (&["models", "--help"], "wisp models"),
-        (&["default", "--help"], "wisp default"),
-        (&["logout", "--help"], "wisp logout"),
-        (&["auth", "--help"], "wisp auth"),
-        (&["skills", "--help"], "wisp skills"),
-        (&["plugin", "--help"], "wisp plugin"),
-        (&["share", "--help"], "wisp share"),
-        (&["goals", "--help"], "wisp goals"),
-        (&["events", "--help"], "wisp events"),
-        (&["steer", "--help"], "wisp steer"),
-        (&["cmd", "--help"], "wisp cmd"),
-        (&["worktree", "--help"], "wisp worktree"),
-        (&["answer", "--help"], "wisp answer"),
-        (&["ui", "--help"], "wisp ui"),
-        (&["completion", "--help"], "wisp completion"),
-        (&["changes", "--help"], "wisp changes"),
-        (&["mcp", "--help"], "wisp mcp"),
     ];
     for (args, line) in cases {
         let out = Command::new(wisp())

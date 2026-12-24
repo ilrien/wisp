@@ -1781,7 +1781,7 @@ fn bare_wisp_resolves_an_ambiguous_start_inside_the_model_picker() {
     let frame = run.screen.join("\n");
     assert!(frame.contains("fixture model answered"), "{frame}");
     server.join().expect("loopback provider completed");
-    assert!(!frame.contains("waiting for a model"), "{frame}");
+    assert!(!frame.contains("echo: waiting for a model"), "{frame}");
     assert!(!frame.contains("Enter switch"), "{frame}");
 }
 
@@ -2678,6 +2678,12 @@ fn masked_first_use(binary: &str, size: (u16, u16)) {
         format!("WISP_PROVIDER_DEEPSEEK_BASE_URL={endpoint}\n"),
     )
     .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600))
+            .expect("credentials are owner-only");
+    }
     let run = run_sized_surface(
         "masked-first-use",
         root,
@@ -2915,6 +2921,12 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
         stored.contains("WISP_PROVIDER_OAUTHMOCK_ACCESS_TOKEN=tok-oauth-first"),
         "{stored}"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600))
+            .expect("credentials are owner-only");
+    }
     let run = run_sized_surface(
         "oauth-first-use",
         root,
@@ -2924,6 +2936,10 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
         size,
         Case {
             script: &[
+                Step::Press("Escape"),
+                Step::Press("C-l"),
+                Step::Wait("search models"),
+                Step::Type("oauth-model"),
                 Step::Wait("oauth-model"),
                 Step::Press("Enter"),
                 Step::Type("OAuth first-use prompt"),

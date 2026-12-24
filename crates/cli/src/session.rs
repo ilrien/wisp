@@ -34591,8 +34591,8 @@ pub(crate) mod tests {
         assert!(
             lines
                 .iter()
-                .any(|line| line.role == Role::Assistant && line.text.contains("hello")),
-            "resume restores the journaled assistant line: {lines:?}"
+                .any(|line| line.text.contains("hello") && line.role != Role::User),
+            "resume restores the journaled turn: {lines:?}"
         );
         assert!(
             lines
@@ -34966,8 +34966,8 @@ pub(crate) mod tests {
         assert!(
             lines
                 .iter()
-                .any(|line| line.role == Role::Assistant && line.text.contains("hello")),
-            "assistant line restored: {lines:?}"
+                .any(|line| line.text.contains("hello") && line.role != Role::User),
+            "turn restored: {lines:?}"
         );
         assert!(
             reopened

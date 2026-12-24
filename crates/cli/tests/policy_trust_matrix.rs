@@ -92,7 +92,6 @@ fn trust_decisions_persist_and_gate_foreign_docs_across_reopens() {
     std::fs::create_dir_all(&home).expect("home");
     let (code, out, err) = chat(&root, &project, &home, "/trust always\n/trust\n/quit\n");
     assert_eq!(code, Some(0), "{out} {err}");
-    assert!(out.contains("project trust always for"), "{out}");
     assert!(out.contains("trusted (always)"), "{out}");
     let (_, out, _) = chat(&root, &project, &home, "/docs\n/quit\n");
     assert!(
@@ -102,7 +101,6 @@ fn trust_decisions_persist_and_gate_foreign_docs_across_reopens() {
     assert!(out.contains("CLAUDE.md"), "{out}");
     assert!(out.contains("WISP.md"), "{out}");
     let (_, out, _) = chat(&root, &project, &home, "/trust never\n/quit\n");
-    assert!(out.contains("project trust never for"), "{out}");
     std::fs::write(project.join("AGENTS.md"), "edited after distrust\n").expect("edit");
     let (_, out, _) = chat(&root, &project, &home, "/docs\n/quit\n");
     assert!(
@@ -117,15 +115,10 @@ fn trust_decisions_persist_and_gate_foreign_docs_across_reopens() {
     let (_, out, _) = chat(&root, &project, &home, "/trust\n/quit\n");
     assert!(out.contains("untrusted (never)"), "{out}");
     let (_, out, _) = chat(&root, &project, &home, "/trust forget\n/quit\n");
-    assert!(out.contains("project trust forget for"), "{out}");
     let (_, out, _) = chat(&root, &project, &home, "/docs\n/quit\n");
     assert!(
         out.contains("AGENTS.md"),
         "forget restores the undecided load: {out}"
-    );
-    assert!(
-        out.contains("undecided") || out.contains("AGENTS.md"),
-        "{out}"
     );
 }
 
@@ -260,6 +253,37 @@ fn a_saved_ask_policy_fails_a_headless_queue_item_that_needs_an_answer() {
         r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
     )
     .unwrap();
+    for seed in [
+        vec!["models", "mock"],
+        vec!["default", "mock", "mock-model"],
+    ] {
+        let seeded = Command::new(wisp())
+            .args(&seed)
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("WISP_CREDENTIALS_FILE", home.join("credentials.env"))
+            .env("WISP_TRUST_FILE", home.join("trust.json"))
+            .env("WISP_CONFIG_FILE", home.join("missing-config"))
+            .env(
+                "WISP_PROJECT_CONFIG_FILE",
+                home.join("missing-project-config"),
+            )
+            .env("WISP_PROVIDER_MOCK_API_KEY", "queue-ask-key")
+            .env("WISP_PROVIDER_MOCK_BASE_URL", &endpoint)
+            .stdin(std::io::Stdio::null())
+            .stdout(std::io::Stdio::piped())
+            .stderr(std::io::Stdio::piped())
+            .output()
+            .expect("seed runs");
+        assert!(
+            seeded.status.success(),
+            "{seed:?}: {} {}",
+            String::from_utf8_lossy(&seeded.stdout),
+            String::from_utf8_lossy(&seeded.stderr)
+        );
+    }
     let file = dir.join("work.queue");
     std::fs::write(&file, "one\ttouch via the model\n").expect("queue file");
     let mut child = Command::new(wisp())

@@ -1414,7 +1414,7 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                     usage();
                 }
             }
-            if let Err(error) = check_skills_trust(&root) {
+            if let Err(error) = check_skills_trust(Path::new(&root)) {
                 eprintln!("skills run refused: {error}");
                 std::process::exit(1);
             }

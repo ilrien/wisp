@@ -17065,6 +17065,12 @@ impl ChatSession {
     fn cmd_changes(&mut self, tail: &str) {
         match crate::repo::changes(&self.project_dir, tail) {
             Ok((title, patch)) => {
+                let edits = crate::recovery::review_marks(
+                    &self.root.join("segments"),
+                    self.agent_loop.session_id(),
+                    &self.project_dir,
+                );
+                let patch = crate::repo::attribute_changes(tail, &patch, &edits);
                 if self.fullscreen {
                     self.view.show_changes(title, &patch);
                 } else {

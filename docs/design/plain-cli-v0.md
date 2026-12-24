@@ -160,7 +160,13 @@ and binary markers produced by Git. Git review does not update the
 index. The fullscreen panel scrolls with the arrow and page keys,
 and Escape closes it. Large output has a truncation marker.
 `/diff` still opens session edit previews and compares the transcript
-to the journal.
+to the journal. `wisp changes [status|staged|unstaged] [path]` prints
+the same views outside a session, and `wisp review [path]` prints
+unstaged changes. In a session, `/changes` marks paths and files that
+have a verified recovery receipt in the current session with
+`[agent-edit] <call-id>`, and says whether the recorded lines still
+match the current file. Unrecorded edits, shell side effects, and
+other tools remain unlabelled.
 
 `wisp review --model [staged|unstaged] [path]` and
 `/review --model [staged|unstaged] [path]` send the selected diff to the

@@ -186,6 +186,258 @@ pub(crate) fn changes(project: &Path, tail: &str) -> Result<(&'static str, Strin
     Ok((title, text))
 }
 
+/// Adds session attribution markers to a rendered working-tree view.
+///
+/// Only paths with a verified recovery receipt in this session are labelled;
+/// lines and files the receipts do not cover stay unlabelled.
+pub(crate) fn attribute_changes(
+    tail: &str,
+    text: &str,
+    edits: &[crate::recovery::RecordedEdit],
+) -> String {
+    if edits.is_empty() {
+        return text.to_string();
+    }
+    let mode = tail
+        .split_once(char::is_whitespace)
+        .map_or(tail, |(mode, _)| mode);
+    if mode.is_empty() || mode == "status" {
+        attribute_status(text, edits)
+    } else {
+        attribute_diff(text, edits)
+    }
+}
+
+fn attribute_status(text: &str, edits: &[crate::recovery::RecordedEdit]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut marked = false;
+    for line in text.lines() {
+        let calls = status_line_calls(line, edits);
+        if calls.is_empty() {
+            lines.push(line.to_string());
+        } else {
+            marked = true;
+            lines.push(format!("{line}  [agent-edit] {}", calls.join(", ")));
+        }
+    }
+    if marked {
+        if let Some(legend) = lines.iter_mut().find(|line| line.starts_with("X = staged")) {
+            legend.push_str(" · [agent-edit] = recorded recovery edit in this session");
+        } else {
+            lines.push("[agent-edit] = recorded recovery edit in this session".into());
+        }
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn status_line_calls(line: &str, edits: &[crate::recovery::RecordedEdit]) -> Vec<String> {
+    let bytes = line.as_bytes();
+    if line.starts_with("## ") || bytes.len() < 4 || bytes[2] != b' ' || bytes[0] == b'#' {
+        return Vec::new();
+    }
+    let Some(rest) = line.get(3..) else {
+        return Vec::new();
+    };
+    let paths = status_paths(rest);
+    let mut calls = Vec::new();
+    for edit in edits {
+        if paths.iter().any(|path| path == &edit.path) && !calls.contains(&edit.call) {
+            calls.push(edit.call.clone());
+        }
+    }
+    calls
+}
+
+fn status_paths(rest: &str) -> Vec<String> {
+    let (left, right) = match unquoted_arrow(rest) {
+        Some(at) => (&rest[..at], Some(rest[at + 4..].trim_start())),
+        None => (rest, None),
+    };
+    let mut paths = Vec::new();
+    for token in [Some(left), right].into_iter().flatten() {
+        if let Some(path) = unquote_path(token.trim()) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+fn unquoted_arrow(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if quoted && *byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if *byte == b'"' {
+            quoted = !quoted;
+            continue;
+        }
+        if !quoted && *byte == b' ' && text[index..].starts_with(" -> ") {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn unquote_path(token: &str) -> Option<String> {
+    let Some(inner) = token
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return (!token.is_empty()).then(|| token.to_string());
+    };
+    let input = inner.as_bytes();
+    let mut bytes = Vec::with_capacity(input.len());
+    let mut index = 0;
+    while index < input.len() {
+        let byte = input[index];
+        if byte != b'\\' {
+            bytes.push(byte);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let escaped = *input.get(index)?;
+        index += 1;
+        match escaped {
+            b'\\' => bytes.push(b'\\'),
+            b'"' => bytes.push(b'"'),
+            b'n' => bytes.push(b'\n'),
+            b't' => bytes.push(b'\t'),
+            b'r' => bytes.push(b'\r'),
+            b'a' => bytes.push(0x07),
+            b'b' => bytes.push(0x08),
+            b'f' => bytes.push(0x0c),
+            b'v' => bytes.push(0x0b),
+            b'0'..=b'7' => {
+                let mut value = u32::from(escaped - b'0');
+                for _ in 0..2 {
+                    let next = *input.get(index)?;
+                    if !(b'0'..=b'7').contains(&next) {
+                        return None;
+                    }
+                    value = value * 8 + u32::from(next - b'0');
+                    index += 1;
+                }
+                bytes.push(u8::try_from(value).ok()?);
+            }
+            _ => return None,
+        }
+    }
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|path| !path.is_empty())
+}
+
+fn attribute_diff(text: &str, edits: &[crate::recovery::RecordedEdit]) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some(first) = lines
+        .iter()
+        .position(|line| line.starts_with("diff --git "))
+    else {
+        return text.to_string();
+    };
+    let mut starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("diff --git "))
+        .map(|(index, _)| index)
+        .collect();
+    starts.push(lines.len());
+    let mut out = String::with_capacity(text.len());
+    for line in &lines[..first] {
+        out.push_str(line);
+    }
+    for pair in starts.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        let section = &lines[start..end];
+        let paths = diff_section_paths(section);
+        let matching: Vec<&crate::recovery::RecordedEdit> = edits
+            .iter()
+            .filter(|edit| paths.iter().any(|path| path == &edit.path))
+            .collect();
+        out.push_str(lines[start]);
+        if !lines[start].ends_with('\n') {
+            out.push('\n');
+        }
+        for edit in matching {
+            out.push_str(&diff_marker(edit));
+            out.push('\n');
+        }
+        for line in &lines[start + 1..end] {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn diff_marker(edit: &crate::recovery::RecordedEdit) -> String {
+    match edit.lines {
+        Some((start, end)) if start == end => format!(
+            "[agent-edit] {}: recorded line {start} present in current file",
+            edit.call
+        ),
+        Some((start, end)) => format!(
+            "[agent-edit] {}: recorded lines {start}-{end} present in current file",
+            edit.call
+        ),
+        None => format!(
+            "[agent-edit] {}: recorded edit lines changed or missing in current file",
+            edit.call
+        ),
+    }
+}
+
+fn diff_section_paths(section: &[&str]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for raw in section {
+        let line = raw.trim_end_matches('\n');
+        for prefix in ["--- ", "+++ "] {
+            push_diff_path(&mut paths, line, prefix, true);
+        }
+        for prefix in ["rename from ", "rename to ", "copy from ", "copy to "] {
+            push_diff_path(&mut paths, line, prefix, false);
+        }
+    }
+    paths
+}
+
+fn push_diff_path(paths: &mut Vec<String>, line: &str, prefix: &str, strip_side: bool) {
+    let Some(value) = line.strip_prefix(prefix) else {
+        return;
+    };
+    let value = value.strip_suffix('\t').unwrap_or(value);
+    if value == "/dev/null" {
+        return;
+    }
+    let Some(value) = unquote_path(value) else {
+        return;
+    };
+    let path = if strip_side {
+        value
+            .as_str()
+            .strip_prefix("a/")
+            .or_else(|| value.as_str().strip_prefix("b/"))
+            .unwrap_or(value.as_str())
+    } else {
+        value.as_str()
+    };
+    if !path.is_empty() && !paths.iter().any(|existing| existing == path) {
+        paths.push(path.to_string());
+    }
+}
+
 /// Search tracked and non-ignored untracked text in the current Git directory.
 pub(crate) fn search_text(
     project: &Path,
@@ -386,6 +638,149 @@ fn read_head(folder: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attribute_status_marks_only_recorded_paths_and_quoted_or_renamed_ones() {
+        use crate::recovery::RecordedEdit;
+        let text = concat!(
+            "## main\n",
+            " M \"note with spaces.txt\"\n",
+            "R  old.txt -> new.txt\n",
+            "?? user.txt\n",
+            "\n",
+            "X = staged · Y = unstaged · ?? = untracked · U = conflict",
+        );
+        let edits = [
+            RecordedEdit {
+                call: "call-1".into(),
+                path: "note with spaces.txt".into(),
+                lines: Some((1, 1)),
+            },
+            RecordedEdit {
+                call: "call-2".into(),
+                path: "new.txt".into(),
+                lines: None,
+            },
+        ];
+        let marked = attribute_changes("status", text, &edits);
+        assert!(
+            marked.contains("M \"note with spaces.txt\"  [agent-edit] call-1"),
+            "{marked}"
+        );
+        assert!(
+            marked.contains("R  old.txt -> new.txt  [agent-edit] call-2"),
+            "{marked}"
+        );
+        assert!(!marked.contains("?? user.txt  [agent-edit]"), "{marked}");
+        assert!(
+            marked.contains("X = staged · Y = unstaged · ?? = untracked · U = conflict · [agent-edit] = recorded recovery edit in this session"),
+            "{marked}"
+        );
+    }
+
+    #[test]
+    fn attribute_status_decodes_quoted_spaces_and_escaped_names() {
+        use crate::recovery::RecordedEdit;
+        let text = " M \"quote\\\"file.txt\"\n";
+        let edits = [RecordedEdit {
+            call: "call-1".into(),
+            path: "quote\"file.txt".into(),
+            lines: None,
+        }];
+        let marked = attribute_changes("", text, &edits);
+        assert!(marked.contains("[agent-edit] call-1"), "{marked}");
+    }
+
+    #[test]
+    fn attribute_diff_places_one_marker_after_each_recorded_file_header() {
+        use crate::recovery::RecordedEdit;
+        let patch = concat!(
+            "diff --git a/note.txt b/note.txt\n",
+            "index 1..2 100644\n",
+            "--- a/note.txt\n",
+            "+++ b/note.txt\n",
+            "@@ -1 +1 @@\n",
+            "-before\n",
+            "+after\n",
+            "diff --git a/other.txt b/other.txt\n",
+            "--- a/other.txt\n",
+            "+++ b/other.txt\n",
+            "@@ -1 +1 @@\n",
+            "-one\n",
+            "+two\n",
+        );
+        let edits = [
+            RecordedEdit {
+                call: "call-1".into(),
+                path: "note.txt".into(),
+                lines: Some((1, 1)),
+            },
+            RecordedEdit {
+                call: "call-2".into(),
+                path: "note.txt".into(),
+                lines: None,
+            },
+        ];
+        let marked = attribute_changes("unstaged", patch, &edits);
+        assert!(
+            marked.contains(concat!(
+                "diff --git a/note.txt b/note.txt\n",
+                "[agent-edit] call-1: recorded line 1 present in current file\n",
+                "[agent-edit] call-2: recorded edit lines changed or missing in current file\n",
+                "index 1..2 100644\n",
+            )),
+            "{marked}"
+        );
+        assert!(
+            marked.contains("diff --git a/other.txt b/other.txt\n--- a/other.txt\n"),
+            "unrelated file header stays unmarked: {marked}"
+        );
+        assert_eq!(marked.matches("[agent-edit]").count(), 2, "{marked}");
+        assert_eq!(marked.matches("[agent-edit] call-1").count(), 1, "{marked}");
+    }
+
+    #[test]
+    fn attribute_diff_matches_quoted_and_renamed_section_paths() {
+        use crate::recovery::RecordedEdit;
+        let patch = concat!(
+            "diff --git \"a/quote\\\"file.txt\" \"b/quote\\\"file.txt\"\n",
+            "--- \"a/quote\\\"file.txt\"\n",
+            "+++ \"b/quote\\\"file.txt\"\n",
+            "@@ -1 +1 @@\n",
+            "-a\n",
+            "+b\n",
+            "diff --git a/old name.txt b/new name.txt\n",
+            "similarity index 100%\n",
+            "rename from old name.txt\n",
+            "rename to new name.txt\n",
+        );
+        let edits = [
+            RecordedEdit {
+                call: "call-1".into(),
+                path: "quote\"file.txt".into(),
+                lines: Some((1, 1)),
+            },
+            RecordedEdit {
+                call: "call-2".into(),
+                path: "new name.txt".into(),
+                lines: Some((1, 1)),
+            },
+        ];
+        let marked = attribute_changes("staged", patch, &edits);
+        assert!(marked.contains("[agent-edit] call-1"), "{marked}");
+        assert!(marked.contains("[agent-edit] call-2"), "{marked}");
+    }
+
+    #[test]
+    fn attribute_changes_leaves_text_untouched_without_receipts() {
+        let text = " M note.txt\n";
+        assert_eq!(attribute_changes("status", text, &[]), text);
+        assert_eq!(
+            attribute_changes("unstaged", text, &[]),
+            text,
+            "without receipts the diff is returned byte-for-byte"
+        );
+    }
 
     #[test]
     fn review_locations_follow_the_destination_path_and_new_hunk_range() {

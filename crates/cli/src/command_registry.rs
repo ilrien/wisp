@@ -1132,7 +1132,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandCategory::Coding,
             CommandSurface::Both,
             "inspect project changes or ask the active model to review a diff",
-            "wisp review [path] | /changes [status|staged|unstaged] [path] | /review --model [staged|unstaged] [path]",
+            "wisp changes [status|staged|unstaged] [path] | wisp review [path] | /changes [status|staged|unstaged] [path] | /review --model [staged|unstaged] [path] | wisp review --model [staged|unstaged] [path]",
         ),
         spec(
             CommandId::Recover,

@@ -626,7 +626,8 @@ fn main() {
         }
         CommandId::Changes => {
             let rest: Vec<String> = args.collect();
-            run_review(&rest);
+            let invoked = argv.first().map(String::as_str).unwrap_or("");
+            run_changes_or_review(invoked, &rest);
         }
         CommandId::Models => {
             let rest: Vec<String> = args.collect();
@@ -779,55 +780,101 @@ fn main() {
     }
 }
 
-fn run_review(args: &[String]) {
-    const USAGE: &str = "usage: wisp review [path] | wisp review --model [staged|unstaged] [path]";
+fn run_changes_or_review(invoked: &str, args: &[String]) {
+    const REVIEW_USAGE: &str =
+        "usage: wisp review [path] | wisp review --model [staged|unstaged] [path]";
+    const CHANGES_USAGE: &str = "usage: wisp changes [status|staged|unstaged] [path]";
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
-        println!("{USAGE}");
+        println!(
+            "{}",
+            if invoked == "review" {
+                REVIEW_USAGE
+            } else {
+                CHANGES_USAGE
+            }
+        );
         return;
     }
-    if let [flag, selection @ ..] = args {
-        if flag == "--model" {
-            if selection
-                .first()
-                .is_some_and(|word| !matches!(word.as_str(), "staged" | "unstaged"))
-                || selection.len() > 2
-            {
-                eprintln!("usage: wisp review --model [staged|unstaged] [path]");
-                std::process::exit(2);
-            }
-            run_exec(
-                Path::new(".wisp-chat"),
-                session::SandboxLevel::Off,
-                None,
-                ExecFormat::Text,
-                false,
-                None,
-                None,
-                &format!("/review --model {}", selection.join(" ")),
-            );
-            return;
+    if args.first().is_some_and(|arg| arg == "--model") {
+        let selection = &args[1..];
+        if selection
+            .first()
+            .is_some_and(|word| !matches!(word.as_str(), "staged" | "unstaged"))
+            || selection.iter().any(|word| word.contains(['\n', '\r']))
+        {
+            eprintln!("usage: wisp review --model [staged|unstaged] [path]");
+            std::process::exit(2);
         }
+        run_exec(
+            Path::new(".wisp-chat"),
+            session::SandboxLevel::Off,
+            None,
+            ExecFormat::Text,
+            false,
+            None,
+            None,
+            &format!("/review --model {}", selection.join(" ")),
+        );
+        return;
     }
-    if args.len() > 1 || args.iter().any(|arg| arg.starts_with('-')) {
-        eprintln!("{USAGE}");
+    if invoked == "review" {
+        let (path_args, literal) = match args.first() {
+            Some(first) if first == "--" => (&args[1..], true),
+            _ => (args, false),
+        };
+        if (!literal && path_args.iter().any(|arg| arg.starts_with('-')))
+            || path_args.iter().any(|arg| arg.contains(['\n', '\r']))
+        {
+            eprintln!("{REVIEW_USAGE}");
+            std::process::exit(2);
+        }
+        let path = path_args.join(" ");
+        let tail = if path.is_empty() {
+            "unstaged".to_string()
+        } else {
+            format!("unstaged {path}")
+        };
+        print_changes("wisp review", &tail);
+        return;
+    }
+    let (mode, path_args): (&str, &[String]) = match args.split_first() {
+        None => ("status", &[]),
+        Some((mode, rest)) if matches!(mode.as_str(), "status" | "staged" | "unstaged") => {
+            (mode.as_str(), rest)
+        }
+        Some(_) => {
+            eprintln!("{CHANGES_USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let path_args = match path_args.split_first() {
+        Some((first, rest)) if first == "--" => rest,
+        _ => path_args,
+    };
+    if path_args.iter().any(|arg| arg.contains(['\n', '\r'])) {
+        eprintln!("{CHANGES_USAGE}");
         std::process::exit(2);
     }
-    let path = args.first().map(String::as_str).unwrap_or("");
+    let path = path_args.join(" ");
     let tail = if path.is_empty() {
-        "unstaged".to_string()
+        mode.to_string()
     } else {
-        format!("unstaged {path}")
+        format!("{mode} {path}")
     };
+    print_changes("wisp changes", &tail);
+}
+
+fn print_changes(label: &str, tail: &str) {
     match crate::repo::changes(
         &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-        &tail,
+        tail,
     ) {
         Ok((title, patch)) => {
             println!("{title}");
             println!("{patch}");
         }
         Err(error) => {
-            eprintln!("wisp review: {error}");
+            eprintln!("{label}: {error}");
             std::process::exit(1);
         }
     }

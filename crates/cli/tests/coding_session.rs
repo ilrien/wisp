@@ -251,6 +251,316 @@ fn a_direct_edit_is_recoverable_after_reopen_without_touching_the_index() {
     assert_eq!(fs::read(project.join(".git/index")).unwrap(), index);
 }
 
+#[test]
+fn selective_recovery_chooses_among_recorded_edits_and_keeps_later_work() {
+    ensure_loadout_binaries();
+    let temp = TempDir::new("wisp-recover-selection");
+    let project = temp.path();
+    let root = project.join("session");
+    let home = project.join("home");
+    fs::create_dir(&home).unwrap();
+    let note = project.join("note.txt");
+    let other = project.join("other.txt");
+    fs::write(&note, "one\ntwo\nthree\n").unwrap();
+    fs::write(&other, "alpha\nbeta\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(project)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_success("Git fixture", &output);
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "note.txt"]);
+    let index = fs::read(project.join(".git/index")).unwrap();
+    let attempt = |line: &str| {
+        Command::new(WISP_BIN)
+            .current_dir(project)
+            .env_clear()
+            .env("HOME", &home)
+            .env(
+                "RUSTUP_HOME",
+                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env(
+                "CARGO_HOME",
+                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .args(["exec", "--session-root", root.to_str().unwrap(), "--", line])
+            .output()
+            .unwrap()
+    };
+    let run = |line: &str| {
+        let output = attempt(line);
+        assert_success(line, &output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run("/edit note.txt :: one :: ONE");
+    run("/edit note.txt :: two\\nthree :: TWO\\nTHREE");
+    run("/edit other.txt :: alpha :: ALPHA");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "ONE\nTWO\nTHREE\n");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "ALPHA\nbeta\n");
+
+    let listed = run("/recover");
+    assert!(listed.contains("call-3  other.txt"), "{listed}");
+    assert!(listed.contains("call-2  note.txt"), "{listed}");
+    assert!(listed.contains("call-1  note.txt"), "{listed}");
+    let position = |needle: &str| listed.find(needle).unwrap();
+    assert!(position("call-3  other.txt") < position("call-2  note.txt"));
+    assert!(position("call-2  note.txt") < position("call-1  note.txt"));
+
+    let preview = run("/recover preview call-2");
+    assert!(preview.contains("-TWO"), "{preview}");
+    assert!(preview.contains("-THREE"), "{preview}");
+    assert!(preview.contains("+two"), "{preview}");
+    assert!(preview.contains("+three"), "{preview}");
+    assert!(
+        preview.contains("Apply with /recover apply call-2"),
+        "{preview}"
+    );
+
+    fs::write(&note, "ONE\nTWO\nTHREE\nuser later\n").unwrap();
+    let untracked = project.join("operator.txt");
+    fs::write(&untracked, "untracked work\n").unwrap();
+    run("/recover apply call-2");
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        "ONE\ntwo\nthree\nuser later\n"
+    );
+    assert_eq!(fs::read(project.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read_to_string(&other).unwrap(), "ALPHA\nbeta\n");
+    assert_eq!(fs::read_to_string(&untracked).unwrap(), "untracked work\n");
+
+    let overlap = attempt("/recover apply call-2");
+    assert!(!overlap.status.success(), "{overlap:?}");
+    assert!(
+        String::from_utf8_lossy(&overlap.stderr).contains("Edited lines have changed"),
+        "{overlap:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        "ONE\ntwo\nthree\nuser later\n"
+    );
+
+    run("/recover apply call-1");
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        "one\ntwo\nthree\nuser later\n"
+    );
+    run("/recover apply call-3");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "alpha\nbeta\n");
+    assert_eq!(fs::read(project.join(".git/index")).unwrap(), index);
+
+    let unknown = attempt("/recover preview missing");
+    assert!(!unknown.status.success(), "{unknown:?}");
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("No recoverable edit with that call ID"),
+        "{unknown:?}"
+    );
+    let usage = attempt("/recover preview");
+    assert!(!usage.status.success(), "{usage:?}");
+    assert!(
+        String::from_utf8_lossy(&usage.stderr)
+            .contains("Usage: /recover [preview|apply <call-id>]"),
+        "{usage:?}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn model_review_selects_staged_unstaged_and_literal_spaced_paths() {
+    ensure_loadout_binaries();
+    let temp = TempDir::new("wisp-review-selection");
+    let project = temp.path().join("project");
+    let session_root = temp.path().join("session");
+    let home = temp.path().join("home");
+    let credentials = temp.path().join("credentials.json");
+    let catalog = temp.path().join("catalog-mock.json");
+    let config = temp.path().join("config.toml");
+    let trust = temp.path().join("trust");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(&credentials, "").unwrap();
+    fs::write(
+        &catalog,
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
+    fs::write(&config, "").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&project)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_success("Git fixture", &output);
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    fs::write(project.join("note with spaces.txt"), "base\n").unwrap();
+    fs::write(project.join("other.txt"), "other base\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    fs::write(project.join("note with spaces.txt"), "staged\n").unwrap();
+    git(&["add", "note with spaces.txt"]);
+    fs::write(project.join("note with spaces.txt"), "working\n").unwrap();
+    fs::write(project.join("other.txt"), "other working\n").unwrap();
+    fs::write(project.join("untracked.txt"), "untracked secret\n").unwrap();
+    fs::write(project.join("staged-other.txt"), "staged other\n").unwrap();
+    git(&["add", "staged-other.txt"]);
+    let index = fs::read(project.join(".git/index")).unwrap();
+
+    let responses = vec![
+        text_response(
+            r#"[{"path":"note with spaces.txt","line":1,"message":"Staged review finding."}]"#,
+        ),
+        text_response(
+            r#"[{"path":"note with spaces.txt","line":1,"message":"Unstaged review finding."}]"#,
+        ),
+        text_response(r#"[{"path":"other.txt","line":1,"message":"Default review finding."}]"#),
+    ];
+    let (base_url, requests, server) = start_fixture_server(responses);
+    let staged = run_wisp(
+        &project,
+        &home,
+        &credentials,
+        &config,
+        &trust,
+        &base_url,
+        &["review", "--model", "staged", "note", "with", "spaces.txt"],
+    );
+    assert_success("model review of staged spaced path", &staged);
+    let staged_text = String::from_utf8_lossy(&staged.stdout);
+    assert!(
+        staged_text.contains("Review of staged changes against HEAD"),
+        "{staged_text}"
+    );
+    assert!(
+        staged_text.contains("note with spaces.txt:1: Staged review finding."),
+        "{staged_text}"
+    );
+
+    let unstaged = run_wisp(
+        &project,
+        &home,
+        &credentials,
+        &config,
+        &trust,
+        &base_url,
+        &[
+            "exec",
+            session_root.to_str().unwrap(),
+            "--",
+            "/review --model unstaged note with spaces.txt",
+        ],
+    );
+    assert_success("model review of unstaged spaced path", &unstaged);
+    let unstaged_text = String::from_utf8_lossy(&unstaged.stdout);
+    assert!(
+        unstaged_text.contains("Review of unstaged changes against the index"),
+        "{unstaged_text}"
+    );
+    assert!(
+        unstaged_text.contains("note with spaces.txt:1: Unstaged review finding."),
+        "{unstaged_text}"
+    );
+
+    let default = run_wisp(
+        &project,
+        &home,
+        &credentials,
+        &config,
+        &trust,
+        &base_url,
+        &[
+            "exec",
+            session_root.to_str().unwrap(),
+            "--",
+            "/review --model",
+        ],
+    );
+    assert_success("model review defaulting to unstaged changes", &default);
+    let default_text = String::from_utf8_lossy(&default.stdout);
+    assert!(
+        default_text.contains("Review of unstaged changes against the index"),
+        "{default_text}"
+    );
+    assert!(
+        default_text.contains("other.txt:1: Default review finding."),
+        "{default_text}"
+    );
+
+    server.join().unwrap().unwrap();
+    let requests: Vec<String> = requests.try_iter().collect();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[0].contains("+++ b/note with spaces.txt"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[0].contains("-base") && requests[0].contains("+staged"),
+        "{}",
+        requests[0]
+    );
+    for excluded in [
+        "+working",
+        "other working",
+        "untracked secret",
+        "staged other",
+    ] {
+        assert!(!requests[0].contains(excluded), "{}", requests[0]);
+    }
+    assert!(
+        requests[1].contains("-staged") && requests[1].contains("+working"),
+        "{}",
+        requests[1]
+    );
+    for excluded in ["+staged", "base", "other working", "untracked secret"] {
+        assert!(!requests[1].contains(excluded), "{}", requests[1]);
+    }
+    assert!(
+        requests[2].contains("+++ b/note with spaces.txt")
+            && requests[2].contains("+++ b/other.txt"),
+        "{}",
+        requests[2]
+    );
+    for excluded in ["-base", "+base", "untracked secret", "staged other"] {
+        assert!(!requests[2].contains(excluded), "{}", requests[2]);
+    }
+    assert_eq!(fs::read(project.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        fs::read_to_string(project.join("note with spaces.txt")).unwrap(),
+        "working\n"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("other.txt")).unwrap(),
+        "other working\n"
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("untracked.txt")).unwrap(),
+        "untracked secret\n"
+    );
+}
+
 fn coding_journey(binary: &Path) {
     let temp = TempDir::new("wisp-coding-session");
     let project = temp.path().join("project");
@@ -517,6 +827,20 @@ fn coding_journey(binary: &Path) {
     let listed = recover("/recover");
     assert_success("list verified edits after reopen", &listed);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("call-edit-1  note.txt"));
+    #[cfg(unix)]
+    {
+        let status = recover("/changes");
+        assert_success("working-tree status after reopen", &status);
+        let status = String::from_utf8_lossy(&status.stdout);
+        assert!(status.contains("[agent-edit] call-edit-1"), "{status}");
+        let review = recover("/changes unstaged note.txt");
+        assert_success("working-tree review after reopen", &review);
+        let review = String::from_utf8_lossy(&review.stdout);
+        assert!(
+            review.contains("[agent-edit] call-edit-1: recorded line 1 present in current file"),
+            "{review}"
+        );
+    }
     let patch = recover("/recover preview call-edit-1");
     assert_success("preview a journaled inverse", &patch);
     assert!(

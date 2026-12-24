@@ -19,6 +19,16 @@ pub(crate) struct EditProbe {
     predicted: String,
 }
 
+/// A recorded edit's attribution for a working-tree review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordedEdit {
+    pub call: String,
+    pub path: String,
+    /// 1-based inclusive line range in the current working file while the
+    /// recorded post-edit lines still match it uniquely on line boundaries.
+    pub lines: Option<(usize, usize)>,
+}
+
 impl EditProbe {
     pub(crate) fn capture(root: &Path, call: &str, args: &[u8]) -> Option<Self> {
         let fields = provider::parse_json(args).ok()?;
@@ -188,12 +198,25 @@ pub(crate) fn read(
     session: &corelib::SessionId,
     selection: Option<&str>,
 ) -> Result<VecDeque<EditReceipt>, String> {
+    collect(segments, session, selection, true)
+}
+
+fn collect(
+    segments: &Path,
+    session: &corelib::SessionId,
+    selection: Option<&str>,
+    reject_torn_tail: bool,
+) -> Result<VecDeque<EditReceipt>, String> {
     use corelib::journal::ReplayItem;
     let mut edits = VecDeque::new();
     let mut torn_tail = false;
     corelib::segments::replay_session_dir(segments, session, |item| {
         match item {
-            ReplayItem::RecoveredTail(_) => torn_tail = true,
+            ReplayItem::RecoveredTail(_) => {
+                if reject_torn_tail {
+                    torn_tail = true;
+                }
+            }
             ReplayItem::Record(record) => {
                 let event = record.event();
                 if event.kind == corelib::EventKind::Custom {
@@ -223,6 +246,56 @@ pub(crate) fn read(
     Ok(edits)
 }
 
+fn line_range(text: &str, needle: &str) -> Option<(usize, usize)> {
+    let at = unique_match(text, needle)?;
+    let end = at + needle.len();
+    if (at > 0 && text.as_bytes()[at - 1] != b'\n')
+        || (!needle.ends_with('\n') && end != text.len())
+    {
+        return None;
+    }
+    let start = text[..at].bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let count =
+        needle.bytes().filter(|byte| *byte == b'\n').count() + usize::from(!needle.ends_with('\n'));
+    Some((start, start + count.saturating_sub(1)))
+}
+
+/// Resolves recorded receipts to current working-file line ranges.
+pub(crate) fn recorded_edits(project: &Path, receipts: &[EditReceipt]) -> Vec<RecordedEdit> {
+    let Ok(root) = project.canonicalize() else {
+        return Vec::new();
+    };
+    receipts
+        .iter()
+        .filter(|receipt| Path::new(&receipt.root) == root.as_path())
+        .map(|receipt| {
+            let lines = local_file(&root, &receipt.path)
+                .ok()
+                .and_then(|path| read_text(&root, &path).ok())
+                .and_then(|current| line_range(&current, &receipt.after));
+            RecordedEdit {
+                call: receipt.call.clone(),
+                path: receipt.path.clone(),
+                lines,
+            }
+        })
+        .collect()
+}
+
+/// Best-effort attribution for working-tree review. A torn journal tail keeps
+/// the receipts before it; an unreadable journal attributes nothing.
+pub(crate) fn review_marks(
+    segments: &Path,
+    session: &corelib::SessionId,
+    project: &Path,
+) -> Vec<RecordedEdit> {
+    let Ok(edits) = collect(segments, session, None, false) else {
+        return Vec::new();
+    };
+    let edits: Vec<EditReceipt> = edits.into_iter().collect();
+    recorded_edits(project, &edits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +313,69 @@ mod tests {
         assert_eq!(decoded.path, receipt.path);
         assert_eq!(decoded.before, receipt.before);
         assert_eq!(decoded.after, receipt.after);
+    }
+
+    #[test]
+    fn recorded_edits_match_whole_lines_only_once_and_only_in_this_project() {
+        let root = testsupport::scratch::scratch("wisp-edit-marks");
+        std::fs::write(root.join("note.txt"), "keep\ndup\ndup\nfirst\nsecond\n").unwrap();
+        let receipt = |root_path: &str, call: &str, after: &str| EditReceipt {
+            call: call.into(),
+            root: root_path.into(),
+            path: "note.txt".into(),
+            before: "before\n".into(),
+            after: after.into(),
+        };
+        let canonical = root.canonicalize().unwrap();
+        let canonical = canonical.to_str().unwrap();
+        let marks = recorded_edits(
+            root.as_path(),
+            &[
+                receipt(canonical, "call-1", "first\nsecond\n"),
+                receipt(canonical, "call-2", "missing\n"),
+                receipt(canonical, "call-3", "dup\n"),
+                receipt("/elsewhere", "call-4", "first\nsecond\n"),
+            ],
+        );
+        assert_eq!(marks.len(), 3);
+        assert_eq!(marks[0].call, "call-1");
+        assert_eq!(marks[0].lines, Some((4, 5)));
+        assert_eq!(marks[1].lines, None, "changed lines are not attributed");
+        assert_eq!(marks[2].lines, None, "ambiguous lines are not attributed");
+
+        std::fs::write(root.join("note.txt"), "keep\nfirst\nsecond\n").unwrap();
+        let boundary = recorded_edits(
+            root.as_path(),
+            &[receipt(canonical, "call-5", "first\nsecond\n")],
+        );
+        assert_eq!(boundary[0].lines, Some((2, 3)));
+    }
+
+    #[test]
+    fn line_range_requires_whole_line_boundaries() {
+        assert_eq!(line_range("a\nb\nc\n", "b\n"), Some((2, 2)));
+        assert_eq!(line_range("a\nb\nc\n", "b\nc\n"), Some((2, 3)));
+        assert_eq!(line_range("a\nb\nb\n", "b\n"), None);
+        assert_eq!(line_range("prefix b\nc\n", "b\n"), None);
+        assert_eq!(line_range("a\nb", "b"), Some((2, 2)));
+        assert_eq!(line_range("a\nb\nrest", "b"), None);
+    }
+
+    #[test]
+    fn inverse_refuses_a_receipt_from_a_different_project() {
+        let root = testsupport::scratch::scratch("wisp-edit-other-root");
+        std::fs::write(root.join("note.txt"), "after\n").unwrap();
+        let receipt = EditReceipt {
+            call: "call-1".into(),
+            root: "/different/project".into(),
+            path: "note.txt".into(),
+            before: "before\n".into(),
+            after: "after\n".into(),
+        };
+        assert!(receipt
+            .inverse(root.as_path())
+            .unwrap_err()
+            .contains("different project directory"));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 # Wisp local release packaging (EVE-43)
 
 Build native + WASM artifacts on the local machine. Nothing here
-touches the network (apart from the toolchain you already have)
-and nothing publishes or uploads.
+touches the network (apart from the toolchain you already have and
+the one-time fetch of the crates pinned by `Cargo.lock`) and nothing
+publishes or uploads.
 
 ## Quick start
 
@@ -31,9 +32,11 @@ crate). Its version probe is `wisp --version`.
 ## Reproducible builds
 
 1. Pinned toolchain: `rust-toolchain.toml` (currently 1.97.1).
-2. Vendored dependencies: `.cargo/config.toml` replaces
-   crates-io with `vendor/`; builds run `cargo build --locked
-   --offline`.
+2. Locked dependencies: `Cargo.lock` pins the crates.io closure.
+   Fetch it once per checkout with `cargo fetch --locked` and
+   `cargo fetch --locked --manifest-path
+   crates/wasmguestfixture/Cargo.toml`; builds run `cargo build
+   --locked --offline`.
 3. Deterministic tarballs: `--sort-name`, fixed owner/group,
    `--mtime` from `SOURCE_DATE_EPOCH` (default: `Cargo.lock`
    mtime).
@@ -61,8 +64,9 @@ export PATH="$HOME/.local/wisp/bin:$PATH"
 wisp plugin loadout
 ```
 
-The source installer uses Cargo with locked, offline resolution. It
-defaults to the release profile and accepts `--debug` for development.
+The source installer uses Cargo with locked, offline resolution after
+the pinned crates are fetched once per checkout. It defaults to the
+release profile and accepts `--debug` for development.
 The POSIX smoke test runs a loopback edit, shell verification, Git status,
 and session resume from both installed layouts.
 

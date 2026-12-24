@@ -5,7 +5,8 @@
 - Install headline is `cargo install --path` from a local
   checkout. No crates.io publication — the local-only policy
   stands. The headline channel must be verified from a clean
-  checkout, offline, with vendored deps.
+  checkout, offline, with the pinned crates fetched once from
+  crates.io beforehand.
 - Platform matrix: full smoke on Linux x86_64 here; macOS and
   Windows get runner scripts plus documented operator steps
   (hardware we don't have cannot be validated here, and the docs

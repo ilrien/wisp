@@ -7,7 +7,7 @@
 # `unwrap` by policy), so this runs a workspace check with
 # RUSTC_WORKSPACE_WRAPPER routing every workspace-member
 # compilation — libraries, binaries, and build scripts, but never
-# vendored dependencies — through clippy-driver at `--deny
+# registry dependencies — through clippy-driver at `--deny
 # warnings`. Cargo does not rebuild a build script merely because
 # the rustc wrapper changed, and the preceding `--lib --bins` gate
 # already compiled it with plain rustc, so each discovered script
@@ -33,7 +33,7 @@ build_scripts=()
 while IFS= read -r build; do
     [ -n "$build" ] || continue
     build_scripts+=("$build")
-done < <(find . -name build.rs -not -path './target/*' -not -path './vendor/*' -not -path './.git/*' | LC_ALL=C sort)
+done < <(find . -name build.rs -not -path './target/*' -not -path './.git/*' | LC_ALL=C sort)
 if [[ ${#build_scripts[@]} -eq 0 ]]; then
     echo 'clippy-build-scripts.sh: no build.rs discovered under the workspace; the build-script lint would prove nothing' >&2
     exit 2

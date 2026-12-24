@@ -13,15 +13,15 @@ bash scripts/verify.sh all             # fmt, check, clippy, test, msrv, lints
 bash scripts/test-gates.sh             # 21 negative gate-fixture cases
 ```
 
-All commands offline (`--locked`, vendored sources) except the
-pre-installed toolchains they invoke.
+All commands offline (`--locked`; the pinned crates are fetched from
+crates.io once beforehand) except the pre-installed toolchains they invoke.
 
 ## Build under test
 
 - Version `0.1.0`, profile `debug` (test default; `--release` is the human channel, same layout).
 - Toolchain 1.97.1, declared MSRV 1.95 (`rust-version`, `Cargo.toml`).
 - Lockfile v4, hash recorded in each bundle `manifest.json`.
-- Notices cover 200 vendored crates (`THIRD-PARTY-NOTICES`, generated offline).
+- Notices cover the locked crates.io dependency closure (`THIRD-PARTY-NOTICES`, generated offline).
 
 ## Surface update (2026-10-29, superseded 2026-11-12)
 

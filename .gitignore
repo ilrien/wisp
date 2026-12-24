@@ -140,8 +140,8 @@ web/games/wip/football-forever/docs/audit/
 !state/events/*.jsonl
 # --- corrections that MUST win over the managed block above ---
 # Gitignore is last-match-wins, and the managed block re-adds bare `build/`,
-# `dist/`, `gen/`, and `target/` patterns that also match vendored crate
-# sources and tracked build inputs. Re-state the correct rules last.
+# `dist/`, `gen/`, and `target/` patterns that also match tracked build
+# inputs. Re-state the correct rules last.
 #
 # `dist/loadout` is a build INPUT: wisp-cli embeds default.json via include_str!
 # and the M0 loadout gate reads both files, so a clean checkout cannot compile
@@ -158,20 +158,13 @@ dist/site/
 dist/site/**
 dist/loadout/*/
 
-# Cargo build output at any depth, except the vendored source directory.
+# Cargo build output at any depth.
 target/
-!vendor/cc/src/target/
-
-# The managed block's bare `build/` and `gen/` also match vendored crate
-# sources (vendor/object/src/build/, vendor/syn*/src/gen/, vendor/*/build/).
-# Those are tracked inputs, so re-include them after the block.
-!vendor/**/build/
-!vendor/**/gen/
 
 # Agent session exports and local harness state dropped at the repo
 # root — never shared, never build inputs. Root-anchored so they cannot
-# match tracked files elsewhere in the tree (dist/, vendor/). Placed
-# last so no managed-block negation re-includes them.
+# match tracked files elsewhere in the tree (dist/). Placed last so no
+# managed-block negation re-includes them.
 /.opencode/
 /conversation-*.txt
 /pi-session-*.html

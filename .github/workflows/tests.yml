@@ -35,6 +35,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-target-
 
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock', 'crates/wasmguestfixture/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Fetch locked crates from crates.io
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+
       - name: Run workspace tests
         run: |
           cargo test --workspace --offline --locked --no-fail-fast -- --test-threads=1 \

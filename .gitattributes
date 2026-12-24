@@ -115,9 +115,3 @@ flake.nix -filter
 rust-toolchain.toml -filter
 rustfmt.toml -filter
 state/events/*.jsonl -filter
-# --- vendored dependency sources are byte-exact inputs ---
-# Cargo verifies every vendored file against .cargo-checksum.json, so a
-# clean/smudge filter that rewrites them (for example the host's `secrets`
-# filter on *.pem) makes a fresh checkout fail to build. Exempt vendor/ so
-# checkout is byte-identical to the recorded checksums.
-vendor/** -filter -diff -merge

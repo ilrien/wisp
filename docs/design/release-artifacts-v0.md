@@ -35,19 +35,20 @@ build machine. `cargo install` remains a supported channel.
 License metadata lives in the workspace (`publish = false`, and every
 member inherits `license = "MIT"` from the root manifest, a
 fact the license gate refuses to let a member drop), so `dist/notices.sh` generates
-`THIRD-PARTY-NOTICES` from `vendor/*/Cargo.toml` (`name`,
-`version`, `license`) — fully offline, deterministic
-(sorted, pinned to the vendored closure). Wisp's own crates are
-listed separately as workspace sources. Any vendored crate
-missing a `license` field fails the script loudly instead of
+`THIRD-PARTY-NOTICES` from the cached crates.io `.crate` archives
+pinned by `Cargo.lock` plus the guest fixture lockfile (`name`,
+`version`, `license`) — fully offline once fetched, deterministic
+(sorted, pinned to the lockfile closure). Wisp's own crates are
+listed separately as workspace sources. Any pinned crate missing
+its archive or `license` field fails the script loudly instead of
 shipping a silent gap.
 
 ## Reproducibility
 
 - Pinned toolchain (`rust-toolchain.toml`, currently 1.97.1),
-  vendored sources (`.cargo/config.toml`
-  `replace-with = vendored-sources`), `--locked --offline`
-  builds.
+  crates pinned by `Cargo.lock` and fetched from crates.io once
+  (`cargo fetch --locked` plus the guest fixture lockfile), then
+  `--locked --offline` builds.
 - Tarballs are deterministic: `tar --sort-name
   --mtime="@$SOURCE_DATE_EPOCH"` (default epoch = `Cargo.lock`
   mtime), fixed owner/group. `dist/README.md` holds the
@@ -92,8 +93,8 @@ makes.
 2. Extracted `bin/wisp --version` prints the packaged version.
 3. The bundled `.wasm` starts with the component preamble
    (`\0asm` + component version bytes).
-4. `THIRD-PARTY-NOTICES` is non-empty and covers the vendored
-   closure count.
+4. `THIRD-PARTY-NOTICES` is non-empty and covers the locked
+   registry closure count.
 5. `bash dist/install-local.sh --debug <tmp>` succeeds and the
    installed `wisp --version` matches.
    The same loopback coding test runs from each installed layout,

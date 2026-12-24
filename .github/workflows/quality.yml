@@ -32,6 +32,10 @@ jobs:
       - name: Install tmux (pty smoke gate)
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Fetch locked crates from crates.io
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
       - name: Workspace quality gates
         run: timeout --kill-after=5s 5100s bash scripts/verify.sh
       - name: Failure propagation fixtures
@@ -76,6 +80,11 @@ jobs:
           # this command actually installs. `docs/development.md` states
           # the same rule for operators.
           brew install coreutils gnu-tar
+      - name: Fetch locked crates from crates.io
+        shell: bash
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
       - name: Beta smoke (macOS runner)
         shell: bash
         run: gtimeout --kill-after=5s 590s bash dist/runners/macos.sh "${{ runner.temp }}/wisp71-runner"
@@ -96,6 +105,14 @@ jobs:
           $ErrorActionPreference = "Stop"
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
           rustup toolchain install 1.95 --profile minimal
+      - name: Fetch locked crates from crates.io
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Beta smoke (Windows runner)
         shell: pwsh
         run: |

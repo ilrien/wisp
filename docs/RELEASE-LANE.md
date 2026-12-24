@@ -10,6 +10,6 @@ release:
 - the product's public website and its docs checks.
 
 Nothing else relaxes: no crates.io publishing, no remote registry, no network CI against external
-services until separately authorized. Release builds stay offline/locked/
-vendored as the workspace gates require; the signing and CDN steps wrap the built artifact, not a
-new distribution channel of this harness.
+services until separately authorized. Release builds stay locked/offline after the pinned crates
+are fetched from crates.io as the workspace gates require; the signing and CDN steps wrap the
+built artifact, not a new distribution channel of this harness.

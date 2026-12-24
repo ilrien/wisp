@@ -60,7 +60,7 @@ subagents = { path = "../subagents" }
 hooks = { path = "../hooks" }
 # Headless SIGINT for `wisp fanout`: the keyboard cancel path lived in
 # the retired TUI driver; the CLI's only signal need is the headless
-# stop flag, and `signal-hook` is the vendor-kept crate the lock file
+# stop flag, and `signal-hook` is the pinned crate the lock file
 # already points at. The handler raises the fan-out's local stop flag;
 # the supervision layer's `stop_fanout_watch` thread inside `fanout::run`
 # does the rest.

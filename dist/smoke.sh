@@ -55,19 +55,43 @@ magic="$(head -c 8 "$work/wasm-tmp/wisp-guest-fixture.wasm" | od -An -tx1 | tr -
 echo "smoke.sh: component preamble ok"
 
 echo "smoke.sh: notices coverage"
-# `ls` on a missing or empty vendor/ yields zero directories and the
-# pipeline status is `wc`'s, so the comparison below became trivially true:
-# the third-party notices check passed while proving nothing. The vendored
-# tree is a tracked build input (AGENTS.md), so its absence is a failure.
-[[ -d "$ROOT/vendor" ]] || { echo "smoke.sh: vendor/ is missing; notices coverage cannot be proven" >&2; exit 1; }
-vendored="$(ls -d "$ROOT"/vendor/*/ 2>/dev/null | wc -l)"
-[[ "$vendored" -gt 0 ]] || { echo "smoke.sh: vendor/ holds no crate directories" >&2; exit 1; }
+# A zero-count expectation (or a missing lockfile) would make the
+# comparison below trivially true: the third-party notices check would
+# pass while proving nothing. Both lockfiles pin the registry closure
+# the offline builds fetch, so an empty or unreadable lock is a failure.
+expected="$(python3 - "$ROOT/Cargo.lock" "$ROOT/crates/wasmguestfixture/Cargo.lock" <<'PY'
+import sys
+
+pins = set()
+for path in sys.argv[1:]:
+    name = version = None
+    registry = False
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if line == "[[package]]":
+                if name and version and registry:
+                    pins.add((name, version))
+                name = version = None
+                registry = False
+            elif line.startswith('name = "'):
+                name = line.split('"', 2)[1]
+            elif line.startswith('version = "'):
+                version = line.split('"', 2)[1]
+            elif line.startswith('source = "registry+'):
+                registry = True
+    if name and version and registry:
+        pins.add((name, version))
+print(len(pins))
+PY
+)"
+[[ "$expected" -gt 0 ]] || { echo "smoke.sh: lockfiles pin no registry crates; notices coverage cannot be proven" >&2; exit 1; }
 covered="$(grep -c -E '^[a-z0-9_-]+ +[0-9]' "$work/THIRD-PARTY-NOTICES" || true)"
-[[ "$covered" -ge "$vendored" ]] || {
-  echo "smoke.sh: notices cover $covered crates, vendor has $vendored" >&2
+[[ "$covered" -ge "$expected" ]] || {
+  echo "smoke.sh: notices cover $covered crates, lockfiles pin $expected registry crates" >&2
   exit 1
 }
-echo "smoke.sh: notices cover $covered vendored crates"
+echo "smoke.sh: notices cover $covered locked registry crates"
 
 echo "smoke.sh: cargo-install channel (debug profile for speed)"
 install_root="$work/install-root"

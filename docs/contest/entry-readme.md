@@ -189,7 +189,8 @@ repository.
 ## Try it
 
 ```sh
-cargo build --locked --offline -p cli       # Rust 1.95+, vendors everything
+cargo fetch --locked                        # download pinned crates from crates.io once
+cargo build --locked --offline -p cli       # Rust 1.95+
 ./target/debug/wisp login subq                    # store a SubQ key (0600, local)
 scripts/recall-demo.sh                           # measures a 3.6 MB session, calls nothing
 scripts/recall-demo.sh --live                    # same session, one Savant request

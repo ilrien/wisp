@@ -11,25 +11,33 @@ services, or external accounts are needed for gates.
 Provision toolchains explicitly before verification; the runner never installs them.
 The Rustup launcher may provision a missing pinned toolchain, so use an already
 provisioned machine for a strictly network-free run. Cargo gates use locked,
-offline resolution (formatting does not resolve dependencies). Currently all
-workspace packages are local. Future dependency additions must be deliberately
-fetched before offline verification; missing caches fail rather than skip checks.
-External dependencies are vendored (`vendor/` + `.cargo/config.toml` source
-replacement) so locked+offline gates — including the MSRV check on the 1.95
-floor — resolve identically on every toolchain. Registry surgery (add/update/precise) requires the vendor
-pointer disabled (`mv .cargo/config.toml aside`, mutate, `cargo fetch`,
-`cargo vendor`, prune prebuilt `lib/*.a|*.lib` from Windows-only crates with
-matching `.cargo-checksum.json` file-entry removal, restore config); never
-commit a `Cargo.lock` that the vendored tree cannot satisfy.
-After any blanket `cargo update`, re-apply the pinned versions below
-via `cargo update -p <crate> --precise <ver>`, then re-vendor.
+offline resolution (formatting does not resolve dependencies). External
+dependencies are pinned by `Cargo.lock` and downloaded from crates.io before
+the offline gates run:
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+```
+
+Run those once per checkout (CI runs them before its gates; the registry cache
+lives under `~/.cargo/registry`). Locked+offline gates — including the MSRV
+check on the 1.95 floor — then resolve the same pinned crates on every
+toolchain; missing caches fail rather than skip checks. Registry surgery
+(add/update/precise) is ordinary Cargo: mutate with `cargo update -p <crate>
+--precise <ver>` (or `cargo add`), run the fetches above, and commit the
+resulting `Cargo.lock`; never commit a lockfile the registry cache cannot
+satisfy under `--locked`. After any blanket `cargo update`, re-apply the
+pinned versions below via `cargo update -p <crate> --precise <ver>`, then
+re-fetch.
 `install` pulls `sha2 =0.10.9`
 (+ `block-buffer`, `crypto-common`, `digest`, `generic-array`,
-`typenum`, `version_check`; `cfg-if`/`cpufeatures` already vendored)
+`typenum`, `version_check`; `cfg-if`/`cpufeatures` already pinned)
 for manifest SHA-256 checksums; MSRV-clean per the msrv gate.
 The WASM guest fixture is workspace-excluded with its own lockfile at
 `crates/wasmguestfixture/Cargo.lock`; root `cargo update` and
-re-vendor commands do not cover it.
+re-fetch commands do not cover it — fetch it explicitly with the
+`--manifest-path` command above.
 
 ```sh
 # The outer bound must exceed the sum of the per-gate budgets: `verify.sh`
@@ -115,7 +123,7 @@ or absent timeout tooling fails closed. MSRV checks compilation, not full tests.
   `verify.sh` msrv gate on that MSRV toolchain — `cargo +1.95`, not the
   1.97.1 pin, so the floor is enforced independently of the pin: no
   post-1.95 language or library features, no new dependencies without
-  vendoring.
+  pinning them in `Cargo.lock` and fetching them for the offline gates.
 
 ## Retired and restored fullscreen surface
 
@@ -139,9 +147,9 @@ pre-change record.
 `crates/tui` is a workspace member again and `cli` depends on it
 behind the default-on `tui` feature, so `cargo build -p cli
 --no-default-features --offline` still yields a binary whose dependency
-graph contains no terminal crate. `docs/design/tui-return-v0.md` records
-the vendored-input audit: the restored lock's dependency graph is
-complete in `vendor/` for the offline build. Terminals
+graph contains no terminal crate. The restored lock's dependency graph
+is pinned in `Cargo.lock` and fetched from crates.io for the offline
+build. Terminals
 live in `crates/cli/src/tui.rs` and nowhere else in the CLI; the
 restored boundary gate fails on any terminal-crate use outside that module.
 

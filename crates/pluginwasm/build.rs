@@ -7,7 +7,7 @@
 //! load `OUT_DIR/wisp-guest-fixture.wasm` via `include_bytes!`, so
 //! `cargo test` alone reproduces the whole pipeline. The nested
 //! cargo runs in an isolated target dir with a scrubbed environment
-//! and offline vendored deps; any step fails loudly.
+//! and offline locked registry deps; any step fails loudly.
 
 use std::path::PathBuf;
 use std::process::Command;

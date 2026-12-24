@@ -12,13 +12,13 @@ belongs in this public repo. Read this before touching anything.
 - Branch `main` (maintainer handoff; consumer-specific content purged same day).
 - The harness: MIT, Copyright (c) 2026 ilrien — Rust coding-agent
   harness, 36 crates, workspace `0.1.0`, `publish = false`, pinned toolchain 1.97.1 / MSRV
-  1.95, edition 2021, offline locked vendored builds (`vendor/**` tracked, cargo verifies
-  checksums). README at repo root describes the product.
+  1.95, edition 2021, locked builds whose crates are pinned by `Cargo.lock` and fetched
+  from crates.io (`cargo fetch --locked` plus the guest fixture lockfile) before offline
+  builds; the `vendor/` tree was removed 2026-12-24. README at repo root describes the product.
 - Fork deltas carried so far: release-lane carve-out docs (`docs/RELEASE-LANE.md` + fork AGENTS
   note, narrow), danger-lane policy flag `ApprovalPolicy::with_danger_outranks_owner_allow`
   flag-gated default off, `Channel` trait skeleton in loop, `crates/channels`
-  (456 src lines, four conformance tests green 4/4), two vendor repairs (wit-bindgen-0.57.1
-  split beside 0.62 baseline, pruned baseline crates restored), clippy fix `bdfb3b0d`.
+  (456 src lines, four conformance tests green 4/4), clippy fix `bdfb3b0d`.
 - Untracked scratch in checkout root: `facts.json` — throwaway, **do not push** it.
 
 ## 2. Direction and open questions (settle with the owner, do not guess)
@@ -50,7 +50,7 @@ Open questions this agent must settle with the owner:
   `Co-authored-by:` trailer on its own — never write one by hand, never pass
   `-c user.name`/`--author`.
 - Fork gates: `bash scripts/verify.sh` (fmt, check, clippy `-D warnings`, test, msrv, lints) and
-  `bash scripts/test-gates.sh`; offline locked vendored builds; production `.expect("reason")`
+  `bash scripts/test-gates.sh`; offline locked builds (pinned crates fetched first); production `.expect("reason")`
   never `.unwrap()`; `unsafe_code = forbid` except core openpty test binding; every crate
   `[lints] workspace = true`; contracts-first conformance for new behavior.
 - Secrets: never a secret value on disk, in a log, in an event, or in a diff. Repo is public —

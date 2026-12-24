@@ -12,7 +12,11 @@ bash scripts/verify.sh      # fmt, check, clippy, test, msrv, lints
 bash scripts/test-gates.sh  # negative gate fixtures
 ```
 
-Rust 1.97.1 pinned, MSRV floor 1.95. Locked + offline builds only.
+Rust 1.97.1 pinned, MSRV floor 1.95. Locked + offline builds only:
+fetch the pinned crates from crates.io once per checkout
+(`cargo fetch --locked` plus
+`cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml`),
+then run the gates offline.
 Production code uses `.expect("reason")`, never `.unwrap()`
 (tests only). Every crate carries `[lints] workspace = true`,
 except `crates/corelib`, which restates the workspace lint tables
@@ -22,15 +26,22 @@ coverage so the restatement cannot drift.
 
 ## Tracked build inputs (do not let a tool "clean" these)
 
-`dist/` and `vendor/` hold **build inputs**, not build output, and a clean
-checkout cannot compile without them:
+`dist/` holds **build inputs**, not build output, and a clean checkout cannot
+compile without it:
 
 - `crates/cli` embeds `dist/loadout/default.json` via `include_str!`.
 - `crates/m0/tests/loadout_gate.rs` reads both `dist/loadout/` files.
 - `dist/*.sh` are the release, smoke, soak, and site scripts.
-- `vendor/**` is the vendored crate tree; cargo verifies every file against
-  `.cargo-checksum.json`, and `vendor/cc/src/target/`, `vendor/*/build/`, and
-  `vendor/syn*/src/gen/` are real crate sources.
+
+External crates are not tracked in the repository: `Cargo.lock` pins them and
+builds download them from crates.io. Fetch the pinned set once per checkout
+before offline verification (`~/.cargo/registry` is the cache); CI runs both
+fetches before its gates:
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+```
 
 Bare ignore patterns (`dist/`, `build/`, `gen/`, `target/`) match at any depth
 and will exclude them. Git also cannot re-include a file whose parent directory
@@ -48,12 +59,15 @@ bulk commit, or if these files look untracked, verify:
 
 ```sh
 git status --porcelain=v2                 # expect empty
-git ls-files --error-unmatch dist/loadout/default.json vendor/cc/src/target/llvm.rs
-git worktree add /tmp/cc HEAD && (cd /tmp/cc && cargo check -p cli --offline)
+git ls-files --error-unmatch dist/loadout/default.json
+git worktree add /tmp/cc HEAD &&
+  (cd /tmp/cc && cargo fetch --locked &&
+    cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml &&
+    cargo check -p cli --offline)
 ```
 
 If a strip event is reported (`🧹 removed N tracked excluded dir(s)`), restore
-with `git add -f dist/ vendor/**` and re-commit.
+with `git add -f dist/` and re-commit.
 
 
 ## Rules that bite

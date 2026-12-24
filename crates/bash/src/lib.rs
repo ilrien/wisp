@@ -575,7 +575,7 @@ fn kill_group_if_live(child: &SharedChild) -> bool {
 fn kill_group_if_live(child: &SharedChild) -> bool {
     // No group to signal; still report so the caller treats the
     // child as handled rather than falling through to the pid path.
-    let _ = lock_child(child);
+    drop(lock_child(child));
     true
 }
 

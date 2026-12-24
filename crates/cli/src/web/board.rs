@@ -5,7 +5,7 @@ use corelib::journal::ReplayItem;
 use provider::{parse_json, JVal};
 use std::fs::{File, OpenOptions};
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 
 const BAD: Failure = (400, "Invalid board action");
 const STALE: Failure = (409, "Board task changed or action unavailable");

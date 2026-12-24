@@ -16,6 +16,13 @@ fn fixture(name: &str) -> (testsupport::scratch::Scratch, std::path::PathBuf) {
     (scratch, creds)
 }
 
+/// The session root stays empty of fixture files: the journal owner
+/// refuses a root that carries foreign files, while the credential store
+/// and catalog cache live in its parent.
+fn session_root(dir: &Path) -> std::path::PathBuf {
+    dir.join("session")
+}
+
 fn wisp(dir: &Path, creds: &Path, args: &[&str], env: &[(&str, String)]) -> Output {
     let exe = env!("CARGO_BIN_EXE_wisp");
     let mut command = Command::new(exe);
@@ -48,7 +55,8 @@ fn wisp(dir: &Path, creds: &Path, args: &[&str], env: &[(&str, String)]) -> Outp
 }
 
 fn run_exec(dir: &Path, creds: &Path, provider: Option<(&str, &str)>, prompt: &str) -> Output {
-    let root = dir.to_str().expect("utf-8 scratch root");
+    let root = session_root(dir);
+    let root = root.to_str().expect("utf-8 scratch root");
     let mut args = vec!["exec", "--format", "final-json", "--session-root", root];
     if let Some((provider, model)) = provider {
         args.extend(["--provider", provider, "--model", model]);
@@ -76,7 +84,7 @@ fn string_field(value: &provider::JVal, name: &str) -> Option<String> {
 }
 
 fn journal_text(dir: &Path) -> String {
-    let segments = dir.join(".wisp-chat/segments");
+    let segments = session_root(dir).join(".wisp-chat/segments");
     let entries = std::fs::read_dir(&segments)
         .unwrap_or_else(|error| panic!("journal segments at {}: {error}", segments.display()));
     let mut text = String::new();
@@ -87,6 +95,22 @@ fn journal_text(dir: &Path) -> String {
         }
     }
     assert!(!text.is_empty(), "the run wrote a journal segment");
+    text
+}
+
+/// Journal text for runs that may fail before a session is opened.
+fn journal_text_if_any(dir: &Path) -> String {
+    let segments = session_root(dir).join(".wisp-chat/segments");
+    let Ok(entries) = std::fs::read_dir(&segments) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    for entry in entries.flatten() {
+        if entry.path().extension().is_some_and(|ext| ext == "wispj") {
+            let bytes = std::fs::read(entry.path()).expect("read journal segment");
+            text.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
     text
 }
 
@@ -460,7 +484,10 @@ fn failed_oauth_refresh_fails_loudly_without_clobbering_or_leaking_the_grant() {
     for token in [ACCESS, REFRESH] {
         assert!(!stdout.contains(token), "no token in stdout: {stdout}");
         assert!(!stderr.contains(token), "no token in stderr: {stderr}");
-        assert!(!journal_text(dir).contains(token), "no token in journal");
+        assert!(
+            !journal_text_if_any(dir).contains(token),
+            "no token in journal"
+        );
     }
     assert_eq!(
         std::fs::read(&creds).expect("credentials after exec"),

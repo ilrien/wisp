@@ -3443,6 +3443,7 @@ impl ChatSession {
     fn begin_turn(&mut self) {
         self.turn_cancel.reset();
         self.agent_loop.reset_cancel();
+        self.turn_provider_failure = None;
     }
 
     /// The session's live provider, and the compaction policy's share
@@ -4773,6 +4774,11 @@ pub(crate) struct ChatSession {
     /// claims a liveness a failure disproved. `None` means untested
     /// this process or freshly working — both honest.
     live_failure: Option<ProviderLiveness>,
+    /// The human failure line for a provider round that failed during the
+    /// current turn, so a headless or line turn settles as failed instead
+    /// of reading the transcript's failure line as a successful reply.
+    /// Cleared at the start of every turn and consumed by the turn outcome.
+    turn_provider_failure: Option<String>,
     offline_mode: OfflineMode,
     fullscreen: bool,
     pub(crate) theme_changed: bool,
@@ -5269,6 +5275,7 @@ impl ChatSession {
             live_handle: Rc::clone(&live_handle),
             providers,
             live_failure: None,
+            turn_provider_failure: None,
             offline_mode: OfflineMode::LegacyEcho,
             fullscreen: false,
             theme_changed: false,
@@ -6291,6 +6298,7 @@ impl ChatSession {
         };
         if let Some(reason) = self.turn_failure(first_line, first_call) {
             self.view.clear_banner();
+            self.turn_provider_failure = None;
             self.note_run_failure();
             return Err(reason);
         }
@@ -6318,8 +6326,15 @@ impl ChatSession {
         let waiting_on_tool = self.pending_tool.is_some()
             && self.calls.borrow().len() == first_call
             && self.view.banner().is_none();
-        if !waiting_on_tool && self.turn_failure(first_line, first_call).is_some() {
-            self.note_run_failure();
+        if !waiting_on_tool {
+            // The interactive surface reports the last dispatch: a turn
+            // that failed (including a provider failure) marks the run
+            // failed, and a later turn that answers clears it so a
+            // recovered session closes cleanly. The line surface keeps
+            // its own rule through `prompt_turn`.
+            let failed = self.turn_failure(first_line, first_call).is_some();
+            self.turn_provider_failure = None;
+            self.run_failed = failed;
         }
     }
 
@@ -6344,6 +6359,9 @@ impl ChatSession {
             None => None,
         };
         if let Some(reason) = banner {
+            return Some(reason);
+        }
+        if let Some(reason) = self.turn_provider_failure.clone() {
             return Some(reason);
         }
         // Never echo an earlier turn as this turn's result: the
@@ -6689,6 +6707,9 @@ impl ChatSession {
             };
             return Err(detail);
         }
+        if let Some(reason) = self.turn_provider_failure.take() {
+            return Err(reason);
+        }
         self.check_spend_cap()?;
         // Turns answer via assistant lines; slash reads (`/docs`,
         // bare `/model`) report via system lines. Assistant wins
@@ -6836,6 +6857,7 @@ impl ChatSession {
             // the status row carries the failure, this line carries
             // the fix.
             let human = provider_failure_line(&provider, liveness.class, &liveness.detail);
+            self.turn_provider_failure = Some(human.clone());
             self.view.push_provider_error(&human, &raw);
         }
         self.journal_provider_failure(&provider, liveness.class, &liveness.detail, &raw);

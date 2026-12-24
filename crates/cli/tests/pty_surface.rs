@@ -1806,10 +1806,12 @@ fn bare_wisp_recovers_from_provider_failures_without_losing_the_draft() {
             "removed-model",
             "rejected-key",
             "expired-oauth",
+            "rate-limited",
         ] {
             let removed = scenario == "removed-model";
             let rejected = scenario == "rejected-key";
             let oauth = scenario == "expired-oauth";
+            let rate_limited = scenario == "rate-limited";
             let provider = if rejected || oauth {
                 "openai"
             } else {
@@ -1843,19 +1845,16 @@ fn bare_wisp_recovers_from_provider_failures_without_losing_the_draft() {
             }
             let server = std::thread::spawn(move || {
                 let chat = "POST /v1/chat/completions";
-                for (index, method) in [
-                    if oauth {
-                        "POST /v1/token"
-                    } else if rejected {
-                        chat
-                    } else {
-                        "GET /v1/models"
-                    },
-                    chat,
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let requests: Vec<&str> = if rate_limited {
+                    vec![chat, chat, chat, chat]
+                } else if oauth {
+                    vec!["POST /v1/token", chat]
+                } else if rejected {
+                    vec![chat, chat]
+                } else {
+                    vec!["GET /v1/models", chat]
+                };
+                for (index, method) in requests.into_iter().enumerate() {
                     let deadline = Instant::now() + Duration::from_secs(45);
                     let mut stream = loop {
                         match listener.accept() {
@@ -1929,6 +1928,11 @@ fn bare_wisp_recovers_from_provider_failures_without_losing_the_draft() {
                             }
                         }
                         assert!(String::from_utf8_lossy(&bytes).contains("keep my draft"));
+                        if rate_limited && index < 3 {
+                            let body = r#"{"error":"rate limited"}"#;
+                            write!(stream, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                            continue;
+                        }
                         ("text/event-stream", concat!(
                             "data: {\"choices\":[{\"delta\":{\"content\":\"Recovery reply\"},\"finish_reason\":\"stop\"}]}\n\n",
                             "data: [DONE]\n\n"
@@ -1956,8 +1960,17 @@ fn bare_wisp_recovers_from_provider_failures_without_losing_the_draft() {
                 ]
             } else if oauth {
                 vec![Step::Type("keep my draft")]
-            } else {
+            } else if rate_limited {
                 vec![
+                    Step::Type("keep my draft"),
+                    Step::Press("Enter"),
+                    Step::Wait("rate limited"),
+                    Step::Wait("loopback/old-model"),
+                    Step::Press("Up"),
+                    Step::Wait("keep my draft"),
+                ]
+            } else {
+                let mut steps = vec![
                     Step::Type("keep my draft"),
                     Step::Press("C-l"),
                     Step::Wait("search models"),
@@ -1968,9 +1981,13 @@ fn bare_wisp_recovers_from_provider_failures_without_losing_the_draft() {
                     }),
                     Step::Resize(80, 24),
                     Step::Wait("search models"),
-                    Step::Press("Escape"),
-                    Step::Wait("keep my draft"),
-                ]
+                ];
+                if !removed {
+                    steps.push(Step::Wait("cached models (0m old)"));
+                    steps.push(Step::Wait("Refresh failed:"));
+                }
+                steps.extend([Step::Press("Escape"), Step::Wait("keep my draft")]);
+                steps
             };
             if removed {
                 script.extend([
@@ -2001,7 +2018,12 @@ fn bare_wisp_recovers_from_provider_failures_without_losing_the_draft() {
                         ),
                         (
                             "WISP_CATALOG_TTL_SECS",
-                            if rejected || oauth { "86400" } else { "0" }.into(),
+                            if rejected || oauth || rate_limited {
+                                "86400"
+                            } else {
+                                "0"
+                            }
+                            .into(),
                         ),
                     ],
                     teardown: Teardown::Leave,

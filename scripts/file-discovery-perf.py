@@ -59,16 +59,20 @@ def summary(samples):
 
 
 def clean_env(home, extra=None):
+    original_home = os.environ.get("HOME", "")
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": str(home / "missing-gitconfig"),
+        "RUSTUP_HOME": os.environ.get(
+            "RUSTUP_HOME", os.path.join(original_home, ".rustup")
+        ),
+        "CARGO_HOME": os.environ.get(
+            "CARGO_HOME", os.path.join(original_home, ".cargo")
+        ),
     }
-    for key in ("RUSTUP_HOME", "CARGO_HOME"):
-        if key in os.environ:
-            env[key] = os.environ[key]
     if extra:
         env.update(extra)
     return env
@@ -369,6 +373,7 @@ def measure_picker(binary, project, root, home, repeats):
     env = pty_env(root, home)
     samples = []
     for index in range(repeats):
+        shutil.rmtree(project / ".wisp-chat", ignore_errors=True)
         session = f"wisp-perf-picker-{index}-{os.getpid()}"
         start_pane(session, project, binary, env)
         try:
@@ -489,6 +494,7 @@ def main():
         launch = measure_cold_launch(binary, root, home, args.pty_repeats)
         keystroke = measure_keystrokes(binary, root, home, args.pty_repeats)
         pty_search = measure_pty_search(binary, project, root, home, args.pty_repeats)
+        shutil.rmtree(project / ".wisp-chat", ignore_errors=True)
         picker = measure_picker(binary, project, root, home, args.pty_repeats)
         replay = measure_replay(binary, root, home, min(3, args.pty_repeats))
 

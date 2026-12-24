@@ -42,8 +42,8 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
 
-      - name: Build debug CLI
-        run: cargo build --locked --offline -p cli --bin wisp
+      - name: Build debug CLI and coding companions
+        run: cargo build --locked --offline -p cli -p fs -p bash -p git --bins
 
       - name: Measure file discovery and picker latency
         run: python3 scripts/file-discovery-perf.py --binary target/debug/wisp

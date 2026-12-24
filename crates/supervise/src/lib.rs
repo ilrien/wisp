@@ -37,6 +37,11 @@ const PUMP_CHUNK_BYTES: usize = 8192;
 /// depends on it — cooperative children exit at once, stubborn ones
 /// never do).
 const GRACE_POLL_STEP: Duration = Duration::from_millis(1);
+/// Window between the cooperative cancel notification and the kill of
+/// a stopped call's child: long enough for the child to process the
+/// frame and group-kill its own in-flight descendants, short enough
+/// that a stop still settles promptly.
+const CANCEL_NOTIFY_GRACE: Duration = Duration::from_millis(500);
 /// Response-wait poll step: short enough that the caller can repaint
 /// and read the keyboard between polls, long enough that a chatty
 /// child does not spin the loop. The cadence Pi's loader ticks at,
@@ -911,6 +916,21 @@ impl Supervisor {
         }
     }
 
+    /// Best-effort cooperative cancel before a fatal stop kills the
+    /// child: plugins group-kill their own in-flight descendants on
+    /// `eve/cancel`, which a bare group kill of the child would orphan.
+    fn notify_cancel(&self, plugin: &PluginId, id: &str) -> bool {
+        let Some(running) = self.children.get(plugin) else {
+            return false;
+        };
+        let control = ChildControl {
+            plugin: plugin.clone(),
+            proc_: Arc::clone(&running.proc_),
+            stdin: running.stdin.clone(),
+        };
+        control.try_notify(cancel::CANCEL_EVENT, id.as_bytes())
+    }
+
     /// Completes a fatal call event: snapshots the bounded stderr tail
     /// first, then kills, reaps, and removes the entry.
     fn attach_stderr_and_remove(&mut self, plugin: &PluginId, error: FatalCall) -> SuperviseError {
@@ -943,6 +963,20 @@ impl Supervisor {
                 }
             }
             FatalCall::Cancelled { id } => {
+                // A stop wins before the kill: the plugin's in-flight
+                // call group-kills its own descendants on the
+                // cooperative cancel, and killing the child alone
+                // would orphan them (they sit in their own groups).
+                let proc = self
+                    .children
+                    .get(plugin)
+                    .map(|running| Arc::clone(&running.proc_));
+                let notified = self.notify_cancel(plugin, &id);
+                if notified {
+                    if let Some(proc) = &proc {
+                        let _ = wait_grace(proc, CANCEL_NOTIFY_GRACE);
+                    }
+                }
                 let _ = self.remove_and_reap(plugin);
                 SuperviseError::CallCancelled {
                     plugin: plugin.clone(),

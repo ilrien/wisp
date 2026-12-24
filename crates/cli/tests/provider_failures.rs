@@ -110,7 +110,7 @@ impl Reply {
             status: 200,
             content_type: "text/event-stream",
             body: format!(
-                "data: {{"choices":[{{"delta":{{"content":"{text}"}},"finish_reason":"stop"}}]}}\n\ndata: [DONE]\n\n"
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
             ),
         }
     }

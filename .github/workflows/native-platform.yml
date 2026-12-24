@@ -1,0 +1,129 @@
+name: Native platform evidence
+
+# Manual native-host validation. Records what genuinely works on each
+# advertised or candidate host: package/install, coding smoke, provider and
+# credential tests. Nothing here runs on push; dispatch it and record the
+# run id and result in docs/design/native-platform-evidence-v0.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provision declared toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.97.1
+          rustup target add wasm32-unknown-unknown --toolchain 1.97.1
+      - name: Install tmux (PTY smoke)
+        timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Fetch locked crates from crates.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+      - name: Package, smoke, and provider tests (Linux arm64)
+        shell: bash
+        run: timeout --kill-after=5s 2400s bash -c '
+          set -euo pipefail
+          bash dist/package.sh "$1/dist"
+          bash dist/smoke.sh "$1/dist"
+        ' _ "$RUNNER_TEMP/wisp-arm64"
+      - name: Provider and credential tests (Linux arm64)
+        shell: bash
+        run: timeout --kill-after=5s 900s bash -c '
+          set -euo pipefail
+          cargo test --locked --offline -p config --test credentials --test trust -- --test-threads=1
+          cargo test --locked --offline -p provider -- --test-threads=1
+          cargo test --locked --offline -p cli --test auth --test oauth -- --test-threads=1
+        '
+
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provision declared toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.97.1
+          rustup target add wasm32-unknown-unknown --toolchain 1.97.1
+      - name: Provision GNU tools and tmux
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install coreutils gnu-tar tmux
+      - name: Fetch locked crates from crates.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+      - name: Beta smoke (macOS arm64)
+        shell: bash
+        run: gtimeout --kill-after=5s 1800s bash dist/runners/macos.sh "${{ runner.temp }}/wisp71-runner"
+      - name: Provider and credential tests (macOS arm64)
+        shell: bash
+        run: gtimeout --kill-after=5s 900s bash -c '
+          set -euo pipefail
+          cargo test --locked --offline -p config --test credentials --test trust -- --test-threads=1
+          cargo test --locked --offline -p provider -- --test-threads=1
+          cargo test --locked --offline -p cli --test auth --test oauth -- --test-threads=1
+        '
+
+  windows-x64:
+    runs-on: windows-2025
+    # deadline-check: no-step-bounds — pwsh steps carry the job bound alone
+    timeout-minutes: 60
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provision declared toolchains
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          rustup default 1.97.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch locked crates from crates.io
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Beta runner (Windows x64)
+        shell: pwsh
+        run: .\dist\runners\windows.ps1 -WorkDir "$env:RUNNER_TEMP\wisp71-runner"
+      - name: Provider and credential tests (Windows x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --locked --offline -p config --test credentials --test trust -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline -p provider -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline -p cli --test auth --test oauth -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

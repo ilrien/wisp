@@ -2936,10 +2936,9 @@ fn oauth_first_use(binary: &str, size: (u16, u16)) {
         size,
         Case {
             script: &[
-                Step::Press("Escape"),
-                Step::Press("C-l"),
-                Step::Wait("search models"),
-                Step::Type("openai-model"),
+                Step::Type("openai"),
+                Step::Wait("openai logged in"),
+                Step::Press("Enter"),
                 Step::Wait("openai-model"),
                 Step::Press("Enter"),
                 Step::Type("OAuth first-use prompt"),

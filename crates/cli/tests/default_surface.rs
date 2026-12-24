@@ -530,10 +530,7 @@ fn a_prompt_without_a_provider_refuses_instead_of_echoing() {
         1,
         "the local shell command still settles: {stdout:?}"
     );
-    assert!(
-        stdout.contains("local works"),
-        "the escape ran: {stdout:?}"
-    );
+    assert!(stdout.contains("local works"), "the escape ran: {stdout:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("no model selected. Use /model to choose or /login to connect"),

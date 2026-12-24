@@ -179,7 +179,7 @@ fn policy_rules_persist_per_session_root_and_gate_dispatch_without_a_prompt() {
 
 #[test]
 fn a_saved_ask_policy_fails_a_headless_queue_item_that_needs_an_answer() {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, Read, Write};
     use std::net::TcpListener;
     let scratch = Scratch::new("queue-ask");
     let dir = scratch.path();

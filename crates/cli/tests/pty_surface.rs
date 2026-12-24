@@ -2586,7 +2586,7 @@ fn masked_first_use_types_the_key_behind_bullets_and_chats() {
 
 #[cfg(all(unix, feature = "tui"))]
 fn masked_first_use(binary: &str, size: (u16, u16)) {
-    use std::io::{Read, Write};
+    use std::io::{BufRead as _, Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
@@ -2761,7 +2761,7 @@ fn oauth_first_use_logs_in_via_device_flow_and_chats_with_the_grant() {
 
 #[cfg(all(unix, feature = "tui"))]
 fn oauth_first_use(binary: &str, size: (u16, u16)) {
-    use std::io::{Read, Write};
+    use std::io::{BufRead as _, Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};

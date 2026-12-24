@@ -121,11 +121,13 @@ fn run(args: &[&str], creds: &PathBuf) -> (bool, String, String) {
     )
 }
 
-#[cfg(unix)]
 fn write_creds(path: &PathBuf, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, text).expect("fixture");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    }
 }
 
 #[test]

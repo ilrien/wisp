@@ -469,3 +469,95 @@ fn keyless_store_refuses_empty_endpoint() {
     assert!(store_keyless(&path, "!!!", "http://127.0.0.1:9/").is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn write_private(path: &std::path::Path, contents: &[u8]) {
+    std::fs::write(path, contents).expect("fixture write");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    }
+}
+
+#[test]
+fn non_regular_corrupt_and_oversize_stores_are_refused_without_leaking() {
+    let dir = scratch();
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("credentials.env");
+
+    // A directory at the store path is not a credential file.
+    let as_dir = dir.join("as-dir");
+    std::fs::create_dir(&as_dir).expect("mkdir store-shaped dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&as_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod dir");
+    }
+    let error = load_file(&as_dir).expect_err("directory refused");
+    assert!(error.to_string().contains("non-regular"), "{error}");
+
+    #[cfg(unix)]
+    {
+        let target = dir.join("target.env");
+        write_private(&target, b"WISP_PROVIDER_X_API_KEY=symlink-canary\n");
+        let link = dir.join("link.env");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let error = load_file(&link).expect_err("symlink refused");
+        assert!(error.to_string().contains("non-regular"), "{error}");
+        assert!(!error.to_string().contains("symlink-canary"), "{error}");
+        // A store through a planted symlink must not read or overwrite
+        // the link target.
+        let error = store(&link, "x", "new-key", "").expect_err("store refuses symlink");
+        assert!(error.to_string().contains("non-regular"), "{error}");
+        assert_eq!(
+            std::fs::read(&target).expect("target intact"),
+            b"WISP_PROVIDER_X_API_KEY=symlink-canary\n"
+        );
+    }
+
+    // Invalid UTF-8 and malformed lines are refused, and errors never
+    // echo secret bytes.
+    write_private(&path, b"WISP_PROVIDER_X_API_KEY=invalid-utf8-canary\xff\n");
+    let error = load_file(&path).expect_err("invalid UTF-8 refused");
+    let text = format!("{error} {error:?}");
+    assert!(
+        !text.contains("invalid-utf8-canary"),
+        "error names the path, not the bytes: {text}"
+    );
+
+    write_private(
+        &path,
+        b"WISP_PROVIDER_X_API_KEY=malformed-canary\nNOEQUALS\n",
+    );
+    let error = load_file(&path).expect_err("malformed line refused");
+    assert!(
+        matches!(&error, CredentialsError::Malformed { line: 2, .. }),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("malformed-canary"), "{error}");
+
+    // A store larger than 1 MiB is refused before parsing.
+    let big = dir.join("big.env");
+    write_private(&big, b"WISP_PROVIDER_X_API_KEY=canary-big\n");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&big)
+        .expect("open big");
+    file.set_len((1 << 20) + 1).expect("grow past bound");
+    drop(file);
+    let error = load_file(&big).expect_err("oversize refused");
+    assert!(error.to_string().contains("exceeds 1 MiB"), "{error}");
+    assert!(!error.to_string().contains("canary-big"), "{error}");
+
+    // A changed source is re-read on the next load rather than cached.
+    let changing = dir.join("changing.env");
+    write_private(&changing, b"WISP_PROVIDER_X_API_KEY=first-value\n");
+    let first = resolve(&load_file(&changing).expect("first load"), "x").expect("first");
+    assert_eq!(first.api_key, "first-value");
+    write_private(&changing, b"WISP_PROVIDER_X_API_KEY=second-value\n");
+    let second = resolve(&load_file(&changing).expect("second load"), "x").expect("second");
+    assert_eq!(second.api_key, "second-value");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

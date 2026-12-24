@@ -251,7 +251,7 @@ fn now_unix() -> u64 {
 #[cfg(unix)]
 fn check_permissions(path: &Path) -> Result<(), CredentialsError> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = fs::metadata(path)
+    let mode = fs::symlink_metadata(path)
         .map_err(|e| io(path, e))?
         .permissions()
         .mode();
@@ -348,9 +348,30 @@ impl fmt::Debug for CredentialEntries {
 }
 
 /// Loads file entries, enforcing the 0600 gate when the file exists.
+///
+/// Only a regular file is accepted: a directory, symlink, socket, FIFO or
+/// device at the store path is refused before any read, so a pre-planted
+/// link cannot redirect secret reads, and the file is size-bounded before
+/// its contents are loaded into memory.
 pub fn load_file(path: &Path) -> Result<CredentialEntries, CredentialsError> {
-    if path.exists() {
-        check_permissions(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err(CredentialsError::Io {
+                    path: path.to_path_buf(),
+                    message: "refusing non-regular credentials file".to_string(),
+                });
+            }
+            check_permissions(path)?;
+            if metadata.len() > 1 << 20 {
+                return Err(CredentialsError::Io {
+                    path: path.to_path_buf(),
+                    message: "credentials file exceeds 1 MiB".to_string(),
+                });
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io(path, error)),
     }
     parse_file(path).map(CredentialEntries)
 }

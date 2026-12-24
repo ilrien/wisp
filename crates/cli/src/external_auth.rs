@@ -417,8 +417,14 @@ fn collect_pi_provider_models(
 }
 
 fn load_pi_provider_models(norm_provider: &str) -> PiProviderModels {
-    let models_path = pi_models_file();
-    let store_path = pi_models_store_file();
+    load_pi_provider_models_at(norm_provider, pi_models_file(), pi_models_store_file())
+}
+
+fn load_pi_provider_models_at(
+    norm_provider: &str,
+    models_path: Option<PathBuf>,
+    store_path: Option<PathBuf>,
+) -> PiProviderModels {
     let models_stamp = file_stamp(models_path);
     let store_stamp = file_stamp(store_path);
 
@@ -804,5 +810,97 @@ mod tests {
         assert!(mistral_models.compatible_base_url.is_none());
         assert_eq!(mistral_models.models.len(), 1);
         assert_eq!(mistral_models.models[0].id, "codestral-latest");
+
+        // OAuth entries with a non-numeric expiry or empty bearer are
+        // unusable rather than guessed: fail toward re-login.
+        let malformed = provider::parse_json(
+            br#"{
+                "bad-expiry":{"type":"oauth","access":"tok","expires":"tomorrow"},
+                "empty":{"type":"api","key":"   "},
+                "newline":{"type":"api","key":"bad
+key"},
+                "unknown-type":{"type":"bearer","key":"tok"}
+            }"#,
+        )
+        .expect("malformed auth json");
+        for name in ["bad-expiry", "empty", "newline", "unknown-type"] {
+            assert!(
+                pi_entry_bearer(malformed.get(name).expect("entry")).is_none(),
+                "{name} must not resolve"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_reader_rejects_directories_sockets_and_corrupt_sources() {
+        let scratch = testsupport::scratch::scratch("wisp-bridge-corrupt");
+        let dir_path = scratch.as_path().join("auth-dir");
+        std::fs::create_dir(&dir_path).expect("create dir");
+        assert!(super::read_bounded_file(&dir_path, super::MAX_AUTH_BYTES).is_none());
+        assert!(super::opencode_key_for(&dir_path, "opencode-go").is_none());
+
+        #[cfg(unix)]
+        {
+            let sock_path = scratch.as_path().join("auth.sock");
+            let _listener =
+                std::os::unix::net::UnixListener::bind(&sock_path).expect("bind unix socket");
+            assert!(super::read_bounded_file(&sock_path, super::MAX_AUTH_BYTES).is_none());
+            assert!(super::opencode_key_for(&sock_path, "opencode-go").is_none());
+        }
+
+        let corrupt = scratch.as_path().join("corrupt.json");
+        std::fs::write(&corrupt, [0xff, 0xfe, 0xfd, b'{', b'"']).expect("write corrupt");
+        assert!(super::opencode_key_for(&corrupt, "opencode-go").is_none());
+        std::fs::write(&corrupt, b"{not json").expect("write malformed");
+        assert!(super::opencode_key_for(&corrupt, "opencode-go").is_none());
+    }
+
+    #[test]
+    fn pi_catalog_cache_reloads_when_sources_change_or_become_corrupt() {
+        let scratch = testsupport::scratch::scratch("wisp-pi-catalog-cache");
+        let models = scratch.as_path().join("models.json");
+        let store = scratch.as_path().join("models-store.json");
+        std::fs::write(
+            &models,
+            r#"{"providers":{"subq":{"baseUrl":"https://api.subq.ai/v1","api":"openai-completions","models":[{"id":"first-model"}]}}}"#,
+        )
+        .expect("first models");
+        let first =
+            super::load_pi_provider_models_at("subq", Some(models.clone()), Some(store.clone()));
+        assert_eq!(first.models.len(), 1);
+        assert_eq!(first.models[0].id, "first-model");
+
+        // Same source content uses the cached catalog.
+        let cached =
+            super::load_pi_provider_models_at("subq", Some(models.clone()), Some(store.clone()));
+        assert_eq!(cached.models[0].id, "first-model");
+
+        // A changed source invalidates the cache.
+        std::fs::write(
+            &models,
+            r#"{"providers":{"subq":{"baseUrl":"https://api.subq.ai/v1","api":"openai-completions","models":[{"id":"second-model"}]}}}"#,
+        )
+        .expect("second models");
+        let second =
+            super::load_pi_provider_models_at("subq", Some(models.clone()), Some(store.clone()));
+        assert_eq!(second.models.len(), 1);
+        assert_eq!(second.models[0].id, "second-model");
+
+        // Corrupt data yields no models, and a later valid store file is
+        // picked up once its source changes.
+        std::fs::write(&models, b"{not valid json").expect("corrupt models");
+        let corrupt =
+            super::load_pi_provider_models_at("subq", Some(models.clone()), Some(store.clone()));
+        assert!(corrupt.models.is_empty());
+        assert!(corrupt.compatible_base_url.is_none());
+
+        std::fs::write(
+            &store,
+            r#"{"subq":{"baseUrl":"https://api.subq.ai/v1","api":"openai-completions","models":[{"id":"store-model","name":"Store Model"}]}}"#,
+        )
+        .expect("store models");
+        let recovered = super::load_pi_provider_models_at("subq", Some(models), Some(store));
+        assert_eq!(recovered.models.len(), 1);
+        assert_eq!(recovered.models[0].id, "store-model");
     }
 }

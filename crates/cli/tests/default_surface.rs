@@ -450,7 +450,7 @@ fn a_piped_bare_wisp_runs_prompts_and_quits_cleanly() {
                 .stdin
                 .take()
                 .expect("piped stdin")
-                .write_all(b"first\nsecond\n/quit\nnot executed\n")
+                .write_all(b"!printf first\n!printf second\n/quit\nnot executed\n")
                 .and_then(|_| child.wait_with_output())
         })
         .expect("wisp runs");
@@ -462,7 +462,7 @@ fn a_piped_bare_wisp_runs_prompts_and_quits_cleanly() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
-        stdout.matches("echo:").count(),
+        stdout.matches("[exit 0]").count(),
         2,
         "one settled result per prompt: {stdout:?}"
     );
@@ -486,6 +486,62 @@ fn a_piped_bare_wisp_runs_prompts_and_quits_cleanly() {
     assert!(
         !stdout.contains('╭'),
         "terminal-only chrome never reaches a pipe: {stdout:?}"
+    );
+}
+
+/// Without a provider an ordinary prompt refuses visibly instead of
+/// falling back to a silent echo: the refusal is actionable on
+/// stderr, local shell commands still settle, and the refused turn
+/// fails the run the way any failed turn does.
+#[test]
+fn a_prompt_without_a_provider_refuses_instead_of_echoing() {
+    let dir = Scratch::new();
+    let mut child = isolated_wisp(dir.path())
+        .args(["chat", dir.path().join("sess").to_str().expect("path")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("wisp runs");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(b"plain question\n!printf local works\n/quit\n")
+        .expect("prompts write");
+    let output = child.wait_with_output().expect("wisp runs");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a refused turn fails the run: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("echo:"),
+        "no silent echo fallback: {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("no model selected"),
+        "the refusal stays on stderr, not the result channel: {stdout:?}"
+    );
+    assert_eq!(
+        stdout.matches("[exit 0]").count(),
+        1,
+        "the local shell command still settles: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("local works"),
+        "the escape ran: {stdout:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no model selected. Use /model to choose or /login to connect"),
+        "the refusal is actionable on stderr: {stderr:?}"
+    );
+    assert!(
+        !output.stdout.contains(&0x1b) && !output.stderr.contains(&0x1b),
+        "no escape byte reaches a pipe or a log"
     );
 }
 
@@ -811,7 +867,7 @@ fn a_failed_turn_is_actionable_and_fails_the_run() {
         .stdin
         .take()
         .expect("piped stdin")
-        .write_all(b"first\n/no-such-command\n!echo check-output; exit 7\nsecond\n")
+        .write_all(b"!printf first\n/no-such-command\n!echo check-output; exit 7\n!printf second\n")
         .expect("prompts write");
     let output = child.wait_with_output().expect("wisp runs");
     assert_eq!(
@@ -822,7 +878,7 @@ fn a_failed_turn_is_actionable_and_fails_the_run() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
-        stdout.matches("echo:").count(),
+        stdout.matches("[exit 0]").count(),
         2,
         "the turns around the failure still settle: {stdout:?}"
     );
@@ -892,7 +948,7 @@ fn sigint_stops_the_loop_without_a_result() {
         let _ = pipe.read_to_end(&mut stdout);
     }
     assert!(
-        !String::from_utf8_lossy(&stdout).contains("echo:"),
+        !String::from_utf8_lossy(&stdout).contains("[exit 0]"),
         "and no settled result was published: {:?}",
         String::from_utf8_lossy(&stdout)
     );

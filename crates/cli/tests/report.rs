@@ -76,8 +76,8 @@ fn report_on_a_finished_run_writes_transcript_and_spend_to_out() {
         "the transcript carries the prompt: {report}"
     );
     assert!(
-        report.contains("echo: hello report"),
-        "the transcript carries the reply: {report}"
+        report.contains("demo: echo: hello report (no model called)"),
+        "the transcript carries the labeled demo reply: {report}"
     );
     assert!(
         report.contains("outcome: done"),

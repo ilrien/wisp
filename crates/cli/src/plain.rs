@@ -2737,11 +2737,12 @@ mod tests {
     fn successive_prompts_print_one_settled_result_each() {
         let root = testsupport::scratch::scratch("wisp-plain-loop");
         let mut chat = ChatSession::open(&root, None).expect("open session");
+        chat.configure_plain_provider();
         let mut output = Vec::new();
         let mut diagnostics = Vec::new();
         assert!(run(
             &mut chat,
-            &mut Cursor::new(b"first\nsecond\n/quit\nnot executed\n"),
+            &mut Cursor::new(b"!printf first\n!printf second\n/quit\nnot executed\n"),
             &mut output,
             &mut diagnostics,
             false,
@@ -2750,7 +2751,7 @@ mod tests {
         .expect("plain loop"));
         let result = String::from_utf8(output).unwrap();
         assert_eq!(
-            result.matches("echo:").count(),
+            result.matches("[exit 0]").count(),
             2,
             "one result per turn: {result}"
         );
@@ -2810,11 +2811,12 @@ mod tests {
     fn a_failed_turn_does_not_poison_the_next() {
         let root = testsupport::scratch::scratch("wisp-plain-banner-take");
         let mut chat = ChatSession::open(&root, None).expect("open session");
+        chat.configure_plain_provider();
         let mut output = Vec::new();
         let mut diagnostics = Vec::new();
         assert!(!run(
             &mut chat,
-            &mut Cursor::new(b"first\n/no-such-command\nsecond\n"),
+            &mut Cursor::new(b"!printf first\n/no-such-command\n!printf second\n"),
             &mut output,
             &mut diagnostics,
             false,
@@ -2825,7 +2827,7 @@ mod tests {
         // The banner is taken when reported: the failure prints once
         // and the turn after it still settles.
         assert_eq!(
-            result.matches("echo:").count(),
+            result.matches("[exit 0]").count(),
             2,
             "the turns around the failure still settle: {result}"
         );
@@ -2884,6 +2886,7 @@ mod tests {
     fn an_indented_slash_command_is_still_a_command() {
         let root = testsupport::scratch::scratch("wisp-plain-indented-command");
         let mut chat = ChatSession::open(&root, None).expect("open session");
+        chat.configure_plain_provider();
         let mut output = Vec::new();
         let mut diagnostics = Vec::new();
         run(
@@ -2897,7 +2900,7 @@ mod tests {
         .expect("plain loop");
         let result = String::from_utf8(output).expect("utf8");
         assert!(
-            !result.contains("echo:"),
+            !result.contains("echo:") && !result.contains("[exit"),
             "the indented command ran instead of being sent to the model: {result}"
         );
         assert!(

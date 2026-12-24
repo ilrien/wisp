@@ -4693,6 +4693,13 @@ impl CommandChannel {
     }
 }
 
+/// How a model prompt behaves without a live provider.
+///
+/// `LegacyEcho` is the default of a bare `ChatSession::open`, kept for
+/// internal worker sessions and the queue fixtures that intentionally run
+/// the local echo. The operator-facing surfaces configure their own mode:
+/// the fullscreen surface and the line prompt loop require a provider,
+/// while `wisp exec` selects [`OfflineMode::Demo`] only when asked.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OfflineMode {
     LegacyEcho,
@@ -6431,6 +6438,15 @@ impl ChatSession {
         } else {
             OfflineMode::RequireProvider
         };
+        self.update_status("startup", "ready");
+    }
+
+    /// The line prompt loop has no silent model fallback: an ordinary
+    /// prompt without a live provider must fail visibly with the
+    /// provider-required message, while local slash and shell commands
+    /// keep working.
+    pub(crate) fn configure_plain_provider(&mut self) {
+        self.offline_mode = OfflineMode::RequireProvider;
         self.update_status("startup", "ready");
     }
 
@@ -25287,8 +25303,9 @@ pub(crate) mod tests {
     fn a_length_mismatch_reports_both_sides_counts() {
         let dir = scratch();
         let mut session = session(&dir, None);
+        session.configure_plain_provider();
         // One journaled exchange.
-        type_line(&mut session, "hello");
+        type_line(&mut session, "!printf hello");
         // The view drops it, leaving the journal one turn ahead.
         type_line(&mut session, "/undo");
         type_line(&mut session, "/diff");
@@ -29534,11 +29551,12 @@ pub(crate) mod tests {
         let _store = ScopedEnv::scratch_store(&home);
         let root = scratch();
         let mut chat = session(&root, None);
+        chat.configure_plain_provider();
         let mut output = Vec::new();
         let mut diagnostics = Vec::new();
         crate::plain::run(
             &mut chat,
-            &mut std::io::Cursor::new(b"/login minimax\nthe next prompt\n"),
+            &mut std::io::Cursor::new(b"/login minimax\n!printf the-next-prompt\n"),
             &mut output,
             &mut diagnostics,
             false,
@@ -29547,11 +29565,11 @@ pub(crate) mod tests {
         .expect("plain loop settles");
         let result = String::from_utf8(output).unwrap();
         assert!(
-            result.contains("the next prompt"),
+            result.contains("the-next-prompt"),
             "the line after /login is still a turn: {result}"
         );
         assert_eq!(
-            result.matches("echo:").count(),
+            result.matches("[exit 0]").count(),
             1,
             "only the prompt line reaches the provider: {result}"
         );
@@ -34533,7 +34551,8 @@ pub(crate) mod tests {
     fn undo_diff_resume_roundtrip() {
         let dir = scratch();
         let mut session = session(&dir, None);
-        type_line(&mut session, "hello");
+        session.configure_plain_provider();
+        type_line(&mut session, "!printf hello");
         assert!(
             session
                 .view
@@ -34572,13 +34591,13 @@ pub(crate) mod tests {
         assert!(
             lines
                 .iter()
-                .any(|line| line.role == Role::Assistant && line.text.contains("echo: hello")),
+                .any(|line| line.role == Role::Assistant && line.text.contains("hello")),
             "resume restores the journaled assistant line: {lines:?}"
         );
         assert!(
             lines
                 .iter()
-                .any(|line| line.role == Role::User && line.text == "hello"),
+                .any(|line| line.role == Role::User && line.text == "!printf hello"),
             "user lines journaled, restored by resume: {lines:?}"
         );
         assert!(
@@ -34708,7 +34727,8 @@ pub(crate) mod tests {
         let dir = scratch();
         {
             let mut session = session(&dir, None);
-            type_line(&mut session, "hello");
+            session.configure_plain_provider();
+            type_line(&mut session, "!printf hello");
             type_line(&mut session, "/policy deny");
             assert_eq!(
                 session.agent_loop.approval_rule(SHELL_TOOL),
@@ -34739,7 +34759,7 @@ pub(crate) mod tests {
                 .view
                 .lines()
                 .iter()
-                .any(|line| line.role == Role::User && line.text == "hello"),
+                .any(|line| line.role == Role::User && line.text == "!printf hello"),
             "journal still restores the transcript: {:?}",
             reopened.view.lines()
         );
@@ -34931,7 +34951,8 @@ pub(crate) mod tests {
         {
             let mut session = session(&dir, None);
             session.apply_policy_rule(PolicyRule::Allow);
-            type_line(&mut session, "hello");
+            session.configure_plain_provider();
+            type_line(&mut session, "!printf hello");
             type_line(&mut session, "!printf 'tool-out'");
         }
         let mut reopened = session(&dir, None);
@@ -34939,13 +34960,13 @@ pub(crate) mod tests {
         assert!(
             lines
                 .iter()
-                .any(|line| line.role == Role::User && line.text == "hello"),
+                .any(|line| line.role == Role::User && line.text == "!printf hello"),
             "user line restored: {lines:?}"
         );
         assert!(
             lines
                 .iter()
-                .any(|line| line.role == Role::Assistant && line.text.contains("echo: hello")),
+                .any(|line| line.role == Role::Assistant && line.text.contains("hello")),
             "assistant line restored: {lines:?}"
         );
         assert!(

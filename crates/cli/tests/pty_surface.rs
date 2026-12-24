@@ -594,13 +594,13 @@ fn the_prompt_loop_answers_on_a_real_terminal_and_leaves_cleanly() {
         env!("CARGO_BIN_EXE_wisp"),
         Case {
             script: &[
-                Step::Type("hello"),
-                Step::Wait("wisp> hello"),
+                Step::Type("!printf hello"),
+                Step::Wait("wisp> !printf hello"),
                 Step::Press("Enter"),
             ],
             env: &[],
             teardown: Teardown::Leave,
-            wait_for: &[Evidence::once("echo: hello")],
+            wait_for: &[Evidence::once("[exit 0]")],
         },
     );
     assert_eq!(
@@ -615,7 +615,7 @@ fn the_prompt_loop_answers_on_a_real_terminal_and_leaves_cleanly() {
         "the loop printed its prompt on a real terminal:\n{pane}"
     );
     assert!(
-        pane.contains("echo: hello"),
+        pane.contains("[exit 0]"),
         "and the submitted line settled to a printed result:\n{pane}"
     );
 }
@@ -1297,8 +1297,8 @@ fn the_masked_key_prompt_never_echoes_the_key() {
 /// time, before the kill.
 ///
 /// The recall is only visible as a *second* copy of the submitted
-/// line: the prompt it was submitted on still reads `wisp> hello`,
-/// and so does the prompt it was recalled onto.
+/// line: the prompt it was submitted on still reads `wisp> !printf
+/// hello`, and so does the prompt it was recalled onto.
 #[test]
 fn up_arrow_recalls_history_and_the_history_file_is_owner_only() {
     let dir = scratch("hist");
@@ -1308,15 +1308,15 @@ fn up_arrow_recalls_history_and_the_history_file_is_owner_only() {
         env!("CARGO_BIN_EXE_wisp"),
         Case {
             script: &[
-                Step::Type("hello"),
-                Step::Wait("wisp> hello"),
+                Step::Type("!printf hello"),
+                Step::Wait("wisp> !printf hello"),
                 Step::Press("Enter"),
-                Step::Wait("echo: hello"),
+                Step::Wait("[exit 0]"),
                 Step::Press("Up"),
             ],
             env: &[],
             teardown: Teardown::Keep,
-            wait_for: &[Evidence::times("wisp> hello", 2)],
+            wait_for: &[Evidence::times("wisp> !printf hello", 2)],
         },
     );
     let pane = run.screen.join("\n");
@@ -1328,7 +1328,7 @@ fn up_arrow_recalls_history_and_the_history_file_is_owner_only() {
         .cloned()
         .unwrap_or_default();
     assert!(
-        last_prompt.contains("wisp> hello"),
+        last_prompt.contains("wisp> !printf hello"),
         "up-arrow recalled the submitted line onto the prompt: {last_prompt:?}\n{pane}"
     );
 
@@ -1336,7 +1336,7 @@ fn up_arrow_recalls_history_and_the_history_file_is_owner_only() {
     let history =
         std::fs::read_to_string(&history_path).expect("the interactive run wrote its history file");
     assert!(
-        history.lines().any(|line| line == "hello"),
+        history.lines().any(|line| line == "!printf hello"),
         "submitted line persisted to history: {history:?}"
     );
     #[cfg(unix)]
@@ -1591,7 +1591,7 @@ fn bare_wisp_file_completion_accepts_a_shorthand_match() {
     let screen = run.screen.join("\n");
     assert!(screen.contains("Review @src/application.rs"), "{screen}");
     assert!(screen.contains("no model selected"), "{screen}");
-    assert!(!screen.contains("echo:"), "{screen}");
+    assert!(!screen.contains("[exit"), "{screen}");
 }
 
 #[cfg(all(unix, feature = "tui"))]
@@ -1781,7 +1781,7 @@ fn bare_wisp_resolves_an_ambiguous_start_inside_the_model_picker() {
     let frame = run.screen.join("\n");
     assert!(frame.contains("fixture model answered"), "{frame}");
     server.join().expect("loopback provider completed");
-    assert!(!frame.contains("echo: waiting for a model"), "{frame}");
+    assert!(!frame.contains("waiting for a model"), "{frame}");
     assert!(!frame.contains("Enter switch"), "{frame}");
 }
 
@@ -2565,4 +2565,412 @@ fn fresh_profile_edit(binary: &str, size: (u16, u16)) {
         std::fs::read_to_string(untracked).unwrap(),
         "operator scratch\n"
     );
+}
+
+#[cfg(all(unix, feature = "tui"))]
+#[test]
+fn masked_first_use_types_the_key_behind_bullets_and_chats() {
+    let mut binaries: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .collect();
+    if binaries.is_empty() {
+        binaries.push(env!("CARGO_BIN_EXE_wisp").into());
+    }
+    for binary in binaries {
+        for size in [(44, 16), (80, 24)] {
+            masked_first_use(&binary, size);
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "tui"))]
+fn masked_first_use(binary: &str, size: (u16, u16)) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let collector = Arc::clone(&seen);
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+        loop {
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() > deadline {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(_) => return,
+            };
+            let collector = Arc::clone(&collector);
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                let mut reader = std::io::BufReader::new(&mut stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let request_line = line.trim().to_string();
+                let mut length = 0;
+                let mut auth = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':') {
+                        if key.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        } else if key.eq_ignore_ascii_case("authorization") {
+                            auth = value.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = Vec::new();
+                if length > 0 && length <= (1 << 20) {
+                    body.resize(length, 0);
+                    let _ = reader.read_exact(&mut body);
+                }
+                let text = String::from_utf8_lossy(&body).into_owned();
+                let summary = format!("{request_line} | auth={auth} | body={text:.400}");
+                collector.lock().unwrap().push(summary.clone());
+                let payload = if request_line.starts_with("GET /v1/models") {
+                    r#"{"data":[{"id":"deepseek-chat"}]}"#.to_string()
+                } else {
+                    concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"Masked first-use answered\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    )
+                    .to_string()
+                };
+                let kind = if request_line.starts_with("GET") {
+                    "application/json"
+                } else {
+                    "text/event-stream"
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(payload.as_bytes());
+                let _ = stream.flush();
+            });
+        }
+    });
+    let dir = testsupport::scratch::scratch("wisp-pty-masked-first-use");
+    let root = dir.as_path();
+    let credentials = root.join("credentials.env");
+    std::fs::write(
+        &credentials,
+        format!("WISP_PROVIDER_DEEPSEEK_BASE_URL={endpoint}\n"),
+    )
+    .unwrap();
+    let run = run_sized_surface(
+        "masked-first-use",
+        root,
+        binary,
+        "",
+        "Enter to send",
+        size,
+        Case {
+            script: &[
+                Step::Press("C-l"),
+                Step::Wait("search providers"),
+                Step::Type("deepseek"),
+                Step::Press("Enter"),
+                Step::Wait("deepseek key:"),
+                Step::Type(CANARY_KEY),
+                Step::Press("Enter"),
+                Step::Wait("deepseek-chat"),
+                Step::Press("Enter"),
+                Step::Type("Masked first-use prompt"),
+                Step::Press("Enter"),
+            ],
+            env: &[(
+                "WISP_CREDENTIALS_FILE",
+                credentials.to_string_lossy().into_owned(),
+            )],
+            teardown: Teardown::Keep,
+            wait_for: &[Evidence::once("Masked first-use answered")],
+        },
+    );
+    let frame = run.screen.join("\n");
+    assert!(
+        frame.contains("Masked first-use answered"),
+        "{size:?} the masked first use chatted:\n{frame}"
+    );
+    assert!(
+        !frame.contains(CANARY_KEY),
+        "{size:?} the key stayed behind the mask:\n{frame}"
+    );
+    let stored = std::fs::read_to_string(&credentials).unwrap_or_default();
+    assert!(
+        stored.contains(&format!("WISP_PROVIDER_DEEPSEEK_API_KEY={CANARY_KEY}")),
+        "{stored}"
+    );
+    let requests = seen.lock().unwrap();
+    assert!(
+        requests.iter().any(|r| r.contains("GET /v1/models")),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("POST /v1/chat/completions")
+                && r.contains(&format!("Bearer {CANARY_KEY}"))),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("Masked first-use prompt")),
+        "{requests:?}"
+    );
+    drop(server);
+}
+
+#[cfg(all(unix, feature = "tui"))]
+#[test]
+fn oauth_first_use_logs_in_via_device_flow_and_chats_with_the_grant() {
+    let mut binaries: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .collect();
+    if binaries.is_empty() {
+        binaries.push(env!("CARGO_BIN_EXE_wisp").into());
+    }
+    for binary in binaries {
+        for size in [(44, 16), (80, 24)] {
+            oauth_first_use(&binary, size);
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "tui"))]
+fn oauth_first_use(binary: &str, size: (u16, u16)) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let collector = Arc::clone(&seen);
+    let token_polls = Arc::new(AtomicUsize::new(0));
+    let polls = Arc::clone(&token_polls);
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+        loop {
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() > deadline {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(_) => return,
+            };
+            let collector = Arc::clone(&collector);
+            let polls = Arc::clone(&polls);
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                let mut reader = std::io::BufReader::new(&mut stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let request_line = line.trim().to_string();
+                let mut length = 0;
+                let mut auth = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':') {
+                        if key.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        } else if key.eq_ignore_ascii_case("authorization") {
+                            auth = value.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = Vec::new();
+                if length > 0 && length <= (1 << 20) {
+                    body.resize(length, 0);
+                    let _ = reader.read_exact(&mut body);
+                }
+                let text = String::from_utf8_lossy(&body).into_owned();
+                collector
+                    .lock()
+                    .unwrap()
+                    .push(format!("{request_line} | auth={auth} | body={text:.400}"));
+                let path = request_line.split_whitespace().nth(1).unwrap_or_default();
+                let (status, kind, payload) = if path == "/device" {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"device_code":"dev-oauth-first","user_code":"USER-7X2","interval":1,"verification_uri":"http://127.0.0.1/x","expires_in":1800}"#,
+                    )
+                } else if path == "/token" {
+                    let poll = polls.fetch_add(1, Ordering::SeqCst);
+                    if poll == 0 {
+                        (
+                            "400 Bad Request",
+                            "application/json",
+                            r#"{"error":"authorization_pending"}"#,
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            "application/json",
+                            r#"{"access_token":"tok-oauth-first","refresh_token":"ref-oauth-first","expires_in":3600}"#,
+                        )
+                    }
+                } else if path.starts_with("/v1/models") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"data":[{"id":"oauth-model"}]}"#,
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        "text/event-stream",
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"OAuth first-use answered\"},\"finish_reason\":\"stop\"}]}\n\n",
+                            "data: [DONE]\n\n"
+                        ),
+                    )
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(payload.as_bytes());
+                let _ = stream.flush();
+            });
+        }
+    });
+    let dir = testsupport::scratch::scratch("wisp-pty-oauth-first-use");
+    let root = dir.as_path();
+    let credentials = root.join("credentials.env");
+    let login_binary = std::fs::canonicalize(binary)
+        .unwrap_or_else(|error| panic!("binary {binary}: {error}"))
+        .to_string_lossy()
+        .into_owned();
+    let login = std::process::Command::new(&login_binary)
+        .args([
+            "login",
+            "--oauth",
+            "oauthmock",
+            "--device-url",
+            &format!("{base}/device"),
+            "--token-url",
+            &format!("{base}/token"),
+            "--client-id",
+            "test-client",
+        ])
+        .env("WISP_CREDENTIALS_FILE", &credentials)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .expect("login runs");
+    assert!(
+        login.status.success(),
+        "device login: {} {}",
+        String::from_utf8_lossy(&login.stdout),
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let logged = String::from_utf8_lossy(&login.stdout);
+    assert!(logged.contains("USER-7X2"), "{logged}");
+    assert!(!logged.contains("tok-oauth-first"), "{logged}");
+    let stored = std::fs::read_to_string(&credentials).unwrap_or_default();
+    assert!(
+        stored.contains("WISP_PROVIDER_OAUTHMOCK_ACCESS_TOKEN=tok-oauth-first"),
+        "{stored}"
+    );
+    let run = run_sized_surface(
+        "oauth-first-use",
+        root,
+        binary,
+        "",
+        "Enter to send",
+        size,
+        Case {
+            script: &[
+                Step::Wait("oauth-model"),
+                Step::Press("Enter"),
+                Step::Type("OAuth first-use prompt"),
+                Step::Press("Enter"),
+            ],
+            env: &[
+                (
+                    "WISP_CREDENTIALS_FILE",
+                    credentials.to_string_lossy().into_owned(),
+                ),
+                ("WISP_PROVIDER_OAUTHMOCK_BASE_URL", format!("{base}/v1")),
+            ],
+            teardown: Teardown::Keep,
+            wait_for: &[Evidence::once("OAuth first-use answered")],
+        },
+    );
+    let frame = run.screen.join("\n");
+    assert!(
+        frame.contains("OAuth first-use answered"),
+        "{size:?} the oauth first use chatted:\n{frame}"
+    );
+    assert!(
+        !frame.contains("tok-oauth-first"),
+        "{size:?} the grant never prints:\n{frame}"
+    );
+    let requests = seen.lock().unwrap();
+    assert!(
+        requests.iter().any(|r| r.contains("client_id=test-client")),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("GET /v1/models") && r.contains("Bearer tok-oauth-first")),
+        "{requests:?}"
+    );
+    assert!(
+        requests.iter().any(
+            |r| r.contains("POST /v1/chat/completions") && r.contains("Bearer tok-oauth-first")
+        ),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.contains("OAuth first-use prompt")),
+        "{requests:?}"
+    );
+    drop(server);
 }

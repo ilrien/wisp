@@ -23,6 +23,12 @@ tests, captures, and design artifacts remain recorded under
   on refusal or failure. No alternate screen or fullscreen repaint path is
   active on this surface; a bare `wisp` on a terminal starts the browser
   companion, while `wisp tui` is the explicit fullscreen surface.
+- An ordinary prompt on this loop needs a provider: with none selected the
+  line refuses visibly (`no model selected. Use /model to choose or /login
+  to connect`) and leaves the session usable. Local slash and shell
+  commands keep working without one, and `wisp exec --demo` stays the
+  labeled local echo for scripts that relied on the old unlabeled
+  fallback.
 - When stdin and stderr are terminals, the prompt has a byte-wise editor
   with Tab completion, bounded history, and the word-wise motions and
   kills an operator's fingers reach for: `Alt-B`/`Alt-F` and

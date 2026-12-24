@@ -2982,6 +2982,7 @@ fn run_plain(root: &Path) {
         eprintln!("{error}");
         std::process::exit(1);
     });
+    chat.configure_plain_provider();
     let stdin = std::io::stdin();
     let interactive = stdin.is_terminal();
     let edit = interactive && std::io::stderr().is_terminal();

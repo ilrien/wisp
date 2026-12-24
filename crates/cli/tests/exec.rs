@@ -1852,7 +1852,7 @@ fn output_schema_mismatch_fails_with_a_typed_final_result_and_stderr_diagnostic(
     );
     assert_eq!(
         value.get("reply").and_then(provider::JVal::as_str),
-        Some("echo: hello"),
+        Some("demo: echo: hello (no model called)"),
         "the rejected reply stays inspectable in the receipt"
     );
     assert!(value

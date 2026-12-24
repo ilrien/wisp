@@ -431,6 +431,24 @@ fn final_json_partial_output_is_not_schema_validated() {
     server.join().unwrap().unwrap();
 }
 
+/// Whether the plugin's uncooperative shell is gone. ESRCH means the
+/// pid no longer exists; a recycled pid carries a different command
+/// line, and a zombie's command line is empty, so the marker check
+/// covers both without trusting `kill(pid, 0)` alone.
+#[cfg(unix)]
+fn plugin_shell_gone(pid: rustix::process::Pid, raw: i32) -> bool {
+    match rustix::process::test_kill_process(pid) {
+        Err(rustix::io::Errno::SRCH) => true,
+        Ok(()) => {
+            const MARKER: &[u8] = b"slow-plugin.pid";
+            std::fs::read(format!("/proc/{raw}/cmdline"))
+                .map(|cmd| !cmd.windows(MARKER.len()).any(|window| window == MARKER))
+                .unwrap_or(true)
+        }
+        Err(_) => false,
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_session() {
@@ -456,10 +474,10 @@ fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_sessio
             .spawn()
             .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    let shell_pid = loop {
+    let shell_raw = loop {
         if let Ok(pid) = fs::read_to_string(root.join("slow-plugin.pid")) {
             if let Ok(pid) = pid.trim().parse::<i32>() {
-                break rustix::process::Pid::from_raw(pid).unwrap();
+                break pid;
             }
         }
         if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
@@ -471,6 +489,7 @@ fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_sessio
         }
         thread::sleep(Duration::from_millis(5));
     };
+    let shell_pid = rustix::process::Pid::from_raw(shell_raw).unwrap();
     rustix::process::kill_process(
         rustix::process::Pid::from_child(&child),
         rustix::process::Signal::INT,
@@ -498,14 +517,11 @@ fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_sessio
     );
     assert_eq!(cancelled.get("reply"), Some(&JVal::Null));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while rustix::process::test_kill_process(shell_pid) != Err(rustix::io::Errno::SRCH)
-        && Instant::now() < deadline
-    {
+    while !plugin_shell_gone(shell_pid, shell_raw) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        rustix::process::test_kill_process(shell_pid),
-        Err(rustix::io::Errno::SRCH),
+    assert!(
+        plugin_shell_gone(shell_pid, shell_raw),
         "the uncooperative shell dies with its plugin process group"
     );
 

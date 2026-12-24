@@ -22540,8 +22540,8 @@ pub(crate) mod tests {
             "the next turn is admitted: {banner:?}",
             banner = chat.view.banner()
         );
-        // The canned turn has no usage payload, so billing still reads
-        // zero — completion is proven by the rendered reply instead.
+        // The canned turn reports usage, so billing proves the
+        // completion as well as the rendered reply.
         let shown: String = chat
             .view
             .lines()
@@ -24843,9 +24843,12 @@ pub(crate) mod tests {
     }
 
     /// Canned SSE turn the capture server serves: one content
-    /// fragment, a `stop` finish, then `[DONE]`.
+    /// fragment, a usage report, a `stop` finish, then `[DONE]`.
+    /// The mock provider reports usage like a real one, so a turn it
+    /// completes bills instead of journaling an incomplete record.
     const MOCK_SSE: &str = concat!(
         "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\n",
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n",
     );

@@ -441,7 +441,7 @@ mod tests {
             "{errors:?}"
         );
         assert!(
-            errors.iter().any(|error| error.contains("minLength")),
+            errors.iter().any(|error| error.contains("minimum is 2")),
             "{errors:?}"
         );
         std::fs::remove_file(&path).ok();
@@ -457,7 +457,7 @@ mod tests {
             &path,
             r#"{"type":"object","properties":{"kind":{"enum":["a","b"]},"items":{"type":"array","items":{"type":"number"},"minItems":1},"either":{"anyOf":[{"type":"string"},{"const":null}]}},"required":["kind"]}"#,
         );
-        let good = provider::parse_json(br#"{"kind":"a","items":[1,2.5],"either":null}"#)
+        let good = provider::parse_json_floats(br#"{"kind":"a","items":[1,2.5],"either":null}"#)
             .expect("JSON floats");
         assert!(schema.validate(&good).is_ok());
         let bad = provider::parse_json(br#"{"kind":"c","items":[],"either":3}"#).expect("JSON");

@@ -20,6 +20,15 @@ pub(crate) const MAX_CANDIDATES: usize = 64;
 /// Directory entries inspected for one completion, before ranking.
 const MAX_DIRECTORY_ENTRIES: usize = 8192;
 
+/// How many candidate paths one Git ignore check covers. A picker
+/// refresh in a large directory must stay one small number of Git
+/// processes, not one process per offered file.
+pub(crate) const IGNORE_BATCH_LIMIT: usize = 256;
+
+/// How long one Git ignore batch may run before the picker treats the
+/// paths as not ignored rather than freezing the keystroke.
+const IGNORE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The longest token the completer will work on.
 ///
 /// A completion target is a command, a path or an argument: none of
@@ -680,51 +689,155 @@ fn mention_candidates(ctx: &CompletionContext, token: &str) -> Vec<Candidate> {
     // validated, so the walk itself cannot leave the project.
     let mut found: Vec<Candidate> = Vec::new();
     let file_token = rest.rsplit('/').next().unwrap_or(rest);
-    for (name, path) in matching_file_names(&base, file_token) {
-        let relative = format!("{dir_part}{name}");
-        // Check that directory suggestions can actually be walked.
-        if path.is_dir() {
-            if path
-                .canonicalize()
-                .is_ok_and(|target| target.starts_with(&root))
-            {
-                found.push(Candidate::described(format!("@{relative}/"), "directory"));
+    let matches = matching_file_names(&base, file_token);
+    let mut cursor = 0;
+    while cursor < matches.len() && found.len() < MAX_CANDIDATES {
+        let end = (cursor + IGNORE_BATCH_LIMIT).min(matches.len());
+        let chunk = &matches[cursor..end];
+        let relatives: Vec<String> = chunk
+            .iter()
+            .map(|(name, _)| format!("{dir_part}{name}"))
+            .collect();
+        let ignored = ignored_paths(&root, &relatives);
+        for ((_, path), (relative, ignored)) in chunk.iter().zip(relatives.into_iter().zip(ignored))
+        {
+            if ignored {
+                continue;
             }
-        } else if crate::session::image_media_type(&relative).is_some() {
-            // An image rides the turn as parts, never as text — so
-            // the binary refusal below does not apply to it. It has
-            // its own survival rules, the resolver's image rules.
-            if !is_ignored_path(&root, &relative) && image_survives_submit(&root, &relative) {
-                // The insert is the spelling the grammar accepts, so a
-                // spaced name is quoted rather than suggested in a form
-                // the resolver stops reading at the first gap.
+            // Check that directory suggestions can actually be walked.
+            if path.is_dir() {
+                if path
+                    .canonicalize()
+                    .is_ok_and(|target| target.starts_with(&root))
+                {
+                    found.push(Candidate::described(format!("@{relative}/"), "directory"));
+                }
+            } else if crate::session::image_media_type(&relative).is_some() {
+                // An image rides the turn as parts, never as text — so
+                // the binary refusal below does not apply to it. It has
+                // its own survival rules, the resolver's image rules.
+                if image_survives_submit(&root, &relative) {
+                    // The insert is the spelling the grammar accepts, so a
+                    // spaced name is quoted rather than suggested in a form
+                    // the resolver stops reading at the first gap.
+                    if let Some(form) = crate::session::mention_form(&relative) {
+                        found.push(Candidate::described(format!("@{form}"), "image"));
+                    }
+                }
+            } else if mention_survives_submit(&root, &relative) {
                 if let Some(form) = crate::session::mention_form(&relative) {
-                    found.push(Candidate::described(format!("@{form}"), "image"));
+                    found.push(Candidate::described(format!("@{form}"), "file"));
                 }
             }
-        } else if !is_ignored_path(&root, &relative) && mention_survives_submit(&root, &relative) {
-            if let Some(form) = crate::session::mention_form(&relative) {
-                found.push(Candidate::described(format!("@{form}"), "file"));
+            if found.len() >= MAX_CANDIDATES {
+                break;
             }
         }
-        if found.len() >= MAX_CANDIDATES {
-            break;
-        }
+        cursor = end;
     }
     found
 }
 
-pub(crate) fn is_ignored_path(root: &std::path::Path, relative: &str) -> bool {
-    if !root.join(".git").exists() {
-        return false;
+/// Which of `paths` match the project's Git ignore rules.
+///
+/// One `git check-ignore --stdin` process answers a whole batch:
+/// asking once per candidate turned a keystroke in a repository with
+/// thousands of files into dozens of Git startups. Paths are NUL
+/// framed so spaces, newlines, and leading dashes stay literal. The
+/// batch is bounded in time; a missing repository, unreadable Git, or
+/// a Git that does not answer marks nothing ignored, leaving the
+/// resolver's own rules as the fallback.
+pub(crate) fn ignored_paths(root: &std::path::Path, paths: &[String]) -> Vec<bool> {
+    let mut flags = vec![false; paths.len()];
+    if paths.is_empty() || !root.join(".git").exists() {
+        return flags;
     }
-    std::process::Command::new("git")
+    let Ok(git) = crate::loadout::resolve_git_binary() else {
+        return flags;
+    };
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    let Ok(mut child) = std::process::Command::new(&git)
         .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .args(["check-ignore", "--quiet", "--no-index", "--"])
-        .arg(relative)
-        .status()
-        .is_ok_and(|status| status.success())
+        .args(["check-ignore", "--no-index", "-z", "--stdin"])
+        .spawn()
+    else {
+        return flags;
+    };
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return flags;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return flags;
+    };
+    let deadline = std::time::Instant::now() + IGNORE_CHECK_TIMEOUT;
+    let (status, output) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&input);
+        });
+        let reader = scope.spawn(move || {
+            use std::io::Read;
+            let mut output = Vec::new();
+            let _ = stdout.read_to_end(&mut output);
+            output
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        let _ = writer.join();
+        let output = match reader.join() {
+            Ok(output) => output,
+            Err(_) => Vec::new(),
+        };
+        (status, output)
+    });
+    let Some(status) = status else {
+        return flags;
+    };
+    // `check-ignore` exits 0 when at least one path matched and 1 when
+    // none did; any other status is a Git that could not answer.
+    if !matches!(status.code(), Some(0) | Some(1)) {
+        return flags;
+    }
+    let mut indexes: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (index, path) in paths.iter().enumerate() {
+        indexes.entry(path.as_str()).or_default().push(index);
+    }
+    for entry in output.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Ok(path) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        if let Some(indices) = indexes.get(path) {
+            for &index in indices {
+                flags[index] = true;
+            }
+        }
+    }
+    flags
 }
 
 /// Whether an image candidate would survive `expand_mentions`.
@@ -1456,6 +1569,76 @@ mod tests {
             "a home path is outside the project and is not listed"
         );
         let _ = std::fs::remove_file(&outside_file);
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
+    /// Git ignore rules hide candidates before the picker ranks them.
+    ///
+    /// `@search-hit` used to offer a generated file that `git
+    /// check-ignore` confirms is ignored. The picker now asks Git in
+    /// one batch and drops both ignored files and ignored directories,
+    /// while a tracked/ordinary source file stays available.
+    #[test]
+    #[cfg(unix)]
+    fn the_mention_picker_hides_git_ignored_files() {
+        let root = testsupport::scratch::scratch("wisp-mention-ignore");
+        let path = root.as_path().to_path_buf();
+        std::fs::create_dir_all(&path).expect("scratch directory");
+        let init = std::process::Command::new("git")
+            .current_dir(&path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["init", "--quiet"])
+            .status()
+            .expect("git init runs");
+        assert!(init.success(), "git init succeeds");
+        std::fs::create_dir_all(path.join("generated")).expect("generated dir");
+        std::fs::write(path.join(".gitignore"), "generated/\nignored.txt\n").expect("gitignore");
+        std::fs::write(path.join(".git/info/exclude"), "local-only.txt\n").expect("info exclude");
+        for file in [
+            "generated/search-hit.generated",
+            "ignored.txt",
+            "local-only.txt",
+            "search-hit.txt",
+        ] {
+            std::fs::write(path.join(file), "search-hit\n").expect("scratch file");
+        }
+        let ctx = CompletionContext {
+            cwd: path.clone(),
+            ..CompletionContext::default()
+        };
+        let texts = |line: &str| -> Vec<String> {
+            candidates(&ctx, line, line.len())
+                .map(|completion| {
+                    completion
+                        .candidates
+                        .into_iter()
+                        .map(|candidate| candidate.text)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let offered = texts("@");
+        assert!(
+            offered.contains(&"@search-hit.txt".to_string()),
+            "an ordinary file is offered: {offered:?}"
+        );
+        for hidden in [
+            "@generated/",
+            "@ignored.txt",
+            "@local-only.txt",
+            "@search-hit.generated",
+        ] {
+            assert!(
+                !offered.contains(&hidden.to_string()),
+                "{hidden} is ignored by Git and must not be offered: {offered:?}"
+            );
+        }
+        assert_eq!(
+            texts("@search-hit"),
+            vec!["@search-hit.txt".to_string()],
+            "the query that used to show a generated file keeps only the source file"
+        );
         let _ = std::fs::remove_dir_all(&path);
     }
 

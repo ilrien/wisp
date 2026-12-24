@@ -9,9 +9,11 @@
 //!
 //! So the rules are not restated here. Candidacy is
 //! `complete::mention_survives_submit` (in root, not secret-shaped,
-//! a regular file) plus `complete::is_ignored_path` (the project's
-//! own gitignore), and a chat is `session::chat_reference`'s shape:
-//! a dot directory whose `segments` hold exactly one session.
+//! a regular file) plus `complete::ignored_paths` (the project's
+//! own gitignore, checked in batches so a large tree does not spawn
+//! one Git process per candidate), and a chat is
+//! `session::chat_reference`'s shape: a dot directory whose
+//! `segments` hold exactly one session.
 //!
 //! Two sources, one list each, because they resolve differently: a
 //! file's bytes enter the provider-bound text, a chat enters it as a
@@ -116,7 +118,7 @@ fn project_files(root: &Path, query: &str) -> Vec<(String, String)> {
         return Vec::new();
     };
     let needle = query.to_lowercase();
-    let mut matches: Vec<(u8, String, String)> = Vec::new();
+    let mut matches: Vec<(u8, String)> = Vec::new();
     let mut visited = 0usize;
     let mut queue: Vec<(PathBuf, String, usize)> = vec![(root.clone(), String::new(), 0)];
     while let Some((dir, prefix, depth)) = queue.pop() {
@@ -148,11 +150,6 @@ fn project_files(root: &Path, query: &str) -> Vec<(String, String)> {
             if !needle.is_empty() && !relative.to_lowercase().contains(&needle) {
                 continue;
             }
-            if completion::is_ignored_path(&root, &relative)
-                || !completion::mention_survives_submit(&root, &relative)
-            {
-                continue;
-            }
             let rank = if needle.is_empty() || relative.to_lowercase().starts_with(&needle) {
                 0
             } else if name.to_lowercase().contains(&needle) {
@@ -160,6 +157,26 @@ fn project_files(root: &Path, query: &str) -> Vec<(String, String)> {
             } else {
                 2
             };
+            matches.push((rank, relative));
+        }
+    }
+    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut files = Vec::new();
+    let mut cursor = 0;
+    while cursor < matches.len() && files.len() < MAX_FILES {
+        let end = (cursor + completion::IGNORE_BATCH_LIMIT).min(matches.len());
+        let relatives: Vec<String> = matches[cursor..end]
+            .iter()
+            .map(|(_, path)| path.clone())
+            .collect();
+        let ignored = completion::ignored_paths(&root, &relatives);
+        for (_, (relative, ignored)) in matches[cursor..end]
+            .iter()
+            .zip(relatives.into_iter().zip(ignored))
+        {
+            if ignored || !completion::mention_survives_submit(&root, &relative) {
+                continue;
+            }
             // The picker inserts the spelling the grammar accepts, not
             // the path it happens to be displayed as: a name holding a
             // space is quoted, and a name no form can express is not
@@ -167,15 +184,14 @@ fn project_files(root: &Path, query: &str) -> Vec<(String, String)> {
             let Some(spelling) = crate::session::mention_form(&relative) else {
                 continue;
             };
-            matches.push((rank, relative, spelling));
+            files.push((relative, spelling));
+            if files.len() == MAX_FILES {
+                break;
+            }
         }
+        cursor = end;
     }
-    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    matches.truncate(MAX_FILES);
-    matches
-        .into_iter()
-        .map(|(_, path, spelling)| (path, spelling))
-        .collect()
+    files
 }
 
 fn project_chats(

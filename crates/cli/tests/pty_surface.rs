@@ -803,6 +803,94 @@ fn typing_a_mention_offers_the_projects_files() {
     );
 }
 
+/// A mention completion over many files asks Git's ignore rules once.
+///
+/// The picker used to call `git check-ignore` once per candidate, so a
+/// single keystroke in a large directory spawned dozens of Git
+/// processes. The deterministic regression pins the batch: a 44x16
+/// pane over a repository with 80 visible files opens the picker after
+/// one `check-ignore` invocation.
+#[test]
+#[cfg(all(unix, feature = "tui"))]
+fn narrow_mention_picker_batches_git_ignore_checks_into_one_git_call() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("mention-batch");
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(dir.join(".gitignore"), "*.log\n").expect("gitignore");
+    for index in 0..80 {
+        std::fs::write(dir.join(format!("app-{index:03}.txt")), "ready\n").expect("file");
+    }
+    std::fs::write(dir.join("ignored.log"), "ignored\n").expect("ignored file");
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git is on PATH")
+        .to_string_lossy()
+        .into_owned();
+    let wrapper_dir = dir.join("wrapper");
+    std::fs::create_dir_all(&wrapper_dir).expect("wrapper dir");
+    let log = dir.join("git-calls.log");
+    let wrapper = wrapper_dir.join("git");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in\n  *' check-ignore '*) printf '%s\\n' \"$*\" >> '{}' ;;\nesac\nexec '{}' \"$@\"\n",
+        log.display(),
+        real_git
+    );
+    std::fs::write(&wrapper, script).expect("wrapper script");
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let path_var = format!(
+        "{}:{}",
+        wrapper_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = run_sized_surface(
+        "mention-batch",
+        &dir,
+        env!("CARGO_BIN_EXE_wisp"),
+        "",
+        "Enter to send",
+        (44, 16),
+        Case {
+            script: &[Step::Type("@")],
+            env: &[
+                ("WISP_GIT_BINARY", wrapper.display().to_string()),
+                ("PATH", path_var),
+            ],
+            teardown: Teardown::Keep,
+            wait_for: &[Evidence::once("@app-000.txt")],
+        },
+    );
+    let pane = run.screen.join("\n");
+    assert!(
+        run.screen
+            .iter()
+            .any(|line| line.contains('│') && line.contains("@app-000.txt")),
+        "the mention picker lists the project files:\n{pane}"
+    );
+    assert!(
+        !run.screen
+            .iter()
+            .any(|line| line.contains("@ignored.log") || line.contains("ignored.log")),
+        "a file ignored by Git is not offered in the 44x16 picker:\n{pane}"
+    );
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    let check_ignores = calls
+        .lines()
+        .filter(|line| line.contains("check-ignore"))
+        .count();
+    assert_eq!(
+        check_ignores, 1,
+        "one picker refresh batches every candidate into one git check-ignore call: {calls:?}"
+    );
+}
+
 /// The word motions work on a real terminal.
 ///
 /// The editor had no word-wise movement at all: Ctrl-Right arrived,

@@ -2127,6 +2127,19 @@ fn web_mentions_list_both_sources_and_refuse_unknown_references() {
     let state = dir.join("state");
     let root = dir.join("alpha");
     std::fs::create_dir_all(root.join("src")).unwrap();
+    let init = Command::new("git")
+        .current_dir(&root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["init", "--quiet"])
+        .status()
+        .expect("git init runs");
+    assert!(init.success(), "git init succeeds");
+    std::fs::write(root.join(".gitignore"), "generated/\nignored.txt\n").unwrap();
+    std::fs::write(root.join(".git/info/exclude"), "local-only.txt\n").unwrap();
+    std::fs::create_dir_all(root.join("generated")).unwrap();
+    for skipped in ["generated/hidden.txt", "ignored.txt", "local-only.txt"] {
+        std::fs::write(root.join(skipped), "ignored\n").unwrap();
+    }
     std::fs::write(root.join("notes.txt"), "hello notes\n").unwrap();
     std::fs::write(root.join("src").join("lib.rs"), "fn main() {}\n").unwrap();
     std::fs::write(root.join("noise.bin"), [0u8, 1, 2, 3]).unwrap();
@@ -2187,6 +2200,12 @@ fn web_mentions_list_both_sources_and_refuse_unknown_references() {
         !files.iter().any(|path| path == "noise.bin"),
         "the picker offers only names the resolver inlines, and a NUL-bearing file is refused: {files:?}"
     );
+    for ignored in ["generated/hidden.txt", "ignored.txt", "local-only.txt"] {
+        assert!(
+            !files.iter().any(|path| path == ignored),
+            "{ignored} is ignored by Git and must not be offered: {files:?}"
+        );
+    }
     assert_eq!(
         names(&all, "chats"),
         vec![".wisp-chat-3".to_string(), ".wisp-chat-2".to_string()],

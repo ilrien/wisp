@@ -154,6 +154,30 @@ resume context checks, and cancellation coverage from installed binaries.
   the journal format is untouched so earlier journals still replay.
   [Loadout contract](../design/plugin-loadout-v0.md#effective-loadout-and-local-profiles-as-shipped) ·
   [Local plugin fixture](../../crates/cli/tests/local_plugins.rs)
+- **RD-35.** Local-plugin failures name the member and lifecycle stage
+  (`local plugin "<member>" stage=<stage>: <reason>`) across store verbs
+  (`discovery`, `install`, `approval`, `enable`, `disable`, `update`,
+  `rollback`, `removal`), crash recovery, composition preflight
+  (`[stage=discovery]` on `problems`/`conflicts`), transactional
+  activation, supervised calls, and restarts (`activation`, `handshake`,
+  `call`, `restart`). `SuperviseError::stage()` and `variant()` pin the
+  stopping phase and failure kind, and `Display` appends the newest 512
+  bytes of the bounded stderr ring as a flattened `(stderr tail: …)`
+  excerpt; failed supervised calls journal the same member/stage
+  diagnostic as their settle reason within the existing 200-byte cap, and
+  a contributed provider's transport failure names the member and call
+  stage in its bounded head. Fixture plugins cover install, approval,
+  contribution discovery, crash with journaled settle and follow-up,
+  restart after update, update, rollback/recovery, removal, failed
+  handshake (exit, protocol rejection, 5 s deadline); unit tests pin
+  supervision stages, the restart budget, production bounds, and provider
+  transport heads. Supervision bounds are unchanged (5 s handshake,
+  30 s loadout call, 1 s shutdown grace, 64 KiB stderr ring,
+  `max_restarts: 0` transactional startup), subprocess plugins still run
+  with ambient user authority, and every source stays local.
+  [Lifecycle diagnostics](../design/plugin-loadout-v0.md#lifecycle-diagnostics-as-shipped) ·
+  [Local plugin fixtures](../../crates/cli/tests/local_plugins.rs) ·
+  [Supervision contract](../design/subprocess-supervision-v0.md)
 - **RD-10, RD-11, and RD-12.** Narrow panes retain the connection and send hints
   when completions open. Model shorthand ranks base IDs ahead of tied
   variants, and a single adjacent-letter swap can recover an otherwise

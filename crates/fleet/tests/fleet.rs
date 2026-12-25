@@ -843,7 +843,7 @@ fn cancellation_and_recovery_repeat_under_the_supervisor_contract() {
             journal_markers(&root, "s-0")
                 .iter()
                 .copied()
-                .filter(|outcome| outcome == looplib::TurnOutcome::Cancelled)
+                .filter(|outcome| *outcome == looplib::TurnOutcome::Cancelled)
                 .count()
                 >= 2,
             "the second cancel journals its own cancelled turn marker"

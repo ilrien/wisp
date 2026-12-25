@@ -4387,6 +4387,7 @@ struct ProviderLiveness {
 /// head still reaches the operator through that chord, whole.
 fn provider_failure_detail(error: &provider::ProviderError) -> String {
     use provider::ProviderError as E;
+    eprintln!("DEBUG provider error {error:?}");
     match error {
         E::Transport(_) => "connection failed".to_string(),
         E::Timeout => "timed out".to_string(),

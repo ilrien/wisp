@@ -32,7 +32,7 @@ The current Wisp implementation and evidence are listed here.
 | F4 · Images | A file attachment reaches the provider and lands as a replayable journal fact. Kitty displays PNG inline. xterm draws the fallback row. Fullscreen Ctrl+V stages clipboard PNG on Linux. [Terminal evidence](../audit-2026-11-26.md#implementation-progress) |
 | F5 · Masked login | The fullscreen keyboard belongs to the masked prompt until submit or cancel. PTY tests check masking and cancellation. [PTY suite](../../crates/cli/tests/pty_surface.rs) |
 | F6 · Named agents | Selecting a trusted project brief adds it to the input and records the agent in the turn marker. A configured allowlist limits tool offers and dispatch and is recorded alongside the turn. Completed fan-out workers can be reviewed in a fresh context. [Session fixtures](../../crates/cli/src/session.rs) |
-| F7 · Headless controls | Strict admission currently refuses provider requests. `--stop-after-budget-usd` checks estimated spend between requests, and an NDJSON receipt carries the run's journal range. Old outstanding strict reservations still block capped runs on replay. [Exec fixtures](../../crates/cli/tests/exec.rs) |
+| F7 · Headless controls | Strict admission reserves a bounded canonical Anthropic API-key route and records its tariff snapshot; other provider routes refuse before dispatch. `--stop-after-budget-usd` checks estimated spend between requests, and an NDJSON receipt carries the run's journal range. Outstanding paid or legacy strict reservations block capped runs on replay. [Exec fixtures](../../crates/cli/tests/exec.rs) · [Paid reservations](../design/paid-reservations-v0.md) |
 | F8 · Commands | `/init`, `/redo` and `/doctor` run through the shared session registry. [Session fixtures](../../crates/cli/src/session.rs) |
 | F9 · Project memory | Trusted sessions share bounded journaled facts with serialized updates and durable forget. [Memory store fixtures](../../crates/cli/src/memory.rs) |
 
@@ -390,11 +390,13 @@ named; a second asserts `--format json` emits the receipt the
 event grammar already defines.
 
 **Implemented in the worktree.** `--max-budget-usd` covers explicit
-demo turns and refuses provider requests before dispatch.
-`--stop-after-budget-usd` checks estimated spend between requests.
-One request can exceed the threshold. Capped requests use one attempt.
-`--format json` emits the run's bounded journal range as NDJSON.
-[Wisp headless spend contract](../design/plain-cli-v0.md#headless-spend-controls)
+demo turns and reserves only a bounded canonical Anthropic API-key
+route with a recorded tariff snapshot; other provider routes refuse
+before dispatch. `--stop-after-budget-usd` checks estimated spend
+between requests. One request can exceed the threshold. Capped requests
+use one attempt. `--format json` emits the run's bounded journal range
+as NDJSON. [Wisp headless spend contract](../design/plain-cli-v0.md#headless-spend-controls) ·
+[Paid reservations](../design/paid-reservations-v0.md)
 
 ### F8 — Small command gaps: `/init`, `/redo`, `/doctor`
 

@@ -252,8 +252,15 @@ journaled usage across invocations. The flags are mutually exclusive
 and accept non-negative dollar amounts with up to six decimal places.
 
 - `--max-budget-usd` admits local activity such as an explicit demo.
-  Provider requests fail before model dispatch until a hard ceiling can
-  account for the complete request and the provider's billing terms.
+  Provider requests are admitted only when strict admission can reserve
+  a bounded canonical Anthropic API-key route: the canonical Anthropic
+  Messages endpoint and shape, text/tool/thinking requests without
+  images, a Wisp API key, a positive fresh tariff snapshot, and the fixed
+  4096-token output bound. Admission records the tariff snapshot and
+  request ceiling before dispatch and settlement uses that snapshot.
+  Other routes, plans, credentials, endpoint overrides, images, and
+  unknown or stale tariffs fail before model dispatch. [Paid
+  reservations](paid-reservations-v0.md)
 - `--stop-after-budget-usd` admits priced routes while recorded estimated
   spend is below the threshold. One request can exceed it. If settled
   spend exceeds the threshold, the run exits with an error and retains
@@ -325,10 +332,18 @@ attempt outstanding. Reopening that session refuses further capped
 requests while usage is unknown. An uncapped request cannot clear this
 marker. Use a separate session if you need to run under a new budget.
 
+Supported strict paid requests commit `eve/paid-reservation-v0` records:
+a `reserved` fact with the recorded tariff snapshot and bounded request
+ceiling before dispatch, and a `settled` fact priced from that snapshot
+after reported usage is committed. An unsettled reservation, a settled
+overrun, or malformed or mismatched reservation history blocks further
+capped requests. An uncapped request cannot clear these markers; use a
+separate session for new capped work. [Paid reservations](paid-reservations-v0.md)
+
 Older journals can contain `eve/spend-reservation-v0` facts from
-strict paid admission. Replay still reads them. An outstanding
-reservation blocks capped requests, and an unrelated uncapped request
-cannot settle it.
+earlier strict paid admission. Replay still reads them as outstanding
+reservations until settled, and an unrelated uncapped request cannot
+settle them.
 
 ## Project memory and named agents
 

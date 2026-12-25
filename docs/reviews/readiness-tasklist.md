@@ -117,10 +117,29 @@ resume context checks, and cancellation coverage from installed binaries.
 - **RD-09.** Help and completion teach bare `wisp`. The old terminal
   spelling still resolves for scripts that use it.
   [Registry checks](../../crates/cli/tests/command_registry.rs)
-- **RD-08.** A strict ceiling refuses provider requests. The estimated
-  threshold remains available, with its between-request scope stated in
-  exec help and diagnostics. Legacy outstanding reservations still
-  block capped runs on replay. [Spend controls](../design/plain-cli-v0.md#headless-spend-controls)
+- **RD-08.** A strict ceiling only admits the bounded canonical
+  Anthropic API-key route described by RD-28 and refuses other provider
+  requests before dispatch. The estimated threshold remains available,
+  with its between-request scope stated in exec help and diagnostics.
+  Legacy outstanding reservations still block capped runs on replay.
+  [Spend controls](../design/plain-cli-v0.md#headless-spend-controls)
+- **RD-28.** Paid reservations are constrained per physical route:
+  strict admission reserves only the canonical Anthropic API-key route
+  with a positive fresh tariff snapshot, text/tools/thinking and the
+  fixed 4096-token output bound, refusing images, other shapes, plans,
+  credentials, endpoint overrides, and stale or unknown tariffs.
+  Admission records the tariff snapshot and request ceiling in
+  `eve/paid-reservation-v0`; settlement prices from that snapshot and
+  marks over-ceiling usage fail-closed. Fixtures cover provider
+  overhead, images and tools, cache rates, thinking, plan identity,
+  route changes, snapshot stability under overlay repricing, and crash
+  windows. Controlled reconciliation profiles are synthetic offline
+  evidence; no live paid invoice or provider contract was verified, so
+  the claimed ceiling remains conditional on the documented billing
+  model and is not an invoice guarantee.
+  [Paid reservations](../design/paid-reservations-v0.md) ·
+  [Spend admission](../../crates/cli/src/spend.rs) ·
+  [Exec fixtures](../../crates/cli/tests/exec.rs)
 - **RD-10, RD-11, and RD-12.** Narrow panes retain the connection and send hints
   when completions open. Model shorthand ranks base IDs ahead of tied
   variants, and a single adjacent-letter swap can recover an otherwise

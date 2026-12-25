@@ -12,8 +12,11 @@ mod shapes;
 mod thinking;
 
 pub use cost::{
-    cost_estimate_usd_micro, overlay_price, overlay_window, parse_overlay, OverlayRate,
-    OverlayWindow, PricingOverlay, PRICING_OVERLAY_VERSION, PRICING_VERSION,
+    ceiling_cost_micro, cost_estimate_usd_micro, overlay_price, overlay_rates, overlay_window,
+    parse_overlay, priced_cost_micro, request_input_token_ceiling, static_rates,
+    tariff_overlay_fresh, OverlayRate, OverlayWindow, PricingOverlay, Rates,
+    PAID_MESSAGE_OVERHEAD_TOKENS, PAID_REQUEST_OVERHEAD_TOKENS, PAID_TOOL_OVERHEAD_TOKENS,
+    PRICING_OVERLAY_VERSION, PRICING_VERSION, TARIFF_OVERLAY_MAX_AGE_SECS,
 };
 pub use image_gen::{
     image_gen_supported, images_path, parse_response as parse_image_gen_response,
@@ -24,8 +27,8 @@ pub use images::{image_supported, IMAGE_MEDIA_TYPES};
 pub use json::{esc, parse as parse_json, parse_floats as parse_json_floats, JVal, JsonError};
 pub use models::{builtin_model, BuiltinModel, BUILTIN_MODELS};
 pub use openai::{
-    http_get, http_post_form, parse_models, HttpResponse, ModelInfo, OpenAiAdapter, SseParser,
-    MAX_HEADER_BYTES, MAX_HTTP_BODY_BYTES, MAX_LINE_BYTES, MAX_MODELS_BODY_BYTES,
+    http_get, http_post_form, parse_models, CredentialKind, HttpResponse, ModelInfo, OpenAiAdapter,
+    SseParser, MAX_HEADER_BYTES, MAX_HTTP_BODY_BYTES, MAX_LINE_BYTES, MAX_MODELS_BODY_BYTES,
     MAX_MODELS_LISTED, MAX_RESPONSE_BYTES,
 };
 pub use provider::{

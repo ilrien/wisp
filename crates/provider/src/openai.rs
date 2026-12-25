@@ -283,6 +283,26 @@ fn tls_upgrade(
     Ok(Box::new(rustls::StreamOwned::new(connection, stream)))
 }
 
+/// Credential provenance attached to an adapter for route-aware
+/// callers such as strict paid reservations. Adapters built directly
+/// by fixtures and callers default to `Unspecified`, which strict paid
+/// admission refuses rather than assumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CredentialKind {
+    /// The caller did not record credential provenance.
+    #[default]
+    Unspecified,
+    /// A static API key from Wisp's credential file or process env.
+    ApiKey,
+    /// An OAuth access token (a grant/quota credential, not a
+    /// per-token API-key route).
+    OAuth,
+    /// Key material borrowed read-only from another harness.
+    External,
+    /// No credential: a keyless local endpoint.
+    Keyless,
+}
+
 /// Adapter bound to one `http(s)://` endpoint, model, credential,
 /// and wire shape. `Debug` redacts the key by construction.
 #[derive(Clone)]
@@ -291,6 +311,7 @@ pub struct OpenAiAdapter {
     api_key: String,
     model: String,
     shape: ApiShape,
+    credential: CredentialKind,
     connect_timeout: Duration,
     idle_timeout: Duration,
 }
@@ -402,9 +423,21 @@ impl OpenAiAdapter {
             api_key: config.api_key.clone(),
             model: config.model.clone(),
             shape,
+            credential: CredentialKind::Unspecified,
             connect_timeout: config.connect_timeout,
             idle_timeout: config.idle_timeout.min(MAX_IDLE_TIMEOUT),
         })
+    }
+
+    /// Records the credential provenance for route-aware callers.
+    pub fn with_credential(mut self, credential: CredentialKind) -> Self {
+        self.credential = credential;
+        self
+    }
+
+    /// The credential provenance recorded on this adapter.
+    pub fn credential(&self) -> CredentialKind {
+        self.credential
     }
 
     /// The wire shape this adapter speaks.
@@ -1628,6 +1661,7 @@ impl fmt::Debug for OpenAiAdapter {
             .field("api_key", &"<redacted>")
             .field("model", &self.model)
             .field("shape", &self.shape)
+            .field("credential", &self.credential)
             .field("connect_timeout", &self.connect_timeout)
             .field("idle_timeout", &self.idle_timeout)
             .finish()

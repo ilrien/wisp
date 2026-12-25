@@ -959,7 +959,9 @@ fn exec_help_distinguishes_strict_and_estimated_spend() {
     let output = run(&dir, &creds, &["--help"]);
     assert_eq!(output.status.code(), Some(0));
     let help = String::from_utf8(output.stdout).expect("UTF-8 help");
-    assert!(help.contains("Strict ceiling. Provider requests currently refuse."));
+    assert!(help.contains(
+        "Strict ceiling. Reserves a bounded canonical Anthropic API-key route; other routes refuse."
+    ));
     assert!(
         help.contains("Estimated threshold checked between requests. One request can exceed it.")
     );
@@ -1290,6 +1292,159 @@ fn exec_budget_limits_refuse_unbounded_or_unpriced_routes_before_connecting() {
             assert!(payloads.contains(&corelib::b64_encode(&bytes)), "{events}");
         }
     }
+}
+
+/// Strict paid admission needs the canonical Anthropic API-key route and
+/// a request shape its recorded tariff snapshot can bound. Tiny caps and
+/// image inputs refuse before any socket opens, and a non-API-key
+/// credential or endpoint override is refused as unenforceable.
+#[test]
+fn exec_strict_paid_cap_refuses_budget_images_and_plan_identity_before_connecting() {
+    let scratch = testsupport::scratch::scratch("wisp-exec-paid-admission");
+    let dir = scratch.as_path();
+    std::fs::write(
+        dir.join("catalog-anthropic.json"),
+        r#"{"ids":["claude-sonnet-4"]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("pic.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let command = |args: &[&str], envs: &[(&str, &str)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wisp"));
+        command
+            .args(args)
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", dir)
+            .env(
+                "RUSTUP_HOME",
+                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env(
+                "CARGO_HOME",
+                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+                }),
+            )
+            .env("WISP_CREDENTIALS_FILE", dir.join("credentials.env"));
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        command.output().unwrap()
+    };
+
+    // Canonical API key route, tiny cap: admission computes the bounded
+    // ceiling and refuses before dispatch.
+    let output = command(
+        &[
+            "exec",
+            "budget-session",
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-sonnet-4",
+            "--max-budget-usd",
+            "0.000001",
+            "--format",
+            "json",
+            "--",
+            "strict budget probe",
+        ],
+        &[("WISP_PROVIDER_ANTHROPIC_API_KEY", "fixture-key")],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("cannot reserve the bounded request"),
+        "{stderr}"
+    );
+    let events = String::from_utf8_lossy(&output.stdout);
+    assert!(!events.contains("paid-reservation"), "{events}");
+
+    // Images are outside the supported paid request shape; the tiny cap
+    // also guarantees this refusal never needs a socket.
+    let output = command(
+        &[
+            "exec",
+            "image-session",
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-sonnet-4",
+            "--max-budget-usd",
+            "0.000001",
+            "--",
+            "@pic.png describe it",
+        ],
+        &[("WISP_PROVIDER_ANTHROPIC_API_KEY", "fixture-key")],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("strict paid reservations do not cover image inputs"),
+        "{stderr}"
+    );
+    assert!(
+        !dir.join("image-session").join("assets").exists(),
+        "a refused image request stores no asset"
+    );
+
+    // OAuth access tokens are a different plan identity, not a Wisp API
+    // key; with a zero cap the refusal cannot reach a socket either way.
+    let output = command(
+        &[
+            "exec",
+            "oauth-session",
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-sonnet-4",
+            "--max-budget-usd",
+            "0",
+            "--",
+            "oauth plan probe",
+        ],
+        &[("WISP_PROVIDER_ANTHROPIC_ACCESS_TOKEN", "fixture-token")],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("credential is not a Wisp API key"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--stop-after-budget-usd"), "{stderr}");
+
+    // An endpoint override is not the canonical priced route.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let output = command(
+        &[
+            "exec",
+            "override-session",
+            "--provider",
+            "anthropic",
+            "--model",
+            "claude-sonnet-4",
+            "--max-budget-usd",
+            "0",
+            "--",
+            "override probe",
+        ],
+        &[
+            ("WISP_PROVIDER_ANTHROPIC_API_KEY", "fixture-key"),
+            ("WISP_PROVIDER_ANTHROPIC_BASE_URL", &base_url),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("endpoint override"), "{stderr}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 /// `--format json` prints the run's own events through the event

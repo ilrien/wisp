@@ -345,9 +345,10 @@ under "The adjustment: scale first, not ergonomics".
   matrix. [Provider matrix](design/provider-matrix-v0.md)
 - **EVE-55: cost/latency ledger.** Per-call usage, cache counts and
   latency are journaled. `wisp usage`, session `/usage` and the footer
-  share context inputs. Strict headless admission currently refuses
-  provider requests. The estimated threshold checks spend between
-  requests and records each attempt and settlement. [Headless controls](design/plain-cli-v0.md#headless-spend-controls)
+  share context inputs. Strict headless admission reserves a bounded
+  canonical Anthropic API-key route with a recorded tariff snapshot and
+  refuses routes it cannot bound. The estimated threshold checks spend
+  between requests and records each attempt and settlement. [Headless controls](design/plain-cli-v0.md#headless-spend-controls) · [Paid reservations](design/paid-reservations-v0.md)
 
 ## Phase 2 — Chat parity with Codex (EVE-56–EVE-62)
 

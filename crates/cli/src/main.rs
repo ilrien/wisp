@@ -47,6 +47,7 @@ mod report;
 mod result_schema;
 mod session;
 mod share;
+mod spend;
 mod steer;
 mod stop;
 mod summary;
@@ -512,7 +513,7 @@ fn main() {
                     println!("  --provider <name>         select a configured provider explicitly");
                     println!("  --model <id>              select a model id explicitly");
                     println!(
-                        "  --max-budget-usd          Strict ceiling. Provider requests currently refuse."
+                        "  --max-budget-usd          Strict ceiling. Reserves a bounded canonical Anthropic API-key route; other routes refuse."
                     );
                     println!(
                         "  --stop-after-budget-usd   Estimated threshold checked between requests. One request can exceed it."
@@ -2823,7 +2824,8 @@ fn discover_explicit_live(
         &provider::ProviderConfig::new(url, &creds.api_key, provider::UNSET_MODEL),
         provider::shape_for_provider(provider),
     )
-    .map_err(|error| format!("{provider}: {error}"))?;
+    .map_err(|error| format!("{provider}: {error}"))?
+    .with_credential(spend::credential_kind(creds.auth));
     let chosen_model = match model {
         Some(explicit) => explicit.to_string(),
         None => session::read_catalog(provider)
@@ -2921,7 +2923,7 @@ fn discover_live(remember_root: Option<&Path>) -> Result<Option<session::LivePro
             &provider::ProviderConfig::new(url, &creds.api_key, provider::UNSET_MODEL),
             provider::shape_for_provider(&name),
         ) {
-            Ok(adapter) => adapter,
+            Ok(adapter) => adapter.with_credential(spend::credential_kind(creds.auth)),
             Err(error) => {
                 failures.push(format!("{name}: {error}"));
                 continue;

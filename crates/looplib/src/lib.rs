@@ -141,6 +141,14 @@ pub const IMAGE_ATTACHED_VERSION: u32 = 1;
 pub const SPEND_ATTEMPT_SCHEMA: &str = "eve/spend-attempt-v0";
 /// Durable boundary for a strict, preflight spend reservation.
 pub const SPEND_RESERVATION_SCHEMA: &str = "eve/spend-reservation-v0";
+/// Durable boundary for a strict paid reservation: the recorded tariff
+/// snapshot and bounded request ceiling committed before dispatch, and
+/// the snapshot-priced settlement committed after usage.
+pub const PAID_RESERVATION_SCHEMA: &str = "eve/paid-reservation-v0";
+/// Version of the paid-reservation payload shape.
+pub const PAID_RESERVATION_VERSION: u32 = 1;
+/// Largest paid-reservation payload the loop will write or parse.
+pub const MAX_PAID_RESERVATION_BYTES: usize = 4096;
 
 /// A request is outstanding until its usage has been committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,9 +202,168 @@ impl SpendReservation {
     }
 }
 
+/// Tariff snapshot recorded at strict paid admission and reused at
+/// settlement, so a pricing overlay change between admission and
+/// settlement cannot reprice a reserved request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaidTariffSnapshot {
+    /// `builtin` for the compiled-in table or `registry` for a fresh overlay.
+    pub source: String,
+    /// Pricing table version behind the snapshot (1 static, 0 overlay).
+    pub pricing_version: u32,
+    /// Overlay fetch time in unix seconds; 0 for the built-in table.
+    pub fetched_at: u64,
+    /// Fresh prompt tokens, micro-USD per million.
+    pub prompt_per_million_micro: u64,
+    /// Completion tokens, micro-USD per million.
+    pub completion_per_million_micro: u64,
+    /// Cache-read prompt tokens, micro-USD per million.
+    pub cache_read_per_million_micro: u64,
+    /// Cache-write prompt tokens, micro-USD per million.
+    pub cache_write_per_million_micro: u64,
+    /// Upper bound on total input tokens for the admitted request.
+    pub input_token_ceiling: u64,
+    /// Upper bound on completion tokens for the admitted request.
+    pub output_token_ceiling: u64,
+}
+
+/// One strict paid-reservation journal transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaidReservationRecord {
+    /// Committed before dispatch with the complete tariff snapshot and
+    /// bounded request shape.
+    Reserved {
+        attempt: u64,
+        provider: String,
+        model: String,
+        shape: String,
+        tariff: PaidTariffSnapshot,
+        reserved_micro: u64,
+        wire_bytes: u64,
+        messages: u64,
+        tools: u64,
+        thinking: String,
+    },
+    /// Committed after usage is durable, priced from the same snapshot.
+    Settled {
+        attempt: u64,
+        provider: String,
+        model: String,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        cost_micro: u64,
+        reserved_micro: u64,
+        within: bool,
+    },
+}
+
+impl PaidReservationRecord {
+    /// Encodes one JSON object line carried after the schema tag.
+    pub fn encode(&self) -> String {
+        match self {
+            Self::Reserved {
+                attempt,
+                provider,
+                model,
+                shape,
+                tariff,
+                reserved_micro,
+                wire_bytes,
+                messages,
+                tools,
+                thinking,
+            } => format!(
+                "{{\"v\":{v},\"kind\":\"reserved\",\"attempt\":{attempt},\"provider\":\"{provider}\",\"model\":\"{model}\",\"shape\":\"{shape}\",\"tariff\":\"{tariff_source}\",\"pricing_v\":{pricing_v},\"fetched_at\":{fetched_at},\"prompt_rate\":{prompt_rate},\"completion_rate\":{completion_rate},\"cache_read_rate\":{cache_read_rate},\"cache_write_rate\":{cache_write_rate},\"input_ceiling\":{input_ceiling},\"output_ceiling\":{output_ceiling},\"reserved_micro\":{reserved_micro},\"wire_bytes\":{wire_bytes},\"messages\":{messages},\"tools\":{tools},\"thinking\":\"{thinking}\"}}",
+                v = PAID_RESERVATION_VERSION,
+                provider = esc(provider),
+                model = esc(model),
+                shape = esc(shape),
+                tariff_source = esc(&tariff.source),
+                pricing_v = tariff.pricing_version,
+                fetched_at = tariff.fetched_at,
+                prompt_rate = tariff.prompt_per_million_micro,
+                completion_rate = tariff.completion_per_million_micro,
+                cache_read_rate = tariff.cache_read_per_million_micro,
+                cache_write_rate = tariff.cache_write_per_million_micro,
+                input_ceiling = tariff.input_token_ceiling,
+                output_ceiling = tariff.output_token_ceiling,
+                thinking = esc(thinking),
+            ),
+            Self::Settled {
+                attempt,
+                provider,
+                model,
+                prompt_tokens,
+                completion_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                cost_micro,
+                reserved_micro,
+                within,
+            } => format!(
+                "{{\"v\":{v},\"kind\":\"settled\",\"attempt\":{attempt},\"provider\":\"{provider}\",\"model\":\"{model}\",\"prompt\":{prompt_tokens},\"completion\":{completion_tokens},\"cache_read\":{cache_read_tokens},\"cache_write\":{cache_write_tokens},\"cost_micro\":{cost_micro},\"reserved_micro\":{reserved_micro},\"within\":{within}}}",
+                v = PAID_RESERVATION_VERSION,
+                provider = esc(provider),
+                model = esc(model),
+            ),
+        }
+    }
+
+    /// Parses exactly what [`Self::encode`] emits; any other shape is
+    /// `None` so callers fail closed instead of guessing.
+    pub fn parse(body: &str) -> Option<Self> {
+        let body = body.trim();
+        if body.len() > MAX_PAID_RESERVATION_BYTES || !is_object_frame(body) {
+            return None;
+        }
+        if field_number(body, "\"v\":")? != u64::from(PAID_RESERVATION_VERSION) {
+            return None;
+        }
+        match field_string(body, "\"kind\":\"")?.as_str() {
+            "reserved" => Some(Self::Reserved {
+                attempt: field_number(body, "\"attempt\":")?,
+                provider: field_string(body, "\"provider\":\"")?,
+                model: field_string(body, "\"model\":\"")?,
+                shape: field_string(body, "\"shape\":\"")?,
+                tariff: PaidTariffSnapshot {
+                    source: field_string(body, "\"tariff\":\"")?,
+                    pricing_version: u32::try_from(field_number(body, "\"pricing_v\":")?).ok()?,
+                    fetched_at: field_number(body, "\"fetched_at\":")?,
+                    prompt_per_million_micro: field_number(body, "\"prompt_rate\":")?,
+                    completion_per_million_micro: field_number(body, "\"completion_rate\":")?,
+                    cache_read_per_million_micro: field_number(body, "\"cache_read_rate\":")?,
+                    cache_write_per_million_micro: field_number(body, "\"cache_write_rate\":")?,
+                    input_token_ceiling: field_number(body, "\"input_ceiling\":")?,
+                    output_token_ceiling: field_number(body, "\"output_ceiling\":")?,
+                },
+                reserved_micro: field_number(body, "\"reserved_micro\":")?,
+                wire_bytes: field_number(body, "\"wire_bytes\":")?,
+                messages: field_number(body, "\"messages\":")?,
+                tools: field_number(body, "\"tools\":")?,
+                thinking: field_string(body, "\"thinking\":\"")?,
+            }),
+            "settled" => Some(Self::Settled {
+                attempt: field_number(body, "\"attempt\":")?,
+                provider: field_string(body, "\"provider\":\"")?,
+                model: field_string(body, "\"model\":\"")?,
+                prompt_tokens: field_number(body, "\"prompt\":")?,
+                completion_tokens: field_number(body, "\"completion\":")?,
+                cache_read_tokens: field_number(body, "\"cache_read\":")?,
+                cache_write_tokens: field_number(body, "\"cache_write\":")?,
+                cost_micro: field_number(body, "\"cost_micro\":")?,
+                reserved_micro: field_number(body, "\"reserved_micro\":")?,
+                within: field_bool(body, "\"within\":")?,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod spend_reservation_tests {
-    use super::SpendReservation;
+    use super::{PaidReservationRecord, PaidTariffSnapshot, SpendReservation};
 
     #[test]
     fn reservation_payload_round_trips_and_rejects_malformed_values() {
@@ -210,6 +377,66 @@ mod spend_reservation_tests {
         );
         assert_eq!(SpendReservation::parse_body("reserved:-1"), None);
         assert_eq!(SpendReservation::parse_body("reserved:42x"), None);
+    }
+
+    #[test]
+    fn paid_reservation_records_round_trip_and_reject_tampering() {
+        let reserved = PaidReservationRecord::Reserved {
+            attempt: 7,
+            provider: "anthropic".to_string(),
+            model: "claude-sonnet-4".to_string(),
+            shape: "anthropic".to_string(),
+            tariff: PaidTariffSnapshot {
+                source: "builtin".to_string(),
+                pricing_version: 1,
+                fetched_at: 0,
+                prompt_per_million_micro: 3_000_000,
+                completion_per_million_micro: 15_000_000,
+                cache_read_per_million_micro: 3_000_000,
+                cache_write_per_million_micro: 6_000_000,
+                input_token_ceiling: 1234,
+                output_token_ceiling: 4096,
+            },
+            reserved_micro: 57_813,
+            wire_bytes: 900,
+            messages: 5,
+            tools: 12,
+            thinking: "high".to_string(),
+        };
+        assert_eq!(
+            PaidReservationRecord::parse(&reserved.encode()),
+            Some(reserved)
+        );
+        let settled = PaidReservationRecord::Settled {
+            attempt: 7,
+            provider: "anthropic".to_string(),
+            model: "claude-sonnet-4".to_string(),
+            prompt_tokens: 100,
+            completion_tokens: 20,
+            cache_read_tokens: 10,
+            cache_write_tokens: 5,
+            cost_micro: 450,
+            reserved_micro: 57_813,
+            within: true,
+        };
+        assert_eq!(
+            PaidReservationRecord::parse(&settled.encode()),
+            Some(settled)
+        );
+        assert_eq!(
+            PaidReservationRecord::parse(
+                "{\"v\":1,\"kind\":\"settled\",\"attempt\":1,\"provider\":\"p\",\"model\":\"m\",\"prompt\":1,\"completion\":1,\"cache_read\":0,\"cache_write\":0,\"cost_micro\":1,\"reserved_micro\":2}"
+            ),
+            None,
+            "a settled record without within is refused"
+        );
+        assert_eq!(PaidReservationRecord::parse("{"), None);
+        assert_eq!(
+            PaidReservationRecord::parse(
+                "{\"v\":2,\"kind\":\"settled\",\"attempt\":1,\"provider\":\"p\",\"model\":\"m\",\"prompt\":1,\"completion\":1,\"cache_read\":0,\"cache_write\":0,\"cost_micro\":1,\"reserved_micro\":2,\"within\":true}"
+            ),
+            None
+        );
     }
 }
 
@@ -2507,6 +2734,22 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
         reservation: SpendReservation,
     ) -> Result<(), WriterError> {
         self.append_custom(SPEND_RESERVATION_SCHEMA, reservation.body().into_bytes())?;
+        self.writer.commit()?;
+        Ok(())
+    }
+
+    /// Commits a strict paid-reservation transition: the recorded
+    /// tariff snapshot and request ceiling before dispatch, or the
+    /// snapshot-priced settlement after usage.
+    pub fn append_paid_reservation(
+        &mut self,
+        record: PaidReservationRecord,
+    ) -> Result<(), WriterError> {
+        let payload = record.encode();
+        if payload.len() > MAX_PAID_RESERVATION_BYTES {
+            return Err(WriterError::InvalidMetadata);
+        }
+        self.append_custom(PAID_RESERVATION_SCHEMA, payload.into_bytes())?;
         self.writer.commit()?;
         Ok(())
     }

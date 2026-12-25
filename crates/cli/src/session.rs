@@ -1561,6 +1561,21 @@ impl SpendLimit {
     }
 }
 
+/// The active strict paid reservation for the request in flight. Its
+/// tariff snapshot is the one admission recorded, so settlement prices
+/// the same rates even if the pricing overlay changes mid-request.
+#[derive(Debug, Clone)]
+struct PaidActiveReservation {
+    attempt: u64,
+    provider: String,
+    model: String,
+    pricing_version: u32,
+    rates: provider::Rates,
+    input_token_ceiling: u64,
+    output_token_ceiling: u64,
+    reserved_micro: u64,
+}
+
 /// Where a live provider's turns come from.
 ///
 /// An endpoint pushes its events; a contributed provider is pulled, one
@@ -1589,36 +1604,10 @@ impl TurnSource for LiveSource {
     ) -> Result<provider::FinishReason, provider::ProviderError> {
         match self {
             LiveSource::Http(adapter) => {
-                let sanitize_slash = matches!(
-                    adapter.host(),
-                    "openrouter.ai"
-                        | "api.mistral.ai"
-                        | "generativelanguage.googleapis.com"
-                        | "api.anthropic.com"
-                        | "integrate.api.nvidia.com"
-                );
-                if !sanitize_slash {
+                let (rewritten, wire_to_internal) =
+                    super::spend::wire_request_for_adapter(adapter, request);
+                if wire_to_internal.is_empty() {
                     return adapter.stream(request, cancel, on_event);
-                }
-                let mut wire_to_internal = std::collections::BTreeMap::new();
-                let mut rewritten = request.clone();
-                for tool in &mut rewritten.tools {
-                    if tool.name.contains('/') {
-                        let wire = tool.name.replace('/', "__");
-                        wire_to_internal.insert(wire.clone(), tool.name.clone());
-                        tool.name = wire;
-                    }
-                }
-                for msg in &mut rewritten.messages {
-                    for call in &mut msg.tool_calls {
-                        if call.name.contains('/') {
-                            let wire = call.name.replace('/', "__");
-                            wire_to_internal
-                                .entry(wire.clone())
-                                .or_insert_with(|| call.name.clone());
-                            call.name = wire;
-                        }
-                    }
                 }
                 adapter.stream(&rewritten, cancel, &mut |mut event| {
                     if let provider::ProviderEvent::Chunk(provider::Chunk::ToolCallDelta {
@@ -4955,6 +4944,9 @@ pub(crate) struct ChatSession {
     usage: SessionUsage,
     /// Headless spend limit. Interactive surfaces leave it unset.
     spend_limit: Option<SpendLimit>,
+    /// The active strict paid reservation for the in-flight provider
+    /// request, when `spend_limit` is `Maximum`.
+    paid_reservation: Option<PaidActiveReservation>,
     /// The branch that folder is on, for the strip's state line.
     ///
     /// A reading, not a watch: it is refreshed when the session opens
@@ -5339,6 +5331,7 @@ impl ChatSession {
             name: String::new(),
             usage: SessionUsage::default(),
             spend_limit: None,
+            paid_reservation: None,
             branch,
             context_window,
             thinking: provider::ThinkingLevel::Off,
@@ -6823,7 +6816,8 @@ impl ChatSession {
         via: Option<String>,
         usage: &provider::Usage,
     ) {
-        let (cost_usd_micro, pricing_version) = round_cost_micro(provider_name, model, usage);
+        let (cost_usd_micro, pricing_version) =
+            self.cost_for_provider_round(provider_name, model, usage);
         let record = looplib::CallUsage {
             via,
             model: model.to_owned(),
@@ -6850,7 +6844,7 @@ impl ChatSession {
             return;
         }
         self.usage.add(&record);
-        if let Err(error) = self.settle_estimated_attempt(true) {
+        if let Err(error) = self.settle_spend_attempt(true, Some(usage)) {
             self.view.push_system(&error);
         }
     }
@@ -8636,6 +8630,25 @@ impl ChatSession {
                     .to_string(),
             );
         }
+        if self.usage.paid_inconsistent {
+            return Err(
+                "spend limit cannot be enforced: paid reservation history is inconsistent"
+                    .to_string(),
+            );
+        }
+        if self.usage.paid_pending_attempt != 0 {
+            return Err(format!(
+                "spend limit cannot be enforced: an earlier paid reservation (attempt {}, ceiling {}) has unsettled usage",
+                self.usage.paid_pending_attempt,
+                frontend::view::format_dollars(self.usage.paid_pending_reserved_micro)
+            ));
+        }
+        if self.usage.paid_overrun {
+            return Err(
+                "spend limit cannot be enforced: an earlier paid request exceeded its recorded reservation ceiling"
+                    .to_string(),
+            );
+        }
         if self.usage.unpriced > 0 {
             return Err(format!(
                 "spend cap {} unenforceable: {} billed round(s) carry no price estimate",
@@ -8653,42 +8666,211 @@ impl ChatSession {
         Ok(())
     }
 
-    fn start_estimated_attempt(
+    /// Journals spend admission before a provider request: an estimated
+    /// attempt marker for the threshold mode, or the recorded tariff
+    /// snapshot and bounded request ceiling for a strict paid reservation.
+    fn start_spend_attempt(
         &mut self,
+        provider: &LiveProvider,
         messages: &[provider::ChatMessage],
         model: &str,
+        thinking: provider::ThinkingLevel,
     ) -> Result<(), String> {
-        if matches!(self.spend_limit, Some(SpendLimit::StopAfter(_))) {
-            self.check_spend_cap()?;
-            super::turn::check_history_request(
-                messages,
-                &self.tool_defs,
-                super::turn::context_budget(model),
-            )
-            .map_err(|error| error.to_string())?;
-            self.agent_loop
-                .append_spend_attempt(looplib::SpendAttempt::Started)
-                .map_err(|error| format!("could not journal spend admission: {error}"))?;
-            self.usage.estimated_attempt_pending = true;
+        let limit = match self.spend_limit {
+            None => return Ok(()),
+            Some(limit) => limit,
+        };
+        self.check_spend_cap()?;
+        super::turn::check_history_request(
+            messages,
+            &self.tool_defs,
+            super::turn::context_budget(model),
+        )
+        .map_err(|error| error.to_string())?;
+        match limit {
+            SpendLimit::StopAfter(_) => {
+                self.agent_loop
+                    .append_spend_attempt(looplib::SpendAttempt::Started)
+                    .map_err(|error| format!("could not journal spend admission: {error}"))?;
+                self.usage.estimated_attempt_pending = true;
+                Ok(())
+            }
+            SpendLimit::Maximum(cap) => {
+                let overlay = read_pricing_overlay(&provider.name);
+                let admission = super::spend::paid_admission(
+                    provider,
+                    &overlay,
+                    messages,
+                    &self.tool_defs,
+                    model,
+                    thinking,
+                    now_unix(),
+                )?;
+                let remaining = cap.saturating_sub(self.usage.cost_micro);
+                if admission.reserved_micro > remaining {
+                    return Err(format!(
+                        "spend cap {} cannot reserve the bounded request to {}/{} ({} micro-USD ceiling, {} remaining): refusing before dispatch",
+                        frontend::view::format_dollars(cap),
+                        provider.name,
+                        model,
+                        admission.reserved_micro,
+                        remaining
+                    ));
+                }
+                let attempt = self.usage.paid_attempt_high.saturating_add(1);
+                let reserved_micro = admission.reserved_micro;
+                let record = looplib::PaidReservationRecord::Reserved {
+                    attempt,
+                    provider: provider.name.clone(),
+                    model: model.to_string(),
+                    shape: "anthropic".to_string(),
+                    tariff: looplib::PaidTariffSnapshot {
+                        source: admission.tariff_source.to_string(),
+                        pricing_version: admission.pricing_version,
+                        fetched_at: admission.fetched_at,
+                        prompt_per_million_micro: admission.rates.prompt_per_million_micro,
+                        completion_per_million_micro: admission.rates.completion_per_million_micro,
+                        cache_read_per_million_micro: admission.rates.cache_read_per_million_micro,
+                        cache_write_per_million_micro: admission
+                            .rates
+                            .cache_write_per_million_micro,
+                        input_token_ceiling: admission.input_token_ceiling,
+                        output_token_ceiling: admission.output_token_ceiling,
+                    },
+                    reserved_micro,
+                    wire_bytes: admission.wire_bytes,
+                    messages: admission.messages,
+                    tools: admission.tools,
+                    thinking: admission.thinking.clone(),
+                };
+                self.agent_loop
+                    .append_paid_reservation(record)
+                    .map_err(|error| format!("could not journal paid reservation: {error}"))?;
+                self.usage.paid_pending_attempt = attempt;
+                self.usage.paid_pending_reserved_micro = reserved_micro;
+                self.usage.paid_attempt_high = attempt;
+                self.paid_reservation = Some(PaidActiveReservation {
+                    attempt,
+                    provider: provider.name.clone(),
+                    model: model.to_string(),
+                    pricing_version: admission.pricing_version,
+                    rates: admission.rates,
+                    input_token_ceiling: admission.input_token_ceiling,
+                    output_token_ceiling: admission.output_token_ceiling,
+                    reserved_micro,
+                });
+                Ok(())
+            }
         }
-        Ok(())
     }
 
-    fn settle_estimated_attempt(&mut self, usage_reported: bool) -> Result<(), String> {
-        if !matches!(self.spend_limit, Some(SpendLimit::StopAfter(_))) {
-            return Ok(());
+    /// Prices usage under the active paid snapshot when strict admission
+    /// reserved this request, falling back to the ordinary ledger estimate
+    /// for uncapped and estimated-threshold runs.
+    fn cost_for_provider_round(
+        &self,
+        provider_name: &str,
+        model: &str,
+        usage: &provider::Usage,
+    ) -> (Option<u64>, u32) {
+        if let Some(active) = &self.paid_reservation {
+            if active.provider.as_str() == provider_name && active.model.as_str() == model {
+                return (
+                    Some(provider::priced_cost_micro(&active.rates, usage)),
+                    active.pricing_version,
+                );
+            }
         }
-        if !usage_reported {
-            return Err(
-                "provider did not report usage; the estimated request remains unsettled"
-                    .to_string(),
-            );
+        round_cost_micro(provider_name, model, usage)
+    }
+
+    /// Journals spend settlement after usage is durable: an estimated
+    /// attempt marker or the snapshot-priced paid settlement.
+    fn settle_spend_attempt(
+        &mut self,
+        usage_reported: bool,
+        usage: Option<&provider::Usage>,
+    ) -> Result<(), String> {
+        let limit = match self.spend_limit {
+            None => return Ok(()),
+            Some(limit) => limit,
+        };
+        match limit {
+            SpendLimit::StopAfter(_) => {
+                if !usage_reported {
+                    return Err(
+                        "provider did not report usage; the estimated request remains unsettled"
+                            .to_string(),
+                    );
+                }
+                self.agent_loop
+                    .append_spend_attempt(looplib::SpendAttempt::Settled)
+                    .map_err(|error| format!("could not journal spend settlement: {error}"))?;
+                self.usage.estimated_attempt_pending = false;
+                Ok(())
+            }
+            SpendLimit::Maximum(_) => {
+                if !usage_reported {
+                    return Err(
+                        "provider did not report usage; the paid reservation remains unsettled"
+                            .to_string(),
+                    );
+                }
+                let Some(usage) = usage else {
+                    return Err(
+                        "provider reported usage without counters; the paid reservation remains unsettled"
+                            .to_string(),
+                    );
+                };
+                let Some(active) = self.paid_reservation.clone() else {
+                    return Err("paid reservation settlement has no active reservation".to_string());
+                };
+                if active.attempt != self.usage.paid_pending_attempt {
+                    return Err(
+                        "paid reservation settlement does not match the recorded attempt"
+                            .to_string(),
+                    );
+                }
+                let cost_micro = provider::priced_cost_micro(&active.rates, usage);
+                let total_input = usage
+                    .prompt_tokens
+                    .saturating_add(usage.cache_read_tokens)
+                    .saturating_add(usage.cache_write_tokens);
+                let within = cost_micro <= active.reserved_micro
+                    && total_input <= active.input_token_ceiling
+                    && usage.completion_tokens <= active.output_token_ceiling;
+                let record = looplib::PaidReservationRecord::Settled {
+                    attempt: active.attempt,
+                    provider: active.provider.clone(),
+                    model: active.model.clone(),
+                    prompt_tokens: usage.prompt_tokens,
+                    completion_tokens: usage.completion_tokens,
+                    cache_read_tokens: usage.cache_read_tokens,
+                    cache_write_tokens: usage.cache_write_tokens,
+                    cost_micro,
+                    reserved_micro: active.reserved_micro,
+                    within,
+                };
+                self.agent_loop
+                    .append_paid_reservation(record)
+                    .map_err(|error| format!("could not journal paid settlement: {error}"))?;
+                self.usage.paid_pending_attempt = 0;
+                self.usage.paid_pending_reserved_micro = 0;
+                self.paid_reservation = None;
+                if !within {
+                    self.usage.paid_overrun = true;
+                    return Err(format!(
+                        "paid reservation ceiling {} exceeded by actual cost {} (input {total_input} vs ceiling {}, output {} vs ceiling {}); refusing further capped requests",
+                        frontend::view::format_dollars(active.reserved_micro),
+                        frontend::view::format_dollars(cost_micro),
+                        active.input_token_ceiling,
+                        usage.completion_tokens,
+                        active.output_token_ceiling
+                    ));
+                }
+                Ok(())
+            }
         }
-        self.agent_loop
-            .append_spend_attempt(looplib::SpendAttempt::Settled)
-            .map_err(|error| format!("could not journal spend settlement: {error}"))?;
-        self.usage.estimated_attempt_pending = false;
-        Ok(())
     }
 
     fn check_spend_landing(&self, provider: &LiveProvider) -> Result<(), String> {
@@ -8699,9 +8881,18 @@ impl ChatSession {
         let model = &provider.model;
         let pair = format!("{}/{model}", provider.name);
         if matches!(limit, SpendLimit::Maximum(_)) {
-            return Err(format!(
-                "spend cap unenforceable: {pair} has no verified per-request cost ceiling. Use --stop-after-budget-usd for an estimated between-request threshold"
-            ));
+            super::spend::paid_route_quote(
+                provider,
+                &read_pricing_overlay(&provider.name),
+                now_unix(),
+            )?;
+            if self.usage.cost_micro >= limit.micro() {
+                return Err(format!(
+                    "spend cap {} reached: refusing another request to {pair}",
+                    frontend::view::format_dollars(limit.micro())
+                ));
+            }
+            return Ok(());
         }
         let name = provider.name.replace('_', "-");
         let overlay = read_pricing_overlay(&provider.name);
@@ -9001,6 +9192,13 @@ impl ChatSession {
                 .push_str("\n<image path=\"clipboard.png\" media=\"image/png\">");
             expanded.images.push(image);
         }
+        if matches!(self.spend_limit, Some(SpendLimit::Maximum(_)))
+            && !expanded.images.is_empty()
+            && self.live.is_some()
+        {
+            self.view.show_error(super::spend::PAID_IMAGE_REFUSAL);
+            return false;
+        }
         // The conversation the model is given: the journal's own turns.
         // It is read here, before this turn's note is journalled, so the
         // model is not told the current request twice. A session with no
@@ -9244,6 +9442,7 @@ impl ChatSession {
             }
         }
         let mut usage_reported = false;
+        let mut settled_usage: Option<provider::Usage> = None;
         let (reply, billed, tool_calls) = match &mut turn_provider {
             Some((provider, via)) => {
                 let mut messages = earlier.clone();
@@ -9254,7 +9453,10 @@ impl ChatSession {
                     tool_calls: Vec::new(),
                     images: std::mem::take(&mut turn_images),
                 });
-                if let Err(error) = self.start_estimated_attempt(&messages, &provider.model) {
+                let provider_ref: &LiveProvider = provider;
+                if let Err(error) =
+                    self.start_spend_attempt(provider_ref, &messages, &provider_ref.model, thinking)
+                {
                     self.view.show_error(&error);
                     self.clear_activity();
                     return false;
@@ -9335,13 +9537,19 @@ impl ChatSession {
                 ) {
                     Ok(outcome) => {
                         usage_reported = outcome.usage_reported;
+                        if outcome.usage_reported {
+                            settled_usage = Some(outcome.usage);
+                        }
                         self.exec_output_limited = outcome.output_limited;
                         // Unknown usage is marked, never priced as zero.
+                        // A strict paid reservation prices its round from
+                        // the snapshot admission recorded.
                         let (cost_usd_micro, pricing_version) = if outcome.usage_reported {
-                            // Registry pricing shadows the static table
-                            // (see `round_cost_micro`); unknown models
-                            // stay unpriced.
-                            round_cost_micro(&provider.name, &provider.model, &outcome.usage)
+                            self.cost_for_provider_round(
+                                &provider.name,
+                                &provider.model,
+                                &outcome.usage,
+                            )
                         } else {
                             (None, 0)
                         };
@@ -9533,7 +9741,7 @@ impl ChatSession {
             }
         };
         if turn_committed && live_selected {
-            if let Err(error) = self.settle_estimated_attempt(usage_reported) {
+            if let Err(error) = self.settle_spend_attempt(usage_reported, settled_usage.as_ref()) {
                 self.view.show_error(&error);
                 turn_committed = false;
             }
@@ -10622,20 +10830,10 @@ impl ChatSession {
                 self.end_chain();
                 return;
             }
-            if let Err(error) = self.start_estimated_attempt(&history, &model) {
-                self.view.show_error(&error);
-                self.end_chain();
-                return;
-            }
-            self.update_status("provider", "streaming");
-            self.view.begin_assistant();
-            // The chain's model is the live one — the check below proves
-            // it — and naming it here keeps the border title's subject from
-            // borrowing the provider the streaming call holds.
-            self.publish_activity(ActivityPhase::Streaming, Some(model.clone()));
             // The level clamps to the streaming pair (Pi's rule), said
             // once when it bites; direct rounds validated at
-            // selection, so only a landing clamps.
+            // selection, so only a landing clamps. Computed before
+            // admission because the request bound includes it.
             let thinking = match landed.as_ref() {
                 Some(physical) => {
                     let clamped = clamp_thinking_for_landing(
@@ -10654,6 +10852,24 @@ impl ChatSession {
                 }
                 None => self.thinking,
             };
+            let admission_provider = LiveProvider {
+                name: physical.name.clone(),
+                model: physical.model.clone(),
+                source: physical.source.clone(),
+            };
+            if let Err(error) =
+                self.start_spend_attempt(&admission_provider, &history, &model, thinking)
+            {
+                self.view.show_error(&error);
+                self.end_chain();
+                return;
+            }
+            self.update_status("provider", "streaming");
+            self.view.begin_assistant();
+            // The chain's model is the live one — the check below proves
+            // it — and naming it here keeps the border title's subject from
+            // borrowing the provider the streaming call holds.
+            self.publish_activity(ActivityPhase::Streaming, Some(model.clone()));
             let live = self.live.as_mut().expect("provider checked");
             let (source, wire_model) = match landed.as_mut() {
                 Some(physical) => (&mut physical.source, physical.model.clone()),
@@ -10754,8 +10970,13 @@ impl ChatSession {
             }
             // Journal this round's own usage with its text, then the text
             // turn, so the tokens are durable before any plan dispatches.
+            let settled_usage = if outcome.usage_reported {
+                Some(outcome.usage)
+            } else {
+                None
+            };
             let (round_cost, pricing_version) = if outcome.usage_reported {
-                round_cost_micro(&provider, &model, &outcome.usage)
+                self.cost_for_provider_round(&provider, &model, &outcome.usage)
             } else {
                 (None, 0)
             };
@@ -10803,7 +11024,9 @@ impl ChatSession {
                     return;
                 }
             }
-            if let Err(error) = self.settle_estimated_attempt(outcome.usage_reported) {
+            if let Err(error) =
+                self.settle_spend_attempt(outcome.usage_reported, settled_usage.as_ref())
+            {
                 self.view.show_error(&error);
                 self.end_chain();
                 return;
@@ -14415,11 +14638,16 @@ impl ChatSession {
             }
             other => other,
         };
-        let (api_key, base_url) = match &resolved {
-            Ok(creds) => (creds.api_key.clone(), creds.base_url.clone()),
+        let (api_key, base_url, credential) = match &resolved {
+            Ok(creds) => (
+                creds.api_key.clone(),
+                creds.base_url.clone(),
+                super::spend::credential_kind(creds.auth),
+            ),
             Err(_) if provider::key_optional(provider) => (
                 String::new(),
                 config::credentials::keyless_base_url(&entries, provider).unwrap_or_default(),
+                provider::CredentialKind::Keyless,
             ),
             Err(error) => {
                 return Err(format!(
@@ -14447,6 +14675,7 @@ impl ChatSession {
             &provider::ProviderConfig::new(url, &api_key, provider::UNSET_MODEL),
             provider::shape_for_provider(provider),
         )
+        .map(|adapter| adapter.with_credential(credential))
         .map_err(|error| format!("{provider}: {error}"))
     }
 
@@ -17481,6 +17710,16 @@ struct SessionUsage {
     estimated_attempt_pending: bool,
     /// A legacy strict reservation whose usage could still be unknown.
     legacy_reservation_pending: bool,
+    /// The attempt id of an outstanding strict paid reservation, or 0.
+    paid_pending_attempt: u64,
+    /// The ceiling recorded by the outstanding strict paid reservation.
+    paid_pending_reserved_micro: u64,
+    /// Highest strict paid attempt id seen by replay.
+    paid_attempt_high: u64,
+    /// A settled paid request exceeded its recorded reservation ceiling.
+    paid_overrun: bool,
+    /// Paid reservation records were malformed, nested, or mismatched.
+    paid_inconsistent: bool,
     /// How many provider rounds were billed.
     turns: u64,
     /// Prompt tokens billed so far.
@@ -18015,6 +18254,52 @@ pub(crate) fn rebuild_view_from_journal(
                         looplib::SpendReservation::parse_body(body),
                         Some(looplib::SpendReservation::Settled)
                     );
+                } else if let Some(body) = text
+                    .strip_prefix(looplib::PAID_RESERVATION_SCHEMA)
+                    .and_then(|body| body.strip_prefix('\n'))
+                {
+                    match looplib::PaidReservationRecord::parse(body) {
+                        Some(looplib::PaidReservationRecord::Reserved {
+                            attempt,
+                            reserved_micro,
+                            ..
+                        }) => {
+                            if stats.usage.paid_pending_attempt != 0
+                                || attempt <= stats.usage.paid_attempt_high
+                            {
+                                stats.usage.paid_inconsistent = true;
+                            }
+                            stats.usage.paid_pending_attempt = attempt;
+                            stats.usage.paid_pending_reserved_micro = reserved_micro;
+                            stats.usage.paid_attempt_high =
+                                stats.usage.paid_attempt_high.max(attempt);
+                        }
+                        Some(looplib::PaidReservationRecord::Settled {
+                            attempt,
+                            cost_micro,
+                            reserved_micro,
+                            within,
+                            ..
+                        }) => {
+                            if stats.usage.paid_pending_attempt != attempt
+                                || reserved_micro != stats.usage.paid_pending_reserved_micro
+                            {
+                                stats.usage.paid_inconsistent = true;
+                            }
+                            if stats.usage.paid_pending_attempt == attempt {
+                                stats.usage.paid_pending_attempt = 0;
+                                stats.usage.paid_pending_reserved_micro = 0;
+                            }
+                            if !within || cost_micro > reserved_micro {
+                                stats.usage.paid_overrun = true;
+                            }
+                            stats.usage.paid_attempt_high =
+                                stats.usage.paid_attempt_high.max(attempt);
+                        }
+                        None => {
+                            stats.usage.paid_inconsistent = true;
+                        }
+                    }
                 } else if text.starts_with("eve/") {
                     // An internal protocol event — session-phase and
                     // kin: machinery talking to itself. The journal
@@ -42884,6 +43169,625 @@ pub(crate) mod tests {
                 .expect_err("a catalog row does not establish a billing guarantee");
             assert!(error.contains(&format!("{name}/{model}")), "{error}");
             assert!(error.contains("--stop-after-budget-usd"), "{error}");
+        }
+    }
+
+    fn paid_anthropic_provider(model: &str, credential: provider::CredentialKind) -> LiveProvider {
+        let url = provider::default_base_url("anthropic").expect("canonical anthropic URL");
+        let adapter = provider::OpenAiAdapter::with_shape(
+            &provider::ProviderConfig::new(url, "fixture-key", provider::UNSET_MODEL),
+            provider::ApiShape::Anthropic,
+        )
+        .expect("canonical adapter builds")
+        .with_credential(credential);
+        LiveProvider {
+            name: "anthropic".to_string(),
+            model: model.to_string(),
+            source: LiveSource::Http(adapter),
+        }
+    }
+
+    fn paid_test_message(content: &str) -> provider::ChatMessage {
+        provider::ChatMessage {
+            role: provider::ChatRole::User,
+            content: content.to_string(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+
+    fn paid_journal_records(dir: &std::path::Path) -> Vec<looplib::PaidReservationRecord> {
+        use corelib::journal::ReplayItem;
+        let session_id = live_session_id(dir);
+        let mut records = Vec::new();
+        corelib::segments::replay_session_dir(&dir.join("segments"), &session_id, |item| {
+            if let ReplayItem::Record(record) = item {
+                let event = record.event();
+                if event.kind == corelib::EventKind::Custom {
+                    let text = String::from_utf8_lossy(&event.payload);
+                    if let Some(body) = text
+                        .strip_prefix(looplib::PAID_RESERVATION_SCHEMA)
+                        .and_then(|body| body.strip_prefix('\n'))
+                    {
+                        records.push(
+                            looplib::PaidReservationRecord::parse(body)
+                                .expect("paid reservation record parses"),
+                        );
+                    }
+                }
+            }
+            true
+        })
+        .expect("the journal replays");
+        records
+    }
+
+    fn journal_paid_usage(chat: &mut ChatSession, model: &str, usage: provider::Usage) {
+        let (cost_usd_micro, pricing_version) =
+            chat.cost_for_provider_round("anthropic", model, &usage);
+        let record = CallUsage {
+            via: None,
+            model: model.to_string(),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            total_tokens: usage.total_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cost_usd_micro,
+            latency_ms: 5,
+            attempts: 1,
+            pricing_version,
+            reported: true,
+        };
+        chat.agent_loop
+            .append_usage(&record)
+            .expect("usage frame commits");
+        chat.usage.add(&record);
+    }
+
+    #[test]
+    fn paid_reservation_records_snapshot_settles_from_it_and_survives_reopen() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = scratch();
+        let home = scratch();
+        let previous = std::env::var_os(config::credentials::CREDENTIALS_FILE_ENV);
+        std::env::set_var(
+            config::credentials::CREDENTIALS_FILE_ENV,
+            home.join("credentials.env"),
+        );
+        let provider = paid_anthropic_provider("claude-sonnet-4", provider::CredentialKind::ApiKey);
+        let messages = vec![paid_test_message("hello")];
+        let mut chat = session(&dir, Some(provider.clone()));
+        chat.set_spend_limit(SpendLimit::Maximum(1_000_000));
+        chat.start_spend_attempt(
+            &provider,
+            &messages,
+            "claude-sonnet-4",
+            provider::ThinkingLevel::Off,
+        )
+        .expect("the canonical API-key route admits");
+
+        let records = paid_journal_records(&dir);
+        assert_eq!(records.len(), 1);
+        let looplib::PaidReservationRecord::Reserved {
+            attempt,
+            provider: journal_provider,
+            model,
+            shape,
+            tariff,
+            reserved_micro,
+            wire_bytes,
+            messages: message_count,
+            tools,
+            thinking,
+        } = &records[0]
+        else {
+            panic!("first record is a reservation");
+        };
+        assert_eq!(*attempt, 1);
+        assert_eq!(journal_provider, "anthropic");
+        assert_eq!(model, "claude-sonnet-4");
+        assert_eq!(shape, "anthropic");
+        assert_eq!(tariff.source, "builtin");
+        assert_eq!(tariff.pricing_version, provider::PRICING_VERSION);
+        assert_eq!(tariff.fetched_at, 0);
+        assert_eq!(tariff.prompt_per_million_micro, 3_000_000);
+        assert_eq!(tariff.completion_per_million_micro, 15_000_000);
+        assert_eq!(tariff.cache_read_per_million_micro, 3_000_000);
+        assert_eq!(tariff.cache_write_per_million_micro, 6_000_000);
+        assert_eq!(tariff.output_token_ceiling, 4096);
+        assert_eq!(*message_count, 1);
+        assert_eq!(*tools, 0);
+        assert_eq!(thinking, "off");
+        assert_eq!(
+            tariff.input_token_ceiling,
+            *wire_bytes
+                + provider::PAID_REQUEST_OVERHEAD_TOKENS
+                + provider::PAID_MESSAGE_OVERHEAD_TOKENS
+        );
+        let static_rates = provider::static_rates("claude-sonnet-4").expect("static rates");
+        assert_eq!(
+            *reserved_micro,
+            provider::ceiling_cost_micro(
+                &static_rates,
+                tariff.input_token_ceiling,
+                tariff.output_token_ceiling
+            )
+        );
+
+        // Repricing the registry overlay after admission must not change
+        // the snapshot settlement prices under.
+        let repriced_overlay = format!(
+            r#"{{"source":"models.dev","fetched_at":{},"rates":{{"claude-sonnet-4":{{"prompt":30000000,"completion":150000000}}}}}}"#,
+            now_unix()
+        );
+        std::fs::write(pricing_path("anthropic"), repriced_overlay).expect("overlay writes");
+
+        let usage = provider::Usage {
+            prompt_tokens: 100,
+            completion_tokens: 40,
+            total_tokens: 190,
+            cache_read_tokens: 30,
+            cache_write_tokens: 20,
+        };
+        let expected_cost = provider::priced_cost_micro(&static_rates, &usage);
+        let (cost, version) = chat.cost_for_provider_round("anthropic", "claude-sonnet-4", &usage);
+        assert_eq!(
+            cost,
+            Some(expected_cost),
+            "settlement uses the recorded snapshot"
+        );
+        assert_eq!(version, provider::PRICING_VERSION);
+        let (repriced, overlay_version) = round_cost_micro("anthropic", "claude-sonnet-4", &usage);
+        assert_eq!(overlay_version, provider::PRICING_OVERLAY_VERSION);
+        assert_ne!(
+            repriced,
+            Some(expected_cost),
+            "the fresh overlay would price the round differently"
+        );
+        journal_paid_usage(&mut chat, "claude-sonnet-4", usage);
+        chat.settle_spend_attempt(true, Some(&usage))
+            .expect("usage inside the reserved ceiling settles");
+        let records = paid_journal_records(&dir);
+        assert_eq!(records.len(), 2);
+        match &records[1] {
+            looplib::PaidReservationRecord::Settled {
+                attempt,
+                provider: settled_provider,
+                model: settled_model,
+                prompt_tokens,
+                completion_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                cost_micro,
+                reserved_micro: settled_reserved,
+                within,
+            } => {
+                assert_eq!(*attempt, 1);
+                assert_eq!(settled_provider, "anthropic");
+                assert_eq!(settled_model, "claude-sonnet-4");
+                assert_eq!(*prompt_tokens, 100);
+                assert_eq!(*completion_tokens, 40);
+                assert_eq!(*cache_read_tokens, 30);
+                assert_eq!(*cache_write_tokens, 20);
+                assert_eq!(*cost_micro, expected_cost);
+                assert_eq!(*settled_reserved, *reserved_micro);
+                assert!(*within);
+            }
+            other => panic!("second record is a settlement: {other:?}"),
+        }
+        assert_eq!(chat.usage.cost_micro, expected_cost);
+        assert_eq!(chat.usage.paid_pending_attempt, 0);
+        assert_eq!(chat.usage.paid_attempt_high, 1);
+        drop(chat);
+
+        let mut reopened = session(&dir, Some(provider));
+        reopened.set_spend_limit(SpendLimit::Maximum(1_000_000));
+        reopened
+            .check_spend_cap()
+            .expect("clean settlement reopens");
+        assert_eq!(reopened.usage.cost_micro, expected_cost);
+        assert_eq!(reopened.usage.paid_pending_attempt, 0);
+        assert_eq!(reopened.usage.paid_attempt_high, 1);
+        match previous {
+            Some(value) => std::env::set_var(config::credentials::CREDENTIALS_FILE_ENV, value),
+            None => std::env::remove_var(config::credentials::CREDENTIALS_FILE_ENV),
+        }
+    }
+
+    #[test]
+    fn paid_reservation_crash_windows_stay_fail_closed_and_block_capped_requests() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let home = scratch();
+        let previous = std::env::var_os(config::credentials::CREDENTIALS_FILE_ENV);
+        std::env::set_var(
+            config::credentials::CREDENTIALS_FILE_ENV,
+            home.join("credentials.env"),
+        );
+        let provider = paid_anthropic_provider("claude-sonnet-4", provider::CredentialKind::ApiKey);
+        let messages = vec![paid_test_message("hello")];
+
+        // Crash after the reservation commits and before any usage.
+        let dir1 = scratch();
+        {
+            let mut chat = session(&dir1, Some(provider.clone()));
+            chat.set_spend_limit(SpendLimit::Maximum(1_000_000));
+            chat.start_spend_attempt(
+                &provider,
+                &messages,
+                "claude-sonnet-4",
+                provider::ThinkingLevel::Off,
+            )
+            .expect("reservation commits");
+        }
+        {
+            let mut reopened = session(&dir1, Some(provider.clone()));
+            reopened.set_spend_limit(SpendLimit::Maximum(1_000_000));
+            assert_eq!(reopened.usage.paid_pending_attempt, 1);
+            let error = reopened
+                .check_spend_cap()
+                .expect_err("an outstanding paid reservation blocks capped runs");
+            assert!(error.contains("earlier paid reservation"), "{error}");
+            let error = reopened
+                .check_spend_landing(&provider)
+                .expect_err("landing also refuses");
+            assert!(error.contains("earlier paid reservation"), "{error}");
+        }
+
+        // Crash after usage commits and before settlement.
+        let dir2 = scratch();
+        {
+            let mut chat = session(&dir2, Some(provider.clone()));
+            chat.set_spend_limit(SpendLimit::Maximum(1_000_000));
+            chat.start_spend_attempt(
+                &provider,
+                &messages,
+                "claude-sonnet-4",
+                provider::ThinkingLevel::Off,
+            )
+            .expect("reservation commits");
+            let usage = provider::Usage {
+                prompt_tokens: 100,
+                completion_tokens: 10,
+                total_tokens: 110,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            };
+            journal_paid_usage(&mut chat, "claude-sonnet-4", usage);
+            // Drop without settlement.
+        }
+        {
+            let mut reopened = session(&dir2, Some(provider.clone()));
+            reopened.set_spend_limit(SpendLimit::Maximum(1_000_000));
+            assert_eq!(reopened.usage.turns, 1);
+            assert!(reopened.usage.cost_micro > 0);
+            assert_eq!(reopened.usage.paid_pending_attempt, 1);
+            let error = reopened
+                .check_spend_cap()
+                .expect_err("committed usage does not clear an unsettled reservation");
+            assert!(error.contains("earlier paid reservation"), "{error}");
+        }
+
+        // Crash after settlement: clean reopen and the next attempt advances.
+        let dir3 = scratch();
+        {
+            let mut chat = session(&dir3, Some(provider.clone()));
+            chat.set_spend_limit(SpendLimit::Maximum(1_000_000));
+            chat.start_spend_attempt(
+                &provider,
+                &messages,
+                "claude-sonnet-4",
+                provider::ThinkingLevel::Off,
+            )
+            .expect("reservation commits");
+            let usage = provider::Usage {
+                prompt_tokens: 50,
+                completion_tokens: 10,
+                total_tokens: 60,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            };
+            journal_paid_usage(&mut chat, "claude-sonnet-4", usage);
+            chat.settle_spend_attempt(true, Some(&usage))
+                .expect("settles inside the ceiling");
+        }
+        {
+            let mut reopened = session(&dir3, Some(provider.clone()));
+            reopened.set_spend_limit(SpendLimit::Maximum(1_000_000));
+            reopened
+                .check_spend_cap()
+                .expect("settled session reopens cleanly");
+            assert_eq!(reopened.usage.paid_attempt_high, 1);
+            reopened
+                .start_spend_attempt(
+                    &provider,
+                    &messages,
+                    "claude-sonnet-4",
+                    provider::ThinkingLevel::Off,
+                )
+                .expect("a settled session admits the next request");
+            assert_eq!(reopened.usage.paid_pending_attempt, 2);
+            let records = paid_journal_records(&dir3);
+            assert!(matches!(
+                records.last(),
+                Some(looplib::PaidReservationRecord::Reserved { attempt: 2, .. })
+            ));
+        }
+        match previous {
+            Some(value) => std::env::set_var(config::credentials::CREDENTIALS_FILE_ENV, value),
+            None => std::env::remove_var(config::credentials::CREDENTIALS_FILE_ENV),
+        }
+    }
+
+    #[test]
+    fn paid_route_changes_plan_identity_and_budget_refusals_do_not_reuse_a_snapshot() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = scratch();
+        let home = scratch();
+        let previous = std::env::var_os(config::credentials::CREDENTIALS_FILE_ENV);
+        std::env::set_var(
+            config::credentials::CREDENTIALS_FILE_ENV,
+            home.join("credentials.env"),
+        );
+        let sonnet = paid_anthropic_provider("claude-sonnet-4", provider::CredentialKind::ApiKey);
+        let opus = paid_anthropic_provider("claude-opus-4", provider::CredentialKind::ApiKey);
+        let oauth = paid_anthropic_provider("claude-sonnet-4", provider::CredentialKind::OAuth);
+        let custom = LiveProvider {
+            name: "anthropic".to_string(),
+            model: "claude-sonnet-4".to_string(),
+            source: LiveSource::Http(
+                provider::OpenAiAdapter::with_shape(
+                    &provider::ProviderConfig::new(
+                        "http://127.0.0.1:9/v1",
+                        "fixture-key",
+                        provider::UNSET_MODEL,
+                    ),
+                    provider::ApiShape::Anthropic,
+                )
+                .expect("custom adapter builds")
+                .with_credential(provider::CredentialKind::ApiKey),
+            ),
+        };
+        let messages = vec![paid_test_message("route probe")];
+        let mut chat = session(&dir, Some(sonnet.clone()));
+        chat.set_spend_limit(SpendLimit::Maximum(5_000_000));
+        chat.check_spend_landing(&sonnet)
+            .expect("canonical sonnet route");
+        chat.check_spend_landing(&opus)
+            .expect("canonical opus route");
+        for (label, provider) in [
+            ("oauth plan identity", &oauth),
+            ("endpoint override", &custom),
+        ] {
+            let error = chat
+                .check_spend_landing(provider)
+                .expect_err("unsupported physical route refuses");
+            assert!(
+                error.contains("no verified per-request cost ceiling"),
+                "{label}: {error}"
+            );
+        }
+        chat.start_spend_attempt(
+            &sonnet,
+            &messages,
+            "claude-sonnet-4",
+            provider::ThinkingLevel::Off,
+        )
+        .expect("sonnet admission");
+        let usage = provider::Usage {
+            prompt_tokens: 40,
+            completion_tokens: 8,
+            total_tokens: 48,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        };
+        journal_paid_usage(&mut chat, "claude-sonnet-4", usage);
+        chat.settle_spend_attempt(true, Some(&usage))
+            .expect("sonnet settles");
+        let before_route_change = paid_journal_records(&dir).len();
+        chat.check_spend_landing(&custom)
+            .expect_err("a route change cannot borrow the earlier snapshot");
+        assert_eq!(paid_journal_records(&dir).len(), before_route_change);
+        chat.start_spend_attempt(
+            &opus,
+            &messages,
+            "claude-opus-4",
+            provider::ThinkingLevel::Off,
+        )
+        .expect("route change to opus takes its own snapshot");
+        let records = paid_journal_records(&dir);
+        assert_eq!(records.len(), 3);
+        match (&records[0], &records[2]) {
+            (
+                looplib::PaidReservationRecord::Reserved {
+                    attempt: first_attempt,
+                    model: first_model,
+                    tariff: first_tariff,
+                    ..
+                },
+                looplib::PaidReservationRecord::Reserved {
+                    attempt: second_attempt,
+                    model: second_model,
+                    tariff: second_tariff,
+                    ..
+                },
+            ) => {
+                assert_eq!(
+                    (*first_attempt, first_model.as_str()),
+                    (1, "claude-sonnet-4")
+                );
+                assert_eq!(
+                    (*second_attempt, second_model.as_str()),
+                    (2, "claude-opus-4")
+                );
+                assert_ne!(
+                    first_tariff.prompt_per_million_micro,
+                    second_tariff.prompt_per_million_micro
+                );
+                assert_eq!(first_tariff.prompt_per_million_micro, 3_000_000);
+                assert_eq!(second_tariff.prompt_per_million_micro, 15_000_000);
+            }
+            other => panic!("expected two snapshots: {other:?}"),
+        }
+
+        // A tiny cap refuses before appending any reservation.
+        let tiny_dir = scratch();
+        let mut tiny = session(&tiny_dir, Some(sonnet.clone()));
+        tiny.set_spend_limit(SpendLimit::Maximum(10));
+        let error = tiny
+            .start_spend_attempt(
+                &sonnet,
+                &messages,
+                "claude-sonnet-4",
+                provider::ThinkingLevel::Off,
+            )
+            .expect_err("a reservation that cannot fit the cap refuses");
+        assert!(
+            error.contains("cannot reserve the bounded request"),
+            "{error}"
+        );
+        assert!(paid_journal_records(&tiny_dir).is_empty());
+        assert_eq!(tiny.usage.paid_pending_attempt, 0);
+
+        // A stale registry overlay refuses the strict cap rather than
+        // trusting old rates.
+        let stale_dir = scratch();
+        let mut stale = session(&stale_dir, Some(sonnet.clone()));
+        stale.set_spend_limit(SpendLimit::Maximum(5_000_000));
+        std::fs::write(
+            pricing_path("anthropic"),
+            format!(
+                r#"{{"source":"models.dev","fetched_at":{},"rates":{{"claude-sonnet-4":{{"prompt":1000,"completion":2000}}}}}}"#,
+                now_unix().saturating_sub(provider::TARIFF_OVERLAY_MAX_AGE_SECS + 60)
+            ),
+        )
+        .expect("stale overlay writes");
+        let error = stale
+            .check_spend_landing(&sonnet)
+            .expect_err("stale overlay refuses");
+        assert!(
+            error.contains("tariff snapshot is stale or undated"),
+            "{error}"
+        );
+        std::fs::write(
+            pricing_path("anthropic"),
+            format!(
+                r#"{{"source":"models.dev","fetched_at":{},"rates":{{"claude-sonnet-4":{{"prompt":1000,"completion":2000}}}}}}"#,
+                now_unix()
+            ),
+        )
+        .expect("fresh overlay writes");
+        stale
+            .start_spend_attempt(
+                &sonnet,
+                &messages,
+                "claude-sonnet-4",
+                provider::ThinkingLevel::Off,
+            )
+            .expect("fresh overlay admits");
+        let records = paid_journal_records(&stale_dir);
+        match &records[0] {
+            looplib::PaidReservationRecord::Reserved { tariff, .. } => {
+                assert_eq!(tariff.source, "registry");
+                assert_eq!(tariff.pricing_version, provider::PRICING_OVERLAY_VERSION);
+                assert!(tariff.fetched_at > 0);
+                assert_eq!(tariff.prompt_per_million_micro, 1000);
+                assert_eq!(tariff.cache_write_per_million_micro, 2000);
+            }
+            other => panic!("expected a registry snapshot: {other:?}"),
+        }
+        match previous {
+            Some(value) => std::env::set_var(config::credentials::CREDENTIALS_FILE_ENV, value),
+            None => std::env::remove_var(config::credentials::CREDENTIALS_FILE_ENV),
+        }
+    }
+
+    #[test]
+    fn paid_settlement_flags_usage_over_ceiling_and_blocks_further_requests() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = scratch();
+        let home = scratch();
+        let previous = std::env::var_os(config::credentials::CREDENTIALS_FILE_ENV);
+        std::env::set_var(
+            config::credentials::CREDENTIALS_FILE_ENV,
+            home.join("credentials.env"),
+        );
+        let provider = paid_anthropic_provider("claude-sonnet-4", provider::CredentialKind::ApiKey);
+        let messages = vec![paid_test_message("ceiling check")];
+        let mut chat = session(&dir, Some(provider.clone()));
+        chat.set_spend_limit(SpendLimit::Maximum(5_000_000));
+        chat.start_spend_attempt(
+            &provider,
+            &messages,
+            "claude-sonnet-4",
+            provider::ThinkingLevel::Off,
+        )
+        .expect("admission");
+        let records = paid_journal_records(&dir);
+        let (input_ceiling, reserved_micro) = match &records[0] {
+            looplib::PaidReservationRecord::Reserved {
+                tariff,
+                reserved_micro,
+                ..
+            } => (tariff.input_token_ceiling, *reserved_micro),
+            other => panic!("expected reservation: {other:?}"),
+        };
+        let over = provider::Usage {
+            prompt_tokens: 0,
+            completion_tokens: 4097,
+            total_tokens: input_ceiling + 4097,
+            cache_read_tokens: 0,
+            cache_write_tokens: input_ceiling,
+        };
+        let cost = provider::priced_cost_micro(
+            &provider::static_rates("claude-sonnet-4").expect("static rates"),
+            &over,
+        );
+        assert!(
+            cost > reserved_micro,
+            "over-ceiling usage exceeds the reserved cost ceiling"
+        );
+        journal_paid_usage(&mut chat, "claude-sonnet-4", over);
+        let error = chat
+            .settle_spend_attempt(true, Some(&over))
+            .expect_err("over-ceiling usage is flagged");
+        assert!(error.contains("exceeded by actual cost"), "{error}");
+        assert!(chat.usage.paid_overrun);
+        let records = paid_journal_records(&dir);
+        match records.last() {
+            Some(looplib::PaidReservationRecord::Settled {
+                within,
+                cost_micro,
+                reserved_micro: recorded_reserved,
+                ..
+            }) => {
+                assert!(!*within);
+                assert_eq!(*cost_micro, cost);
+                assert_eq!(*recorded_reserved, reserved_micro);
+            }
+            other => panic!("expected settled record: {other:?}"),
+        }
+        let error = chat
+            .check_spend_cap()
+            .expect_err("overrun blocks further capped requests");
+        assert!(
+            error.contains("exceeded its recorded reservation ceiling"),
+            "{error}"
+        );
+        drop(chat);
+        let mut reopened = session(&dir, Some(provider));
+        reopened.set_spend_limit(SpendLimit::Maximum(5_000_000));
+        let error = reopened
+            .check_spend_cap()
+            .expect_err("replay keeps the overrun fail-closed");
+        assert!(
+            error.contains("exceeded its recorded reservation ceiling"),
+            "{error}"
+        );
+        match previous {
+            Some(value) => std::env::set_var(config::credentials::CREDENTIALS_FILE_ENV, value),
+            None => std::env::remove_var(config::credentials::CREDENTIALS_FILE_ENV),
         }
     }
 

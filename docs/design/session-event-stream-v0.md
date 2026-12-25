@@ -109,11 +109,23 @@ started attempt without a settlement leaves the journal's spend
 unknown for future capped requests. Uncapped requests leave that
 state alone.
 
+Supported strict paid admission writes `eve/paid-reservation-v0`, one
+LF and a JSON object with either `kind: "reserved"` or
+`kind: "settled"`. A reservation records the provider, model, wire
+shape, complete tariff snapshot, request bounds and thinking level
+before dispatch; its settlement records the reported token categories,
+the snapshot-priced cost, the reserved ceiling, and whether the cost and
+usage stayed within the bound. Replay prices nothing from the record; it
+checks attempt matching, cleared state, and fail-closed overrun or
+inconsistency flags. An outstanding or inconsistent paid history blocks
+further capped requests. [Paid reservations](paid-reservations-v0.md)
+
 Older journals can contain `eve/spend-reservation-v0`, with
 `reserved:<micro-usd>` before the request and `settled` after usage
 was committed. Replay treats the latest reservation as outstanding
-until a later settlement fact appears. Current exec
-writes estimated attempt records.
+until a later settlement fact appears. Current exec writes estimated
+attempt records for `--stop-after-budget-usd` and paid-reservation
+records for supported `--max-budget-usd` requests.
 
 `wisp exec --format json` uses the same event encoding for its
 receipt. It emits records after the invocation's first cursor

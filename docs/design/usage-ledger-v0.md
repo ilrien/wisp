@@ -12,7 +12,11 @@ plus the cache split (`cache_read`/`cache_write`) since schema v3 and
 the `reported` flag since schema v4. `prompt` is fresh input only — a
 cache read is reported as cache, not as prompt — so a prompt count from
 before the split reads higher than the same turn journals today; the
-billed total is unchanged, because cache is priced at the prompt rate.
+ordinary estimate keeps the billed total unchanged by pricing cache at
+the prompt rate. Strict paid settlement prices each category separately
+from its recorded tariff snapshot: cache read at the prompt rate and
+cache write at twice the prompt rate as conservative ceiling allowances.
+[Paid reservations](paid-reservations-v0.md)
 v1/v2 lines parse with zero cache, and v1–v3 lines parse with
 `reported: true` so existing journals keep their billed usage. A v4
 line without a valid boolean `reported` is refused.

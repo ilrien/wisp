@@ -1116,7 +1116,7 @@ fn local_plugin_session_lifecycle_diagnostics_cover_handshake_crash_restart_and_
     assert_success("update crashy to healthy v2", &updated);
     assert!(String::from_utf8_lossy(&updated.stdout).contains("updated plugin crashy to 0.2.0"));
     let (base_url, requests, server) = start_provider(vec![
-        tool_response("fixture/crashy"),
+        tool_response_with_id("call-local-restart", "fixture/crashy"),
         text_response("restart follow-up done"),
     ]);
     let restarted = run_wisp(
@@ -1916,6 +1916,11 @@ fn write_abi_source(
 ) -> PathBuf {
     let source = source_root.join(format!("{name}-{version}"));
     fs::create_dir_all(source.join("bin")).unwrap();
+    fs::write(
+        source.join("Cargo.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+    )
+    .unwrap();
     fs::write(source.join("bin/plugin"), FIXTURE).unwrap();
     #[cfg(unix)]
     {
@@ -2268,9 +2273,14 @@ fn text_response(text: &str) -> String {
 }
 
 fn tool_response(method: &str) -> String {
+    tool_response_with_id("call-local", method)
+}
+
+fn tool_response_with_id(id: &str, method: &str) -> String {
+    let id = json_string(id);
     let name = json_string(method);
     format!(
-        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call-local\",\"function\":{{\"name\":{name},\"arguments\":\"{{}}\"}}}}]}},\"finish_reason\":null}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"
+        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":{id},\"function\":{{\"name\":{name},\"arguments\":\"{{}}\"}}}}]}},\"finish_reason\":null}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"
     )
 }
 

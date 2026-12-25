@@ -38,6 +38,7 @@ mod oauth;
 mod paint;
 mod plain;
 mod plugin;
+mod plugin_lifecycle;
 mod plugin_provider;
 mod queue;
 mod recall;
@@ -62,6 +63,7 @@ mod worktree;
 use cli::command_registry::{
     CommandError, CommandId, CommandRegistry, InvocationSource, EXEC_USAGE,
 };
+use plugin_lifecycle::{diagnostic, install_error_stage, recovery_member, LifecycleStage};
 use std::path::{Path, PathBuf};
 
 /// Resolve one path-position token: a leading dash is a flag, never
@@ -1841,7 +1843,10 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
                         std::process::exit(0);
                     }
                     Err(error) => {
-                        eprintln!("plugin status failed: {error}");
+                        eprintln!(
+                            "plugin status failed: {}",
+                            diagnostic(&name, LifecycleStage::Discovery, &error.to_string())
+                        );
                         std::process::exit(1);
                     }
                 }
@@ -1853,18 +1858,38 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
         let target = target_name.as_deref().unwrap_or_default();
         if !allowed_plugins.iter().any(|allowed| allowed == target) {
             eprintln!(
-                "plugin enable failed: plugin {target:?} is not allowlisted in the user layer"
+                "plugin enable failed: {}",
+                diagnostic(
+                    target,
+                    LifecycleStage::Enable,
+                    &format!("plugin {target:?} is not allowlisted in the user layer")
+                )
             );
             std::process::exit(1);
         }
         let inspector = install::PluginInspector::new(Path::new(&store_dir));
         let status = inspector.status(target).unwrap_or_else(|error| {
-            eprintln!("plugin enable failed: {error}");
+            eprintln!(
+                "plugin enable failed: {}",
+                diagnostic(target, LifecycleStage::Discovery, &error.to_string())
+            );
             std::process::exit(1);
         });
         if !status.abi_valid || status.build_pending {
+            let stage = if status.build_pending {
+                LifecycleStage::Approval
+            } else {
+                LifecycleStage::Discovery
+            };
             eprintln!(
-                "plugin enable failed: plugin {target:?} has no valid static ABI-v0 descriptor or still needs build approval"
+                "plugin enable failed: {}",
+                diagnostic(
+                    target,
+                    stage,
+                    &format!(
+                        "plugin {target:?} has no valid static ABI-v0 descriptor or still needs build approval"
+                    )
+                )
             );
             std::process::exit(1);
         }
@@ -1875,13 +1900,34 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
             std::process::exit(1);
         });
     for tag in &recovery.discarded_staging {
-        eprintln!("recovered: discarded staging {tag}");
+        eprintln!(
+            "recovered: {}",
+            diagnostic(
+                recovery_member(tag),
+                LifecycleStage::Rollback,
+                &format!("discarded staging {tag}")
+            )
+        );
     }
     for tag in &recovery.restored_from_backup {
-        eprintln!("recovered: restored {tag} from backup");
+        eprintln!(
+            "recovered: {}",
+            diagnostic(
+                recovery_member(tag),
+                LifecycleStage::Rollback,
+                &format!("restored {tag} from backup")
+            )
+        );
     }
     for tag in &recovery.dropped_backup {
-        eprintln!("recovered: dropped committed backup {tag}");
+        eprintln!(
+            "recovered: {}",
+            diagnostic(
+                recovery_member(tag),
+                LifecycleStage::Rollback,
+                &format!("dropped committed backup {tag}")
+            )
+        );
     }
     match action {
         StoreAction::Remove => {
@@ -1896,7 +1942,14 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
                     std::process::exit(0);
                 }
                 Err(error) => {
-                    eprintln!("plugin remove failed: {error}");
+                    eprintln!(
+                        "plugin remove failed: {}",
+                        diagnostic(
+                            &target,
+                            install_error_stage(&error, LifecycleStage::Removal),
+                            &error.to_string()
+                        )
+                    );
                     std::process::exit(1);
                 }
             }
@@ -1909,7 +1962,14 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
                     std::process::exit(0);
                 }
                 Err(error) => {
-                    eprintln!("plugin enable failed: {error}");
+                    eprintln!(
+                        "plugin enable failed: {}",
+                        diagnostic(
+                            &target,
+                            install_error_stage(&error, LifecycleStage::Enable),
+                            &error.to_string()
+                        )
+                    );
                     std::process::exit(1);
                 }
             }
@@ -1922,7 +1982,14 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
                     std::process::exit(0);
                 }
                 Err(error) => {
-                    eprintln!("plugin disable failed: {error}");
+                    eprintln!(
+                        "plugin disable failed: {}",
+                        diagnostic(
+                            &target,
+                            install_error_stage(&error, LifecycleStage::Disable),
+                            &error.to_string()
+                        )
+                    );
                     std::process::exit(1);
                 }
             }
@@ -1938,7 +2005,14 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
                     std::process::exit(0);
                 }
                 Err(error) => {
-                    eprintln!("plugin approve-build failed: {error}");
+                    eprintln!(
+                        "plugin approve-build failed: {}",
+                        diagnostic(
+                            &target,
+                            install_error_stage(&error, LifecycleStage::Approval),
+                            &error.to_string()
+                        )
+                    );
                     std::process::exit(1);
                 }
             }
@@ -2133,7 +2207,19 @@ fn run_plugin_store(args: impl Iterator<Item = String>, action: StoreAction) -> 
                     std::process::exit(0);
                 }
                 Err(error) => {
-                    eprintln!("plugin store failed: {error}");
+                    let fallback = if is_update {
+                        LifecycleStage::Update
+                    } else {
+                        LifecycleStage::Install
+                    };
+                    eprintln!(
+                        "plugin store failed: {}",
+                        diagnostic(
+                            &target,
+                            install_error_stage(&error, fallback),
+                            &error.to_string()
+                        )
+                    );
                     std::process::exit(1);
                 }
             }

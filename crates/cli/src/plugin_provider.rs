@@ -103,11 +103,20 @@ impl PluginProvider {
 ///
 /// The provider's name travels with the verdict: a refusal is the
 /// operator's answer about *their* provider, and a name makes the
-/// difference between "refused" and "refused by my-provider".
-fn plugin_error(name: &str, error: providerhost::DriverError) -> ProviderError {
+/// difference between "refused" and "refused by my-provider". A
+/// transport failure also names the plugin member and the call stage,
+/// because a contributed provider crash is a local-plugin lifecycle
+/// failure.
+fn plugin_error(member: &str, name: &str, error: providerhost::DriverError) -> ProviderError {
     use providerhost::{DriverError, REQUEST_REFUSED_CODE};
     match error {
-        DriverError::Transport(head) => ProviderError::Transport(head),
+        DriverError::Transport(head) => {
+            ProviderError::Transport(crate::plugin_lifecycle::diagnostic(
+                member,
+                crate::plugin_lifecycle::LifecycleStage::Call,
+                &format!("provider {name}: {head}"),
+            ))
+        }
         // A refusal is a refusal: the plugin will not take the
         // request, and asking again gets the same answer. It is not a
         // transport fault, so it is not retried.
@@ -160,7 +169,14 @@ impl TurnSource for PluginProvider {
     ) -> Result<FinishReason, ProviderError> {
         let wire_request = PluginProvider::request_for(request);
         let mut supervisor = self.supervisor.lock().map_err(|_| {
-            ProviderError::Transport("the provider supervisor lock is poisoned".to_string())
+            ProviderError::Transport(crate::plugin_lifecycle::diagnostic(
+                self.plugin.as_str(),
+                crate::plugin_lifecycle::LifecycleStage::Call,
+                &format!(
+                    "provider {}: the provider supervisor lock is poisoned",
+                    self.name()
+                ),
+            ))
         })?;
         let mut driver = SubprocessProvider::for_plugin(
             &mut supervisor,
@@ -180,7 +196,7 @@ impl TurnSource for PluginProvider {
         // after it produced nothing.
         driver
             .send_request(&wire_request)
-            .map_err(|error| plugin_error(self.name(), error))?;
+            .map_err(|error| plugin_error(self.plugin.as_str(), self.name(), error))?;
         let mut index = 0u32;
         let mut quiet = Instant::now();
         loop {
@@ -213,10 +229,13 @@ impl TurnSource for PluginProvider {
                     // A failed driver turn reached `poll_event` as an
                     // event (the transport died and `fail()` produced it):
                     // it is a failed turn, not a completed one.
-                    return Err(ProviderError::Protocol(format!(
-                        "{}: {reason}",
-                        self.name()
-                    )));
+                    return Err(ProviderError::Protocol(
+                        crate::plugin_lifecycle::diagnostic(
+                            self.plugin.as_str(),
+                            crate::plugin_lifecycle::LifecycleStage::Call,
+                            &format!("provider {}: {reason}", self.name()),
+                        ),
+                    ));
                 }
                 Ok(Some(LoopEvent::TurnEnd)) | Ok(Some(LoopEvent::RunEnd)) => {
                     let usage = driver.usage();
@@ -244,7 +263,9 @@ impl TurnSource for PluginProvider {
                     }
                     on_event(ProviderEvent::Heartbeat);
                 }
-                Err(error) => return Err(plugin_error(self.name(), error)),
+                Err(error) => {
+                    return Err(plugin_error(self.plugin.as_str(), self.name(), error));
+                }
             }
         }
     }
@@ -437,6 +458,7 @@ mod tests {
     fn a_refused_request_is_a_refusal_not_a_transport_fault() {
         let error = plugin_error(
             "fixture-provider",
+            "fixture-provider",
             providerhost::DriverError::Plugin {
                 code: providerhost::REQUEST_REFUSED_CODE,
                 message: "the provider refused the request".to_string(),
@@ -454,6 +476,7 @@ mod tests {
     fn a_failed_plugin_is_not_a_refusal() {
         let error = plugin_error(
             "fixture-provider",
+            "fixture-provider",
             providerhost::DriverError::Plugin {
                 code: -32603,
                 message: "the plugin fell over".to_string(),
@@ -462,6 +485,26 @@ mod tests {
         assert!(
             matches!(error, ProviderError::Protocol(_)),
             "a failed plugin is a protocol fault: {error:?}"
+        );
+    }
+
+    /// A provider transport failure names the plugin member and the
+    /// call stage before the driver's bounded head.
+    #[test]
+    fn a_transport_failure_names_member_and_stage() {
+        let error = plugin_error(
+            "atlas",
+            "atlas_provider",
+            providerhost::DriverError::Transport(
+                "plugin atlas: call \"c-1\" lost its child: exit code 9".to_string(),
+            ),
+        );
+        let ProviderError::Transport(head) = error else {
+            panic!("transport failure stays transport: {error:?}");
+        };
+        assert!(
+            head.starts_with("local plugin \"atlas\" stage=call: provider atlas_provider: "),
+            "{head}"
         );
     }
 

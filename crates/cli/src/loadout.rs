@@ -7,10 +7,11 @@
 //! manifest or a second protocol.
 
 use super::plugin::{load_default_loadout, resolve_loadout_binary, Loadout};
+use crate::plugin_lifecycle::{self, LifecycleStage};
 use config::{Config, LayerKind};
 use corelib::ids::PluginId;
 use install::PluginInspector;
-use pluginapi::approval::{ToolCatalog, ToolDescriptor};
+use pluginapi::approval::{CatalogError, ToolCatalog, ToolDescriptor};
 use pluginapi::registry::{Activator, Disposable, Registry};
 use provider::JVal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1717,6 +1718,17 @@ fn resolve_composition(
         Some(active) => active.path.display().to_string(),
         None => "built-in default bundle (no local profile active)".to_string(),
     };
+    // Every refusal is a discovery-stage diagnosis: the member names
+    // are already in each line, and the stage suffix makes the
+    // lifecycle attribution explicit wherever the report is shown.
+    let conflicts: Vec<String> = conflicts
+        .into_iter()
+        .map(|line| format!("{line} [stage=discovery]"))
+        .collect();
+    let problems: Vec<String> = problems
+        .into_iter()
+        .map(|line| format!("{line} [stage=discovery]"))
+        .collect();
     Ok(Composition {
         profile_label: label,
         profile_source,
@@ -1726,7 +1738,7 @@ fn resolve_composition(
         members,
         excluded,
         conflicts,
-        problems: problems.into_iter().collect(),
+        problems,
         planned,
     })
 }
@@ -1777,7 +1789,15 @@ fn rollback_activation(
         errors.push("coding loadout supervisor lock poisoned".to_string());
     }
     if errors.is_empty() {
-        "activation rollback completed".to_string()
+        if activated.is_empty() {
+            "activation rollback completed".to_string()
+        } else {
+            let rolled: Vec<&str> = activated.iter().map(PluginId::as_str).collect();
+            format!(
+                "activation rollback completed (rolled back: {})",
+                rolled.join(", ")
+            )
+        }
     } else {
         format!("activation rollback reported: {}", errors.join("; "))
     }
@@ -1789,6 +1809,7 @@ fn spawn_activator(
     binary: PathBuf,
     args: Vec<String>,
 ) -> Activator {
+    let member = id.as_str().to_string();
     Box::new(move || {
         let resource = SupervisedResource {
             supervisor: Arc::clone(&supervisor),
@@ -1799,10 +1820,47 @@ fn spawn_activator(
             .map_err(|_| "coding loadout supervisor lock poisoned".to_string())?;
         child_supervisor
             .spawn(id.clone(), &binary, &args)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                plugin_lifecycle::diagnostic(
+                    &member,
+                    plugin_lifecycle::supervise_stage(&error),
+                    &error.to_string(),
+                )
+            })?;
         drop(child_supervisor);
         Ok(Box::new(resource) as Box<dyn Disposable>)
     })
+}
+
+/// The planned member that owns the tool named by a catalog refusal.
+/// Unknown or duplicate descriptors are attributed by descriptor owner
+/// first, then by the registry's committed owner.
+fn catalog_error_member(
+    registry: &Registry,
+    planned: &[PlannedMember],
+    error: &CatalogError,
+) -> Option<String> {
+    let tool = match error {
+        CatalogError::UnknownTool { name }
+        | CatalogError::UndescribedTool { name }
+        | CatalogError::DuplicateTool { name }
+        | CatalogError::InvalidDescriptor { name, .. } => name,
+    };
+    if let Some(owner) = registry.tool_owner(tool) {
+        if let Some(member) = planned.iter().find(|member| &member.id == owner) {
+            return Some(member.member_name.clone());
+        }
+        return Some(owner.as_str().to_string());
+    }
+    planned
+        .iter()
+        .find(|member| {
+            member
+                .descriptors
+                .iter()
+                .any(|descriptor| &descriptor.name == tool)
+        })
+        .map(|member| member.member_name.clone())
 }
 
 /// Resolves and activates the named coding profile.
@@ -1877,13 +1935,19 @@ pub(crate) fn activate_with_local_plugins(
             Ok(staged) => staged,
             Err(error) => {
                 let rollback = rollback_activation(&mut registry, &supervisor, &plugin_ids);
-                return Err(format!("coding loadout stage failed: {error}; {rollback}"));
+                return Err(plugin_lifecycle::diagnostic(
+                    &member.member_name,
+                    LifecycleStage::Activation,
+                    &format!("coding loadout stage failed: {error}; {rollback}"),
+                ));
             }
         };
         if let Err(error) = registry.activate(staged, activators) {
             let rollback = rollback_activation(&mut registry, &supervisor, &plugin_ids);
-            return Err(format!(
-                "coding loadout activation failed: {error}; {rollback}"
+            return Err(plugin_lifecycle::diagnostic(
+                &member.member_name,
+                LifecycleStage::Activation,
+                &format!("coding loadout activation failed: {error}; {rollback}"),
             ));
         }
         plugin_ids.push(member.id.clone());
@@ -1896,9 +1960,13 @@ pub(crate) fn activate_with_local_plugins(
     let catalog = match ToolCatalog::build(&registry, descriptors) {
         Ok(catalog) => catalog,
         Err(error) => {
+            let member = catalog_error_member(&registry, &planned, &error);
             let rollback = rollback_activation(&mut registry, &supervisor, &plugin_ids);
-            return Err(format!(
-                "coding loadout catalog failed: {error}; {rollback}"
+            let detail = format!("coding loadout catalog failed: {error}; {rollback}");
+            return Err(plugin_lifecycle::diagnostic(
+                member.as_deref().unwrap_or("coding loadout"),
+                LifecycleStage::Activation,
+                &detail,
             ));
         }
     };
@@ -2399,6 +2467,20 @@ mod tests {
         assert_eq!(LoadoutName::parse("coding").unwrap(), LoadoutName::Coding);
         assert_eq!(LoadoutName::parse("default").unwrap(), LoadoutName::Default);
         assert!(LoadoutName::parse("other").is_err());
+    }
+
+    /// RD-35: lifecycle diagnostics never widen the supervision bounds
+    /// production startup runs with.
+    #[test]
+    fn production_supervise_config_preserves_documented_bounds() {
+        let config = production_supervise_config();
+        assert_eq!(config.handshake_deadline, std::time::Duration::from_secs(5));
+        assert_eq!(config.shutdown_grace, std::time::Duration::from_secs(1));
+        assert_eq!(config.stderr_cap_bytes, 64 * 1024);
+        assert_eq!(
+            config.max_restarts, 0,
+            "startup is transactional; retrying would delay a precise refusal"
+        );
     }
 
     #[test]

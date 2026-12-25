@@ -816,7 +816,12 @@ impl ChatExecutor {
                     if matches!(&error, supervise::SuperviseError::CallCancelled { .. }) {
                         ctx.cancel();
                     }
-                    return Err(looplib::ToolError::Failed(error.to_string().into_bytes()));
+                    let detail = crate::plugin_lifecycle::diagnostic(
+                        plugin.as_str(),
+                        crate::plugin_lifecycle::supervise_stage(&error),
+                        &error.to_string(),
+                    );
+                    return Err(looplib::ToolError::Failed(detail.into_bytes()));
                 }
             }
         }

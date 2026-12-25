@@ -989,7 +989,7 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                     .replace("__ARGS__", tool_args);
                     let head = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
-                        body.len() + 4096
+                        body.len()
                     );
                     let _ = stream.write_all(head.as_bytes());
                     let _ = stream.write_all(body.as_bytes());
@@ -999,6 +999,10 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     return;
+                }
+                let deadline = Instant::now() + Duration::from_secs(120);
+                while !release.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 let text = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: [DONE]\n\n";
                 let response = format!(

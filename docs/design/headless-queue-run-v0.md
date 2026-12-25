@@ -392,12 +392,22 @@ Two shapes are refused before a turn:
   (`the_default_probe_measures_the_tree_the_run_happens_in`), and a
   worker whose tree cannot be measured reports the field **absent**
   rather than zero
-  (`a_worker_with_no_tree_reports_the_field_absent_rather_than_zero`).
+  (`a_worker_with_no_tree_reports_the_field_absent_rather_than_zero`);
+  an interrupted attempt whose journaled side effect already landed
+  settles `unknown` carrying the effect and waits for `--retry-unknown`
+  (`an_interrupted_attempt_with_journaled_effects_is_surfaced_and_waits_for_retry`),
+  an unreadable effect journal is uncertain, not retried
+  (`an_unreadable_effect_journal_is_uncertain_not_retried`), and a stop
+  during an admitted call surfaces the journaled effect
+  (`a_stop_during_an_admitted_call_surfaces_the_journaled_effect`).
 - `crates/cli/tests/queue.rs` — the shipped binary end to end with
   `SIGINT` cancelling an in-flight loopback stream, settling the item
   `unknown`, closing `stopped`, and a later run completing the pending
   item against a second provider response
-  (`sigint_settles_the_inflight_item_unknown_then_a_later_run_resumes_pending_items`), plus
+  (`sigint_settles_the_inflight_item_unknown_then_a_later_run_resumes_pending_items`),
+  a worker lost after a journaled side effect surfaces the effect and
+  waits for `--retry-unknown`
+  (`worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_retry`), plus
   the local echo provider: three queued items produce three journaled
   `completed` outcomes readable by `wisp queue status`
   (`three_items_run_headless_and_each_outcome_is_journaled`), a
@@ -432,7 +442,10 @@ Two shapes are refused before a turn:
   reading empty without creating anything
   (`a_journal_with_no_records_reads_empty`); a record written before the
   worker reported its memory still decodes
-  (`a_record_without_the_memory_member_decodes_as_not_measured`).
+  (`a_record_without_the_memory_member_decodes_as_not_measured`), and a
+  record without effects decodes empty while garbage effects are
+  corruption
+  (`a_record_without_effects_decodes_as_empty_and_garbage_effects_is_corruption`).
 - `crates/observe/tests/measure.rs` — the rule the measurement rests
   on: a tree that cannot be walked reports no resident bytes rather than
   a fabricated zero

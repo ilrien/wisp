@@ -98,7 +98,7 @@ fn workspace_edit_scope_table_refuses_every_escape_shape() {
     );
     std::fs::write(&inside, "aaa\n").expect("reset");
 
-    let out = edit(&inside.display().to_string());
+    let _out = edit(&inside.display().to_string());
     assert_eq!(
         std::fs::read_to_string(&inside).unwrap_or_default(),
         "bbb\n",

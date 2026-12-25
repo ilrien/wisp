@@ -579,7 +579,7 @@ fn a_saved_deny_policy_refuses_a_model_tool_call_headless() {
     let responses = vec![tool_call.clone(), follow.to_string()];
     std::thread::spawn(move || serve_loopback(listener, responses));
 
-    let mut child = Command::new(wisp())
+    let child = Command::new(wisp())
         .args([
             "exec",
             root.to_str().expect("root"),
@@ -641,7 +641,7 @@ fn json_string(value: &str) -> String {
 fn serve_loopback(listener: TcpListener, responses: Vec<String>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     for body in responses {
-        let stream = loop {
+        let mut stream = loop {
             if std::time::Instant::now() >= deadline {
                 return;
             }

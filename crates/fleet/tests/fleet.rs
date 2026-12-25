@@ -802,7 +802,7 @@ fn cancellation_and_recovery_repeat_under_the_supervisor_contract() {
         project: None,
     };
     {
-        let (handle, observer) = spawn(&dir, &recovered_spec).expect("recovery spawns");
+        let (handle, mut observer) = spawn(&dir, &recovered_spec).expect("recovery spawns");
         handle.join();
         let rows = observer.poll();
         assert_eq!(rows[0].outcome, Some(RunOutcome::Completed));
@@ -851,7 +851,7 @@ fn cancellation_and_recovery_repeat_under_the_supervisor_contract() {
     }
 
     // And the root releases again: one more recovery completes.
-    let (handle, observer) = spawn(&dir, &recovered_spec).expect("second recovery spawns");
+    let (handle, mut observer) = spawn(&dir, &recovered_spec).expect("second recovery spawns");
     handle.join();
     let rows = observer.poll();
     assert_eq!(rows[0].outcome, Some(RunOutcome::Completed));

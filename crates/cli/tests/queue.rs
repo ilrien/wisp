@@ -745,10 +745,6 @@ fn read_queue_http_request(stream: &TcpStream) -> Result<(), String> {
         }
     };
     let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
-    eprintln!(
-        "provider request head: {}",
-        headers.lines().next().unwrap_or("")
-    );
     let content_length = headers
         .lines()
         .find_map(|line| line.strip_prefix("content-length:"))
@@ -943,27 +939,6 @@ fn ensure_wisp_fs() {
     assert!(status.success(), "the wisp-fs companion builds");
 }
 
-fn find_side_effect(dir: &Path, root: &Path) -> String {
-    let output = std::process::Command::new("find")
-        .arg(dir)
-        .arg(root)
-        .arg("-name")
-        .arg("side-effect.txt")
-        .output();
-    let found = match output {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),
-        Err(error) => format!("find failed: {error}"),
-    };
-    let hits = std::process::Command::new("grep")
-        .arg("-r")
-        .arg("malformed")
-        .arg(root)
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
-        .unwrap_or_default();
-    format!("{found}{hits}")
-}
-
 #[cfg(unix)]
 #[test]
 fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_retry() {
@@ -1009,7 +984,7 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                 if index == 0 {
                     let tool_args = r#"{"path":"side-effect.txt","content":"written"}"#;
                     let body = format!(
-                        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call-side\",\"function\":{{\"name\":\"fs/write\",\"arguments\":__ARGS__}}}}]}}]}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n"
+                        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call-side\",\"function\":{{\"name\":\"fs/write\",\"arguments\":__ARGS__}}}}]}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n"
                     )
                     .replace("__ARGS__", tool_args);
                     let head = format!(
@@ -1018,7 +993,6 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                     );
                     let _ = stream.write_all(head.as_bytes());
                     let _ = stream.write_all(body.as_bytes());
-                    eprintln!("provider sent tool body");
                     let _ = stream.flush();
                     let deadline = Instant::now() + Duration::from_secs(120);
                     while !release.load(Ordering::SeqCst) && Instant::now() < deadline {
@@ -1053,10 +1027,9 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                 panic!("wait output: {error}");
             });
             panic!(
-                "the side-effect call never reached the provider; stdout {} stderr {} find {}",
+                "the side-effect call never reached the provider; stdout {} stderr {}",
                 String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-                find_side_effect(&dir, &root)
+                String::from_utf8_lossy(&output.stderr)
             );
         }
         std::thread::sleep(Duration::from_millis(10));

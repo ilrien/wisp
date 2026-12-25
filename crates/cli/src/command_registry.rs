@@ -1382,7 +1382,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
             // an operator or a script watching from outside it.
             CommandSurface::Argv,
             "run a queue of headless turns, or read back each outcome",
-            "wisp queue run <queue-file> [--session-root <dir>] [--name <queue>] [--events <path>]; wisp queue status [session-root] [--name <queue>] [--json]",
+            "wisp queue run <queue-file> [--session-root <dir>] [--name <queue>] [--events <path>] [--retry-unknown]; wisp queue status [session-root] [--name <queue>] [--json]",
         ),
         spec(
             CommandId::Events,

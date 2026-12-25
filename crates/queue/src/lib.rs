@@ -50,7 +50,7 @@ use corelib::{
     encode_envelope, write_json_string, BranchId, EventEnvelope, EventKind, PluginId,
     SchemaVersion, Sequence, SessionId,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Custom-envelope schema for all durable queue facts.
@@ -539,6 +539,17 @@ pub trait ItemRunner {
     fn cursor(&self) -> Option<u64> {
         None
     }
+
+    /// Tool names journaled in the host's session since `from` (an
+    /// exclusive cursor). An empty list means no actual tool side effect
+    /// was journaled for the attempt; `Err` means the host could not
+    /// tell, which is treated as uncertain exactly like a journaled
+    /// side effect. The default says "nothing observed" so a scripted
+    /// runner that owns no journal keeps the pre-effects behaviour.
+    fn journaled_effects(&self, from: Option<u64>) -> Result<Vec<String>, String> {
+        let _ = from;
+        Ok(Vec::new())
+    }
 }
 
 /// One durable queue fact.
@@ -588,6 +599,12 @@ pub enum QueueRecord {
         /// at all. The field is optional in the journal too, so a
         /// record written before this field existed still decodes.
         rss_bytes: Option<u64>,
+        /// Tool names journaled in the session during the attempt whose
+        /// effects are uncertain. Empty when no tool side effect was
+        /// journaled, or when the attempt completed. Optional in the
+        /// journal: a record written before this field existed decodes
+        /// as empty.
+        effects: Vec<String>,
     },
     /// A run finished, with its counts.
     RunClosed {
@@ -683,6 +700,7 @@ pub fn record_to_json(record: &QueueRecord) -> String {
             bytes,
             to,
             rss_bytes,
+            effects,
         } => {
             member(&mut out, "event", &mut first);
             write_json_string(&mut out, "item-settled");
@@ -708,6 +726,17 @@ pub fn record_to_json(record: &QueueRecord) -> String {
             if let Some(resident) = rss_bytes {
                 member(&mut out, "rss_bytes", &mut first);
                 out.push_str(&resident.to_string());
+            }
+            if !effects.is_empty() {
+                member(&mut out, "effects", &mut first);
+                out.push('[');
+                for (index, tool) in effects.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    write_json_string(&mut out, tool);
+                }
+                out.push(']');
             }
         }
         QueueRecord::RunClosed {
@@ -855,6 +884,7 @@ fn fields(record: &QueueRecord) -> Vec<(&'static str, String)> {
             bytes,
             to,
             rss_bytes,
+            effects,
         } => {
             out.push(("kind", "item-settled".to_string()));
             out.push(("item", hex(item.as_str().as_bytes())));
@@ -872,6 +902,10 @@ fn fields(record: &QueueRecord) -> Vec<(&'static str, String)> {
             // version bump.
             if let Some(resident) = rss_bytes {
                 out.push(("rss", resident.to_string()));
+            }
+            if !effects.is_empty() {
+                let listed: Vec<String> = effects.iter().map(|tool| hex(tool.as_bytes())).collect();
+                out.push(("effects", listed.join(",")));
             }
         }
         QueueRecord::RunClosed {
@@ -960,6 +994,25 @@ fn cursor_field(map: &BTreeMap<&str, &str>, key: &str) -> Option<Option<u64>> {
     }
 }
 
+/// A comma-joined list of hex-encoded tool names. Missing means no
+/// journaled effects (an older record); an empty entry is corruption,
+/// never a nameless tool.
+fn effects_field(map: &BTreeMap<&str, &str>) -> Option<Vec<String>> {
+    match map.get("effects") {
+        None => Some(Vec::new()),
+        Some(raw) => {
+            let mut effects = Vec::new();
+            for entry in raw.split(',') {
+                if entry.is_empty() {
+                    return None;
+                }
+                effects.push(String::from_utf8(unhex(entry)?).ok()?);
+            }
+            Some(effects)
+        }
+    }
+}
+
 /// Truncates informational journal text at a char boundary. The full
 /// length still travels in the record's numeric fields, so a bounded
 /// journal never hides how much an item said.
@@ -1015,6 +1068,7 @@ fn decode_record(body: &[u8]) -> Option<QueueRecord> {
                 None => None,
                 Some(raw) => Some(raw.parse().ok()?),
             },
+            effects: effects_field(&map)?,
         }),
         "run-closed" => Some(QueueRecord::RunClosed {
             run: run_id(&map, "run")?,
@@ -1063,6 +1117,10 @@ pub struct QueueRun {
     sink: Option<Box<dyn RecordSink>>,
     /// How the worker running this run reports its own memory.
     memory: Box<dyn MemoryProbe>,
+    /// Retry items whose last terminal is Unknown when explicitly asked
+    /// (`--retry-unknown`). Off by default: an uncertain attempt is
+    /// surfaced, not silently replayed.
+    retry_unknown: bool,
 }
 
 impl std::fmt::Debug for QueueRun {
@@ -1075,6 +1133,7 @@ impl std::fmt::Debug for QueueRun {
             .field("parent", &self.parent)
             .field("sink", &self.sink.is_some())
             .field("memory", &self.memory.rss_bytes())
+            .field("retry_unknown", &self.retry_unknown)
             .finish()
     }
 }
@@ -1142,6 +1201,7 @@ impl QueueRun {
             parent,
             sink: None,
             memory: Box::new(own_tree_rss_bytes),
+            retry_unknown: false,
         })
     }
 
@@ -1167,6 +1227,16 @@ impl QueueRun {
     #[must_use]
     pub fn with_memory_probe(mut self, probe: impl MemoryProbe + 'static) -> Self {
         self.memory = Box::new(probe);
+        self
+    }
+
+    /// Explicitly retry items whose last terminal is `Unknown`
+    /// (`--retry-unknown`). Off by default: a lost attempt with
+    /// journaled side effects is settled `Unknown` with its effects and
+    /// left for inspection, never replayed blind.
+    #[must_use]
+    pub fn with_retry_unknown(mut self, retry: bool) -> Self {
+        self.retry_unknown = retry;
         self
     }
 
@@ -1198,17 +1268,40 @@ impl QueueRun {
             .unwrap_or(0)
             + 1;
         let run = RunId::mint(number);
+        let retry_unknown = self.retry_unknown;
         // Attempts a kill left open are settled before anything new is
         // started: no attempt is ever re-run while its predecessor is
         // unaccounted for, and no attempt is ever left without a
-        // terminal.
+        // terminal. The session journal between the attempt's start
+        // cursor and now decides whether it left a journaled tool side
+        // effect: none retries; one surfaces its effects and waits for
+        // an explicit `--retry-unknown` rather than duplicating work.
+        let mut uncertain: BTreeSet<ItemId> = BTreeSet::new();
         for item in state.interrupted() {
-            let reason = format!(
-                "{} ended without a terminal",
-                item.last_run
-                    .as_ref()
-                    .map_or_else(|| "a prior run".to_string(), |run| format!("run {run}"))
-            );
+            let label = item
+                .last_run
+                .as_ref()
+                .map_or_else(|| "a prior run".to_string(), |run| format!("run {run}"));
+            let (effects, reason) = match runner.journaled_effects(item.last_from) {
+                Ok(tools) if tools.is_empty() => {
+                    (Vec::new(), format!("{label} ended without a terminal"))
+                }
+                Ok(tools) => {
+                    uncertain.insert(item.id.clone());
+                    let reason = format!(
+                        "{label} ended without a terminal after journaled effects: {}",
+                        tools.join(", ")
+                    );
+                    (tools, reason)
+                }
+                Err(detail) => {
+                    uncertain.insert(item.id.clone());
+                    (
+                        vec!["journal-unreadable".to_string()],
+                        format!("{label} ended without a terminal; effects unknown: {detail}"),
+                    )
+                }
+            };
             self.append(&QueueRecord::ItemSettled {
                 item: item.id.clone(),
                 run: item.last_run.clone().expect("interrupted means started"),
@@ -1217,6 +1310,7 @@ impl QueueRun {
                 bytes: 0,
                 to: None,
                 rss_bytes: self.memory.rss_bytes(),
+                effects,
             })?;
         }
         self.append(&QueueRecord::RunOpened {
@@ -1232,7 +1326,11 @@ impl QueueRun {
                 stopped = true;
                 break;
             }
-            if state.settled(&item.id) {
+            let retry = retry_unknown && state.last_outcome(&item.id) == Some(ItemOutcome::Unknown);
+            if state.settled(&item.id) && !retry {
+                continue;
+            }
+            if uncertain.contains(&item.id) && !retry_unknown {
                 continue;
             }
             let from = runner.cursor();
@@ -1242,13 +1340,34 @@ impl QueueRun {
                 from,
             })?;
             started += 1;
-            let (outcome, text, bytes) = match runner.run_item(item, &run) {
-                Ok(done) => (ItemOutcome::Completed, done.summary, done.reply_bytes),
+            let (outcome, text, bytes, effects) = match runner.run_item(item, &run) {
+                Ok(done) => (
+                    ItemOutcome::Completed,
+                    done.summary,
+                    done.reply_bytes,
+                    Vec::new(),
+                ),
                 Err(detail) if stop.stopped() => {
                     stopped = true;
-                    (ItemOutcome::Unknown, detail, 0)
+                    match runner.journaled_effects(from) {
+                        Ok(tools) if tools.is_empty() => {
+                            (ItemOutcome::Unknown, detail, 0, Vec::new())
+                        }
+                        Ok(tools) => (
+                            ItemOutcome::Unknown,
+                            format!("{detail}; journaled effects: {}", tools.join(", ")),
+                            0,
+                            tools,
+                        ),
+                        Err(error) => (
+                            ItemOutcome::Unknown,
+                            format!("{detail}; effects unknown: {error}"),
+                            0,
+                            vec!["journal-unreadable".to_string()],
+                        ),
+                    }
                 }
-                Err(detail) => (ItemOutcome::Failed, detail, 0),
+                Err(detail) => (ItemOutcome::Failed, detail, 0, Vec::new()),
             };
             // The journal bounds terminal text at write time, never by
             // trusting the host: a long reply is carried by `bytes`, not
@@ -1274,6 +1393,7 @@ impl QueueRun {
                 // whole tree — the agent process and everything it
                 // spawned — because that is where the gigabytes go.
                 rss_bytes: self.memory.rss_bytes(),
+                effects,
             })?;
         }
         let records = self.replay()?;
@@ -1399,6 +1519,8 @@ struct ItemReplay {
     starts: usize,
     terminals: usize,
     last_run: Option<RunId>,
+    last_from: Option<u64>,
+    last_outcome: Option<ItemOutcome>,
 }
 
 /// A journal reduced to what a run needs to decide: which items are
@@ -1422,6 +1544,8 @@ impl QueueState {
                 starts: 0,
                 terminals: 0,
                 last_run: None,
+                last_from: None,
+                last_outcome: None,
             })
             .collect();
         let mut opened: Vec<RunId> = Vec::new();
@@ -1442,7 +1566,9 @@ impl QueueState {
                     }
                     opened.push(run.clone());
                 }
-                QueueRecord::ItemStarted { item, run, .. } => {
+                QueueRecord::ItemStarted {
+                    item, run, from, ..
+                } => {
                     if !opened.contains(run) {
                         return Err(QueueError::Corrupt("attempt started by an unopened run"));
                     }
@@ -1451,8 +1577,11 @@ impl QueueState {
                     };
                     items[index].starts += 1;
                     items[index].last_run = Some(run.clone());
+                    items[index].last_from = *from;
                 }
-                QueueRecord::ItemSettled { item, run, .. } => {
+                QueueRecord::ItemSettled {
+                    item, run, outcome, ..
+                } => {
                     if !opened.contains(run) {
                         return Err(QueueError::Corrupt("terminal from an unopened run"));
                     }
@@ -1467,6 +1596,7 @@ impl QueueState {
                     // terminal for the old one.
                     items[index].terminals += 1;
                     items[index].last_run = Some(run.clone());
+                    items[index].last_outcome = Some(*outcome);
                 }
                 QueueRecord::RunClosed { run, .. } => {
                     if !opened.contains(run) {
@@ -1487,6 +1617,14 @@ impl QueueState {
         self.items
             .iter()
             .any(|replay| replay.id == *id && replay.terminals > 0)
+    }
+
+    /// The item's last terminal outcome, when it has one.
+    fn last_outcome(&self, id: &ItemId) -> Option<ItemOutcome> {
+        self.items
+            .iter()
+            .find(|replay| replay.id == *id)
+            .and_then(|replay| replay.last_outcome)
     }
 
     /// Items with a start and no terminal: the attempts a kill left
@@ -1572,6 +1710,9 @@ pub struct ItemProjection {
     pub bytes: u64,
     /// The host's durable cursor after the last attempt, if stamped.
     pub to: Option<u64>,
+    /// Tool names journaled during the last attempt whose effects are
+    /// uncertain. Empty when no journaled side effect was recorded.
+    pub effects: Vec<String>,
 }
 
 /// One run as a reader sees it: its terminals, and whether it closed.
@@ -1704,28 +1845,48 @@ fn project(dir: &Path, records: Vec<QueueRecord>) -> Result<QueueProjection, Que
                 reason,
                 bytes,
                 to,
+                effects,
                 ..
-            } if item == id => Some((run.clone(), *outcome, reason.clone(), *bytes, *to)),
+            } if item == id => Some((
+                run.clone(),
+                *outcome,
+                reason.clone(),
+                *bytes,
+                *to,
+                effects.clone(),
+            )),
             _ => None,
         });
         let last_started = records.iter().rev().find_map(|record| match record {
             QueueRecord::ItemStarted { item, run, .. } if item == id => Some(run.clone()),
             _ => None,
         });
-        let (state, last_run, last_reason, bytes, to) = match last {
-            Some((run, ItemOutcome::Completed, reason, bytes, to)) => {
-                (ItemState::Completed, Some(run), reason, bytes, to)
+        let (state, last_run, last_reason, bytes, to, effects) = match last {
+            Some((run, ItemOutcome::Completed, reason, bytes, to, effects)) => {
+                (ItemState::Completed, Some(run), reason, bytes, to, effects)
             }
-            Some((run, ItemOutcome::Failed, reason, bytes, to)) => {
-                (ItemState::Failed, Some(run), reason, bytes, to)
+            Some((run, ItemOutcome::Failed, reason, bytes, to, effects)) => {
+                (ItemState::Failed, Some(run), reason, bytes, to, effects)
             }
-            Some((run, ItemOutcome::Unknown, reason, bytes, to)) => {
-                (ItemState::Unknown, Some(run), reason, bytes, to)
+            Some((run, ItemOutcome::Unknown, reason, bytes, to, effects)) => {
+                (ItemState::Unknown, Some(run), reason, bytes, to, effects)
             }
-            None if starts > terminals => {
-                (ItemState::Interrupted, last_started, String::new(), 0, None)
-            }
-            None => (ItemState::Pending, last_started, String::new(), 0, None),
+            None if starts > terminals => (
+                ItemState::Interrupted,
+                last_started,
+                String::new(),
+                0,
+                None,
+                Vec::new(),
+            ),
+            None => (
+                ItemState::Pending,
+                last_started,
+                String::new(),
+                0,
+                None,
+                Vec::new(),
+            ),
         };
         items.push(ItemProjection {
             id: id.clone(),
@@ -1735,6 +1896,7 @@ fn project(dir: &Path, records: Vec<QueueRecord>) -> Result<QueueProjection, Que
             last_reason,
             bytes,
             to,
+            effects,
         });
     }
     // Run order follows first open.
@@ -1906,6 +2068,7 @@ mod tests {
                 bytes: 4096,
                 to: Some(42),
                 rss_bytes: None,
+                effects: Vec::new(),
             },
             QueueRecord::ItemSettled {
                 item: item.clone(),
@@ -1915,6 +2078,7 @@ mod tests {
                 bytes: 0,
                 to: None,
                 rss_bytes: Some(1_048_576),
+                effects: vec!["fs/write".to_string(), "tool/shell".to_string()],
             },
             QueueRecord::RunClosed {
                 run: run.clone(),
@@ -1943,6 +2107,7 @@ mod tests {
             bytes: 0,
             to: None,
             rss_bytes: None,
+            effects: vec!["tool/shell".to_string()],
         };
         let decoded = decode_record(&encode_record(&hostile).expect("hostile encodes"))
             .expect("hostile decodes");
@@ -1968,6 +2133,7 @@ mod tests {
             bytes: 0,
             to: None,
             rss_bytes: Some(4096),
+            effects: Vec::new(),
         };
         let encoded = encode_record(&measured).expect("the record encodes");
         assert!(
@@ -1990,8 +2156,41 @@ mod tests {
                 bytes: 0,
                 to: None,
                 rss_bytes: None,
+                effects: Vec::new(),
             },
             "an older record reads as not measured, not as corruption"
+        );
+    }
+
+    /// Effects are optional in `v=1` exactly like `rss`: a record from
+    /// before uncertain effects were surfaced decodes as empty, and a
+    /// present-but-malformed member is corruption rather than silence.
+    #[test]
+    fn a_record_without_effects_decodes_as_empty_and_garbage_effects_is_corruption() {
+        let valid =
+            b"v=1 kind=item-settled item=61 run=72756e2d31 outcome=unknown reason= bytes=0 to=none";
+        match decode_record(valid) {
+            Some(QueueRecord::ItemSettled { effects, .. }) => {
+                assert!(effects.is_empty(), "an older record has no effects");
+            }
+            other => panic!("a valid older record decodes, got {other:?}"),
+        }
+        let effects = b"v=1 kind=item-settled item=61 run=72756e2d31 outcome=unknown reason= bytes=0 to=none effects=66732f77726974652c746f6f6c2f7368656c6c";
+        match decode_record(effects) {
+            Some(QueueRecord::ItemSettled { effects, .. }) => {
+                assert_eq!(effects, vec!["fs/write", "tool/shell"]);
+            }
+            other => panic!("effects decode to tool names, got {other:?}"),
+        }
+        let garbage = b"v=1 kind=item-settled item=61 run=72756e2d31 outcome=unknown reason= bytes=0 to=none effects=zz";
+        assert!(
+            decode_record(garbage).is_none(),
+            "garbage effects is corruption, not an empty list"
+        );
+        let empty_entry = b"v=1 kind=item-settled item=61 run=72756e2d31 outcome=unknown reason= bytes=0 to=none effects=,";
+        assert!(
+            decode_record(empty_entry).is_none(),
+            "an empty effects entry is corruption"
         );
     }
 

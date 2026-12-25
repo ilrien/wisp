@@ -901,6 +901,7 @@ fn the_projection_names_every_record_kind() {
         bytes: 4096,
         to: Some(42),
         rss_bytes: None,
+        effects: Vec::new(),
     });
     assert_eq!(
         settled,
@@ -919,6 +920,7 @@ fn the_projection_names_every_record_kind() {
         bytes: 0,
         to: None,
         rss_bytes: Some(1_048_576),
+        effects: Vec::new(),
     });
     assert!(
         measured.ends_with("\"rss_bytes\":1048576}"),
@@ -966,6 +968,7 @@ fn every_projected_line_is_one_object_and_names_its_schema() {
             bytes: 0,
             to: None,
             rss_bytes: None,
+            effects: Vec::new(),
         },
         QueueRecord::RunClosed {
             run: RunId::mint(1),
@@ -1232,4 +1235,299 @@ fn a_worker_with_no_tree_reports_the_field_absent_rather_than_zero() {
             .expect("a settled record"),
     );
     assert!(!line.contains("rss_bytes"), "{line}");
+}
+
+/// A runner whose host can report which tool names the session journaled
+/// between the attempt's start cursor and now.
+///
+/// This is the seam the shipped CLI fills by reading the session
+/// journal: the fixture scripts the answer so the recovery decision is
+/// pinned without a provider or a filesystem tool.
+#[derive(Debug, Default)]
+struct EffectsScript {
+    effects: HashMap<Option<u64>, Result<Vec<String>, String>>,
+    die_on: Vec<String>,
+    calls: Vec<String>,
+    cursor: u64,
+}
+
+impl EffectsScript {
+    fn dying_on(names: &[&str]) -> Self {
+        Self {
+            die_on: names.iter().map(|name| name.to_string()).collect(),
+            ..Self::default()
+        }
+    }
+}
+
+impl ItemRunner for EffectsScript {
+    fn run_item(&mut self, item: &queue::WorkItem, _run: &RunId) -> Result<ItemDone, String> {
+        self.calls.push(item.id.as_str().to_string());
+        self.cursor += 1;
+        if self.die_on.iter().any(|name| name == item.id.as_str()) {
+            panic!("the driver died on {}", item.id.as_str());
+        }
+        Ok(ItemDone::new(format!("did {}", item.id.as_str()), 7))
+    }
+
+    fn cursor(&self) -> Option<u64> {
+        Some(self.cursor)
+    }
+
+    fn journaled_effects(&self, from: Option<u64>) -> Result<Vec<String>, String> {
+        self.effects
+            .get(&from)
+            .cloned()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+}
+
+/// Worker loss after a journaled side effect is surfaced, not replayed
+/// blind.
+///
+/// The interrupted attempt is settled Unknown with the journaled tool
+/// names attached; the other outstanding item still runs; a second run
+/// does nothing; and only an explicit `--retry-unknown` re-runs the
+/// uncertain item, after which the journal holds Unknown -> Completed.
+#[test]
+fn an_interrupted_attempt_with_journaled_effects_is_surfaced_and_waits_for_retry() {
+    let dir = root("effects-resume");
+    let queue = three_items();
+    let mut first = EffectsScript::dying_on(&["two"]);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_journal(
+            &journal(&dir, "probe"),
+            &queue,
+            &mut first,
+            &StopFlag::new(),
+        )
+    }));
+    assert_eq!(first.calls, vec!["one", "two"]);
+
+    let mut resumed = EffectsScript::default();
+    resumed.effects.insert(
+        Some(1),
+        Ok(vec!["tool/shell".to_string(), "fs/write".to_string()]),
+    );
+    let report = run_journal(
+        &journal(&dir, "probe"),
+        &queue,
+        &mut resumed,
+        &StopFlag::new(),
+    )
+    .expect("the resumed run closes");
+    assert_eq!(
+        resumed.calls,
+        vec!["three"],
+        "the uncertain item is not retried blind, the pending one runs"
+    );
+    assert_eq!(report.started, 1);
+    assert_eq!(report.unknown, 1);
+    assert_eq!(report.completed, 2);
+    let projection =
+        queue::read_queue(&journal(&dir, "probe"), &session()).expect("the journal reads");
+    let two = projection
+        .items
+        .iter()
+        .find(|item| item.id.as_str() == "two")
+        .expect("two is projected");
+    assert_eq!(two.state, ItemState::Unknown);
+    assert_eq!(
+        two.effects,
+        vec!["tool/shell".to_string(), "fs/write".to_string()],
+        "the journaled side effects are surfaced on the projection"
+    );
+    assert!(
+        two.last_reason
+            .contains("journaled effects: tool/shell, fs/write"),
+        "and named in the terminal reason: {}",
+        two.last_reason
+    );
+
+    // Re-running without the explicit retry flag does nothing at all.
+    let mut again = EffectsScript::default();
+    again.effects.insert(
+        Some(1),
+        Ok(vec!["tool/shell".to_string(), "fs/write".to_string()]),
+    );
+    let idle = run_journal(
+        &journal(&dir, "probe"),
+        &queue,
+        &mut again,
+        &StopFlag::new(),
+    )
+    .expect("the third run closes");
+    assert!(
+        again.calls.is_empty(),
+        "the uncertain item waits for a person"
+    );
+    assert_eq!(idle.started, 0);
+
+    // Only the explicit retry re-runs it, with no oracle needed for the
+    // new attempt once it completes.
+    let mut retried = EffectsScript::default();
+    let retry_run = QueueRun::open(
+        &journal(&dir, "probe"),
+        session(),
+        branch(),
+        JournalConfig::default(),
+        &queue,
+    )
+    .expect("the journal opens")
+    .with_retry_unknown(true);
+    let report = retry_run
+        .run(&queue, RunPolicy::Allow, &StopFlag::new(), &mut retried)
+        .expect("the retry run closes");
+    assert_eq!(retried.calls, vec!["two"], "only the unknown item retried");
+    assert_eq!(report.completed, 3);
+    assert_eq!(report.unknown, 0);
+    let projection =
+        queue::read_queue(&journal(&dir, "probe"), &session()).expect("the journal reads");
+    let two = projection
+        .items
+        .iter()
+        .find(|item| item.id.as_str() == "two")
+        .expect("two is projected");
+    assert_eq!(two.state, ItemState::Completed);
+    assert_eq!(two.attempts, 2);
+    assert!(
+        two.effects.is_empty(),
+        "the completed attempt supersedes the uncertain effects"
+    );
+    let outcomes: Vec<ItemOutcome> = projection
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            QueueRecord::ItemSettled { item, outcome, .. } if item.as_str() == "two" => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        vec![ItemOutcome::Unknown, ItemOutcome::Completed],
+        "the history keeps Unknown then Completed"
+    );
+}
+
+/// A host that cannot read its own journal is uncertain, not safe to
+/// replay: the failure is surfaced and blocks the automatic retry.
+#[test]
+fn an_unreadable_effect_journal_is_uncertain_not_retried() {
+    let dir = root("effects-unreadable");
+    let queue = queue_of(b"one\tfirst task\ntwo\tsecond task\n");
+    let mut first = EffectsScript::dying_on(&["one"]);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_journal(
+            &journal(&dir, "probe"),
+            &queue,
+            &mut first,
+            &StopFlag::new(),
+        )
+    }));
+    let mut resumed = EffectsScript::default();
+    resumed
+        .effects
+        .insert(Some(0), Err("journal is being repaired".to_string()));
+    let report = run_journal(
+        &journal(&dir, "probe"),
+        &queue,
+        &mut resumed,
+        &StopFlag::new(),
+    )
+    .expect("the resumed run closes");
+    assert_eq!(resumed.calls, vec!["two"], "one is not retried blind");
+    assert_eq!(report.unknown, 1);
+    let projection =
+        queue::read_queue(&journal(&dir, "probe"), &session()).expect("the journal reads");
+    let one = projection
+        .items
+        .iter()
+        .find(|item| item.id.as_str() == "one")
+        .expect("one is projected");
+    assert_eq!(one.state, ItemState::Unknown);
+    assert_eq!(one.effects, vec!["journal-unreadable".to_string()]);
+    assert!(
+        one.last_reason
+            .contains("effects unknown: journal is being repaired"),
+        "{}",
+        one.last_reason
+    );
+}
+
+/// A stop raised while an actual tool call is in flight also carries
+/// the journaled effects on its Unknown terminal.
+#[test]
+fn a_stop_during_an_admitted_call_surfaces_the_journaled_effect() {
+    let dir = root("stop-effects");
+    let queue = queue_of(b"one\tfirst task\ntwo\tsecond task\n");
+    let stop = StopFlag::new();
+    let shared = stop.shared();
+    struct StopAfterCall {
+        stop: StopFlag,
+        effects: Vec<String>,
+        started: bool,
+    }
+    impl ItemRunner for StopAfterCall {
+        fn run_item(&mut self, item: &queue::WorkItem, _run: &RunId) -> Result<ItemDone, String> {
+            self.started = true;
+            if item.id.as_str() == "one" {
+                self.stop.raise();
+                return Err("output cancelled by stop".to_string());
+            }
+            Ok(ItemDone::new("done".to_string(), 4))
+        }
+        fn journaled_effects(&self, _from: Option<u64>) -> Result<Vec<String>, String> {
+            if self.started {
+                Ok(self.effects.clone())
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    }
+    let mut runner = StopAfterCall {
+        stop,
+        effects: vec!["tool/shell".to_string()],
+        started: false,
+    };
+    let run = QueueRun::open(
+        &journal(&dir, "probe"),
+        session(),
+        branch(),
+        JournalConfig::default(),
+        &queue,
+    )
+    .expect("the journal opens");
+    let report = run
+        .run(
+            &queue,
+            RunPolicy::Allow,
+            &StopFlag::from_shared(shared),
+            &mut runner,
+        )
+        .expect("the stopped run closes");
+    assert_eq!(report.unknown, 1);
+    let projection =
+        queue::read_queue(&journal(&dir, "probe"), &session()).expect("the journal reads");
+    let one = &projection.items[0];
+    assert_eq!(one.state, ItemState::Unknown);
+    assert_eq!(one.effects, vec!["tool/shell".to_string()]);
+    assert!(
+        one.last_reason
+            .contains("output cancelled by stop; journaled effects: tool/shell"),
+        "{}",
+        one.last_reason
+    );
+    let line = queue::record_to_json(
+        projection
+            .records
+            .iter()
+            .find(|record| matches!(record, QueueRecord::ItemSettled { .. }))
+            .expect("a settled record"),
+    );
+    assert!(
+        line.contains("\"effects\":[\"tool/shell\"]"),
+        "the event projection carries the effects: {line}"
+    );
 }

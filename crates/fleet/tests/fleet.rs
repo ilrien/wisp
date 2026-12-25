@@ -731,3 +731,127 @@ fn cancel_stops_an_active_loop_journals_cancelled_turn_and_releases_the_root() {
     assert!(rows[0].opened);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Cancellation and recovery repeat under the same supervisor contract
+/// as exec: cancel settles the active worker durably, the released root
+/// reacquires and completes, and a second cancel during that recovery
+/// stops it again the same way — the contract holds on every repeat,
+/// not only the first.
+#[test]
+fn cancellation_and_recovery_repeat_under_the_supervisor_contract() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("cancel-repeat");
+    let spec = FleetSpec {
+        sessions: 1,
+        concurrency: 1,
+        turns_each: 100_000,
+        tools: Vec::new(),
+        scripts: vec![vec![
+            ScriptEvent::Text("tick".to_string()),
+            ScriptEvent::TurnEnd,
+        ]],
+        project: None,
+    };
+    let root = dir.join("s-0");
+    let marker_count = || journal_markers(&root, "s-0").len();
+
+    let first_cancel = Arc::new(AtomicBool::new(false));
+    {
+        let (handle, mut observer) =
+            spawn_with_cancellation(&dir, &spec.clone(), Arc::clone(&first_cancel)).expect("spawn");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let rows = observer.poll();
+            let running = rows.iter().any(|row| row.state() == WorkerState::Running);
+            if running && !journal_markers(&root, "s-0").is_empty() {
+                break;
+            }
+            if handle.is_finished() {
+                panic!("worker finished before cancel was raised");
+            }
+            if Instant::now() >= deadline {
+                first_cancel.store(true, Ordering::SeqCst);
+                handle.join();
+                panic!("worker never reached its first turn");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        first_cancel.store(true, Ordering::SeqCst);
+        handle.join();
+        let reports = observer.poll();
+        assert_eq!(reports[0].outcome, Some(RunOutcome::Cancelled));
+        assert_eq!(reports[0].state(), WorkerState::Verifying);
+        assert!(
+            journal_markers(&root, "s-0")
+                .iter()
+                .any(|outcome| *outcome == looplib::TurnOutcome::Cancelled),
+            "the first cancel finalizes the turn durably cancelled"
+        );
+    }
+
+    // Recovery: the released root reacquires and completes.
+    let recovered_spec = FleetSpec {
+        sessions: 1,
+        concurrency: 1,
+        turns_each: 8,
+        tools: vec!["echo".to_string()],
+        scripts: vec![work_script("echo")],
+        project: None,
+    };
+    {
+        let (handle, observer) = spawn(&dir, &recovered_spec).expect("recovery spawns");
+        handle.join();
+        let rows = observer.poll();
+        assert_eq!(rows[0].outcome, Some(RunOutcome::Completed));
+        assert!(rows[0].opened);
+        assert_eq!(rows[0].error, None);
+    }
+    let after_recovery = marker_count();
+
+    // Repeat: a second cancel during an active loop stops it again,
+    // durably, the same way.
+    let second_cancel = Arc::new(AtomicBool::new(false));
+    {
+        let (handle, mut observer) =
+            spawn_with_cancellation(&dir, &spec.clone(), Arc::clone(&second_cancel))
+                .expect("spawn");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let rows = observer.poll();
+            let running = rows.iter().any(|row| row.state() == WorkerState::Running);
+            if running && journal_markers(&root, "s-0").len() > after_recovery {
+                break;
+            }
+            if handle.is_finished() {
+                panic!("worker finished before the second cancel was raised");
+            }
+            if Instant::now() >= deadline {
+                second_cancel.store(true, Ordering::SeqCst);
+                handle.join();
+                panic!("worker never reached its next turn");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        second_cancel.store(true, Ordering::SeqCst);
+        handle.join();
+        let reports = observer.poll();
+        assert_eq!(reports[0].outcome, Some(RunOutcome::Cancelled));
+        assert!(
+            journal_markers(&root, "s-0")
+                .iter()
+                .filter(|outcome| *outcome == looplib::TurnOutcome::Cancelled)
+                .count()
+                >= 2,
+            "the second cancel journals its own cancelled turn marker"
+        );
+    }
+
+    // And the root releases again: one more recovery completes.
+    let (handle, observer) = spawn(&dir, &recovered_spec).expect("second recovery spawns");
+    handle.join();
+    let rows = observer.poll();
+    assert_eq!(rows[0].outcome, Some(RunOutcome::Completed));
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -75,16 +75,21 @@ pub(crate) struct Plan {
     /// Where the run's event stream goes (`run --events`). `-` is
     /// stdout; any other path is a file the run truncates and writes.
     pub(crate) events: Option<PathBuf>,
+    /// Explicitly retry items whose last terminal is Unknown
+    /// (`run --retry-unknown`), including attempts that left journaled
+    /// side effects. Off by default: an uncertain attempt is surfaced
+    /// and left for inspection.
+    pub(crate) retry_unknown: bool,
 }
 
 /// `wisp queue run <queue-file> [--session-root <dir>] [--name <queue>]
-/// [--events <path>]`
+/// [--events <path>] [--retry-unknown]`
 /// or `wisp queue status [session-root] [--name <queue>] [--json]`,
 /// parsed without touching the filesystem. Every shape outside that
 /// grammar is a usage error, so a mistyped flag can never be read as a
 /// queue file.
 pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
-    const USAGE: &str = "usage: wisp queue run <queue-file> [--session-root <dir>] [--name <queue>] [--events <path>] | wisp queue status [session-root] [--name <queue>] [--json]";
+    const USAGE: &str = "usage: wisp queue run <queue-file> [--session-root <dir>] [--name <queue>] [--events <path>] [--retry-unknown] | wisp queue status [session-root] [--name <queue>] [--json]";
     let Some(head) = args.first() else {
         return Err(USAGE.to_string());
     };
@@ -96,6 +101,7 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
     let mut name: Option<String> = None;
     let mut json = false;
     let mut events: Option<PathBuf> = None;
+    let mut retry_unknown = false;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -141,6 +147,15 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
                 }
                 events = Some(PathBuf::from(path));
             }
+            "--retry-unknown" => {
+                if verb != Verb::Run {
+                    return Err(format!("--retry-unknown does not apply to status; {USAGE}"));
+                }
+                if retry_unknown {
+                    return Err(format!("--retry-unknown given twice; {USAGE}"));
+                }
+                retry_unknown = true;
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unknown queue option {other:?}; {USAGE}"));
             }
@@ -170,6 +185,7 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
                 name,
                 json: false,
                 events,
+                retry_unknown,
             })
         }
         Verb::Status => {
@@ -186,6 +202,7 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
                 name,
                 json,
                 events: None,
+                retry_unknown: false,
             })
         }
     }
@@ -241,6 +258,62 @@ fn default_name(file: &Path) -> Result<String, String> {
 /// single-writer, like the session it drives.
 struct TurnRunner<'session> {
     chat: &'session mut ChatSession,
+    root: PathBuf,
+    session: corelib::SessionId,
+}
+
+impl TurnRunner<'_> {
+    /// The tool names journaled in the session since `from` (an
+    /// exclusive cursor). The queue journal's `from` cursor and the
+    /// session journal's sequence numbers are the same counter, so the
+    /// attempt's actual tool side effects are exactly the admitted
+    /// calls in `(from, now]`. Any journal fault is returned as an
+    /// error — the queue treats it as uncertain rather than retrying
+    /// blind.
+    fn session_effects(&self, from: Option<u64>) -> Result<Vec<String>, String> {
+        let segments = self.root.join("segments");
+        let mut effects: Vec<String> = Vec::new();
+        corelib::segments::replay_session_dir(&segments, &self.session, |item| {
+            if let corelib::journal::ReplayItem::Record(record) = item {
+                let event = record.event();
+                if from.is_some_and(|start| event.sequence.get() <= start) {
+                    return true;
+                }
+                if event.kind == corelib::EventKind::CallAdmitted {
+                    let text = String::from_utf8_lossy(&event.payload);
+                    let first = text.lines().next().unwrap_or_default();
+                    let label = first
+                        .strip_prefix("tool=")
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            event
+                                .call
+                                .as_ref()
+                                .map(|call| format!("call:{}", call.as_str()))
+                        })
+                        .unwrap_or_else(|| "unknown-tool".to_string());
+                    // A call classified read-only by shape (fs/read,
+                    // git/status, tool/read, ...) cannot have mutated
+                    // the tree through its own method, so it is not an
+                    // uncertain effect; every other admitted call is.
+                    // The classification is the approval gate's own
+                    // shape rule, so a lying catalog entry is a policy
+                    // problem the gate already owns, not a queue retry
+                    // decision.
+                    if pluginapi::approval::destructive_class(&label).is_none() {
+                        return true;
+                    }
+                    if !effects.contains(&label) {
+                        effects.push(label);
+                    }
+                }
+            }
+            true
+        })
+        .map_err(|error| format!("session journal replay failed: {error}"))?;
+        Ok(effects)
+    }
 }
 
 impl ItemRunner for TurnRunner<'_> {
@@ -263,6 +336,10 @@ impl ItemRunner for TurnRunner<'_> {
 
     fn cursor(&self) -> Option<u64> {
         self.chat.high_water()
+    }
+
+    fn journaled_effects(&self, from: Option<u64>) -> Result<Vec<String>, String> {
+        self.session_effects(from)
     }
 }
 
@@ -321,7 +398,12 @@ fn run_queue(plan: &Plan) -> ! {
         eprintln!("queue refused: {error}");
         std::process::exit(2);
     });
-    let mut runner = TurnRunner { chat: &mut chat };
+    let session_id = chat.session_id();
+    let mut runner = TurnRunner {
+        chat: &mut chat,
+        root: plan.root.clone(),
+        session: session_id,
+    };
     // The event stream opens *after* the queue parsed and the journal
     // opened: a refused run writes nothing at all, not even an empty
     // stream file.
@@ -335,7 +417,8 @@ fn run_queue(plan: &Plan) -> ! {
             queue_run.with_sink(writer)
         }
         None => queue_run,
-    };
+    }
+    .with_retry_unknown(plan.retry_unknown);
     // Ctrl-C raises the shared latch: the active session turn cancels,
     // the in-flight attempt settles `Unknown`, the run closes `stopped`
     // with the rest pending, and the next `wisp queue run` continues.
@@ -426,6 +509,11 @@ fn print_report(root: &Path, name: &str, report: &RunReport, out: &mut dyn std::
         let detail = match item.state {
             queue::ItemState::Completed => format!("completed ({} bytes)", item.bytes),
             queue::ItemState::Failed => format!("failed: {}", first_line(&item.last_reason)),
+            queue::ItemState::Unknown if !item.effects.is_empty() => format!(
+                "unknown (uncertain effects: {}): {}",
+                item.effects.join(", "),
+                first_line(&item.last_reason)
+            ),
             queue::ItemState::Unknown => format!("unknown: {}", first_line(&item.last_reason)),
             queue::ItemState::Interrupted => "interrupted (no terminal journaled)".to_string(),
             queue::ItemState::Pending => "pending".to_string(),
@@ -554,10 +642,16 @@ fn render_queue(name: &str, projection: &queue::QueueProjection, json: bool) -> 
             queue::ItemState::Unknown => unknown += 1,
             queue::ItemState::Interrupted | queue::ItemState::Pending => pending += 1,
         }
+        let effect_note = if item.effects.is_empty() {
+            String::new()
+        } else {
+            format!(" (uncertain effects: {})", item.effects.join(", "))
+        };
         let mut line = format!(
-            "  {}: {} — attempts {}, last {}",
+            "  {}: {}{} — attempts {}, last {}",
             item.id.as_str(),
             item.state.as_str(),
+            effect_note,
             item.attempts,
             item.last_run
                 .as_ref()
@@ -579,8 +673,14 @@ fn render_queue(name: &str, projection: &queue::QueueProjection, json: bool) -> 
 fn render_json(name: &str, projection: &queue::QueueProjection) -> String {
     let mut items = Vec::with_capacity(projection.items.len());
     for item in &projection.items {
+        let effects = item
+            .effects
+            .iter()
+            .map(|tool| format!("\"{}\"", session::json_escape(tool)))
+            .collect::<Vec<_>>()
+            .join(",");
         items.push(format!(
-            "{{\"id\":\"{}\",\"state\":\"{}\",\"attempts\":{},\"last_run\":{},\"reason\":\"{}\",\"bytes\":{},\"to\":{}}}",
+            "{{\"id\":\"{}\",\"state\":\"{}\",\"attempts\":{},\"last_run\":{},\"reason\":\"{}\",\"bytes\":{},\"to\":{},\"effects\":[{}]}}",
             session::json_escape(item.id.as_str()),
             item.state.as_str(),
             item.attempts,
@@ -594,6 +694,7 @@ fn render_json(name: &str, projection: &queue::QueueProjection) -> String {
                 Some(sequence) => sequence.to_string(),
                 None => "null".to_string(),
             },
+            effects,
         ));
     }
     let mut runs = Vec::with_capacity(projection.runs.len());
@@ -679,6 +780,26 @@ mod tests {
             plan(&words(&["status", "root", "--events", "a"])).is_err(),
             "the stream is a run's, not a status's"
         );
+        assert!(
+            plan(&words(&["run", "a.queue", "--retry-unknown"]))
+                .expect("the explicit retry parses")
+                .retry_unknown,
+            "the retry flag belongs to run"
+        );
+        assert!(
+            plan(&words(&[
+                "run",
+                "a.queue",
+                "--retry-unknown",
+                "--retry-unknown"
+            ]))
+            .is_err(),
+            "a repeated retry flag refuses"
+        );
+        assert!(
+            plan(&words(&["status", "root", "--retry-unknown"])).is_err(),
+            "the retry flag is a run's, not a status's"
+        );
     }
 
     #[test]
@@ -723,6 +844,7 @@ mod tests {
             name: Some("missing".to_string()),
             json: false,
             events: None,
+            retry_unknown: false,
         };
         let error = status(&plan).expect_err("a named queue that does not exist is refused");
         assert!(
@@ -741,6 +863,7 @@ mod tests {
             name: None,
             json: false,
             events: None,
+            retry_unknown: false,
         };
         let text = status(&plan).expect("an unrereadable root is empty, not an error");
         assert_eq!(text, "");

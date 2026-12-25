@@ -20,7 +20,7 @@ continues at the first item that does not.
 
 ```
 wisp queue run  <queue-file> [--session-root <dir>] [--name <queue>]
-               [--events <path>]
+               [--events <path>] [--retry-unknown]
 wisp queue status [session-root] [--name <queue>] [--json]
 ```
 
@@ -28,14 +28,17 @@ wisp queue status [session-root] [--name <queue>] [--json]
   parse before it opens the session or writes a byte, and it refuses a
   queue *file that changed* when a journal already exists — a resumed
   run must continue the same work, not a different list under the same
-  name.
+  name. `--retry-unknown` re-runs items whose last terminal is `Unknown`,
+  uncertain effects included; without it a lost attempt with journaled
+  side effects waits for a person instead of retrying.
 - `status` reads `<root>/queues/<name>` lock-free, creates nothing, and
   answers from the journal. It is the query surface: item states,
-  attempt counts, run terminals, and the session cursor each outcome was
-  stamped with.
-- Exit `0` when every item completed, `1` when any item failed or the
-  run stopped early, `2` for a refusal (usage, parse, digest, journal
-  corruption).
+  attempt counts, run terminals, the session cursor each outcome was
+  stamped with, and the uncertain effects an unknown attempt carried.
+- Exit `0` when every item completed, `1` when any item failed, ended
+  unknown (an uncertain effect stands until it is retried or resolved),
+  or the run stopped early, `2` for a refusal (usage, parse, digest,
+  journal corruption).
 
 ## The queue file
 
@@ -90,7 +93,7 @@ newlines, tabs, or NULs cannot re-parse as a different record).
 | --- | --- |
 | `RunOpened { run, digest, items, policy }` | a driver started against this queue file, with the approval policy in force |
 | `ItemStarted { item, run, from }` | an attempt began; `from` is the session cursor before the turn |
-| `ItemSettled { item, run, outcome, reason, bytes, to, rss_bytes }` | the attempt's single terminal: `completed`, `failed`, or `unknown`; `to` is the session cursor after the turn; `rss_bytes` is the resident bytes of the tree that ran the attempt, and is **absent** when that tree could not be measured |
+| `ItemSettled { item, run, outcome, reason, bytes, to, rss_bytes, effects }` | the attempt's single terminal: `completed`, `failed`, or `unknown`; `to` is the session cursor after the turn; `rss_bytes` is the resident bytes of the tree that ran the attempt, and is **absent** when that tree could not be measured; `effects` names the tool calls journaled while the attempt ran whose effects are uncertain, and is **absent** when none were |
 | `RunClosed { run, completed, failed, unknown, pending, stopped }` | the run finished, with its counts |
 
 A reader's answer is derived, never stored: an item's state is its last
@@ -125,7 +128,7 @@ without polling a process table.
 
 ```
 wisp queue run <queue-file> [--session-root <dir>] [--name <queue>]
-               [--events <path>]
+               [--events <path>] [--retry-unknown]
 ```
 
 `--events` writes **one JSON object per record, one line each**, as the
@@ -229,14 +232,52 @@ runs what is outstanding. That is what makes the contract testable —
 run journals no start for an item that already has a terminal".
 
 - An interrupted item is **re-run** in the new attempt, after step 4
-  has journaled the interrupted attempt as `unknown`. Re-running is the
-  useful default for a queue of *work items*; the journal never claims
-  the interrupted attempt succeeded, it claims exactly what it knows.
+  has journaled the interrupted attempt as `unknown` — unless the
+  attempt left journaled tool side effects. Re-running is the useful
+  default for a queue of *work items* whose effects are known-absent;
+  the journal never claims the interrupted attempt succeeded, it claims
+  exactly what it knows.
 - The session is reopened through the same `ChatSession::open` the retired
   workbench used (see `docs/design/web-retirement.md`), so a resumed run
   continues the same durable transcript rather than starting a fresh one.
 - The run identity is per run, not per queue, so a resumed run's records
   never overwrite the run that was killed.
+
+## Worker loss and uncertain effects
+
+A lost worker is not replayed blind. The host reports, per attempt, the
+tool names the session journaled between the attempt's start cursor and
+now (`ItemRunner::journaled_effects`); the queue stamps them on the
+attempt's `Unknown` terminal as the `effects` member, names them in the
+terminal's reason, and refuses to re-run that item automatically.
+
+- **Before a journaled side effect** — no admitted side-effecting call
+  in the window — the interrupted attempt settles `Unknown` with empty
+  effects and the item is re-run in the new attempt, exactly as before.
+- **After a journaled side effect** — the window holds an admitted call
+  the shape rule classifies side-effecting (`fs/write`, `tool/shell`,
+  `bash/run`, …) — the attempt settles `Unknown` carrying those tool
+  names, the item waits for a person instead of retrying, the rest of
+  the queue still runs, and the run exits nonzero until the item is
+  retried or resolved. A read-only call by shape (`fs/read`,
+  `git/status`, `tool/read`, …) is not an uncertain effect; the shape
+  rule is the approval gate's own classification, never a sandbox claim.
+- **A host that cannot read its own journal** reports the failure, and
+  the queue treats it as uncertain exactly like a journaled side effect:
+  the attempt settles `Unknown` with `journal-unreadable` and waits.
+- **`--retry-unknown`** re-runs items whose last terminal is `Unknown`,
+  uncertain effects included — the operator's explicit decision to redo
+  the work, never the default. Without it a resumed run journals no
+  start for the uncertain item (`starts` stays zero until it is picked
+  up again), so "which items retry" is answered by the journal, not by
+  timing.
+- The `effects` member is optional in `v=1` exactly like `rss`: a record
+  written before the field existed decodes as empty, and a present but
+  malformed member is corruption rather than silence. The status
+  surfaces it: the item line reads `unknown (uncertain effects: …)`, the
+  JSON projection carries `effects`, and the run exits nonzero while an
+  uncertain item stands.
+
 
 ## What a turn is
 

@@ -302,7 +302,12 @@ needs a human, so the operator never leaves the viewport to find it.
   **queued**, not failed
   (`every_session_is_a_row_from_the_start_and_a_queued_one_is_not_a_failure`);
   and the pool bounds the workers that run at once
-  (`the_pool_bounds_the_workers_that_run_at_once`).
+  (`the_pool_bounds_the_workers_that_run_at_once`). Cancellation and
+  recovery repeat under the supervisor contract: a cancel settles the
+  active worker durably, the released root reacquires and completes,
+  a second cancel during that recovery stops it again the same way, and
+  the root releases once more
+  (`cancellation_and_recovery_repeat_under_the_supervisor_contract`).
 - `crates/cli/tests/fleet.rs` — the shipped binary: the viewport
   shows one row per worker with its state
   (`the_fleet_table_shows_one_row_per_worker_with_its_state`), and
@@ -316,6 +321,11 @@ needs a human, so the operator never leaves the viewport to find it.
   watches a fleet that starts after it and ends when the fleet says it
   is over
   (`a_fleet_status_follower_watches_the_fleet_and_ends_when_it_is_done`).
+  Promotion also preserves what the fleet cultivated: a cultivating
+  worker's merged branch stays merged in the destination repository,
+  the worker's own journal stays readable, and promoting neither resets
+  the merge nor dirties the repository
+  (`promoting_a_cultivating_worker_preserves_the_worker_result_and_destination_changes`).
 - `crates/cli/src/fleet.rs` — the argv grammar: `--table` belongs
   to `status` and a session to `promote`
   (`plan_takes_a_table_only_for_status_and_a_session_only_for_promote`),

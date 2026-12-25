@@ -143,7 +143,7 @@ fn usage() -> ! {
     eprintln!("       wisp goals progress [session-root] [--json]");
     eprintln!("       wisp goals cursor [session-root] [--json]");
     eprintln!("       wisp goals quarantine [session-root]");
-    eprintln!("       wisp queue run <queue-file> [--session-root <dir>] [--name <queue>] [--events <path>]");
+    eprintln!("       wisp queue run <queue-file> [--session-root <dir>] [--name <queue>] [--events <path>] [--retry-unknown]");
     eprintln!("       wisp events --dir <session-root> --session <id> [--after <sequence>] [--follow] [--poll-ms <milliseconds>]");
     eprintln!("       wisp steer --dir <session-root> --session <id> <message>");
     eprintln!("       wisp cmd --dir <session-root> --session <id> <command>");

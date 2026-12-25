@@ -2,6 +2,7 @@
 //! observer and persists text rows; `wisp fleet status` renders the
 //! same rows without touching a journal.
 
+use fleet::{FleetSpec, ScriptEvent};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -553,4 +554,125 @@ fn a_fleet_status_follower_watches_the_fleet_and_ends_when_it_is_done() {
         !text.contains('\u{1b}'),
         "the piped follower writes no escape: {text:?}"
     );
+}
+
+/// Promotion preserves the worker result and the destination worktree
+/// changes: a cultivating worker's branch merged back into the
+/// repository, and promoting that worker neither resets the merge nor
+/// disturbs the repository the fleet cultivated.
+
+/// Promotion preserves the worker result and the destination worktree
+/// changes: a cultivating worker's branch merged back into the
+/// repository, and promoting that worker neither resets the merge nor
+/// disturbs the repository the fleet cultivated.
+#[test]
+fn promoting_a_cultivating_worker_preserves_the_worker_result_and_destination_changes() {
+    let dir = testsupport::scratch::scratch("wisp-fleet-promote-cultivation");
+    let root = dir.as_path();
+    let repo = root.join("project");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    ] {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .env("HOME", root)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let sessions = 2;
+    let scripts: Vec<Vec<fleet::ScriptEvent>> = (0..sessions)
+        .map(|index| {
+            let args =
+                format!("{{\"path\": \"worker-{index}.txt\", \"content\": \"from s-{index}\\n\"}}");
+            vec![
+                fleet::ScriptEvent::Text(format!("worker {index} check-in")),
+                fleet::ScriptEvent::ToolCall {
+                    id: format!("call-{index}"),
+                    name: "fs/write".to_string(),
+                    args: args.into_bytes(),
+                },
+                fleet::ScriptEvent::TurnEnd,
+                fleet::ScriptEvent::RunEnd,
+            ]
+        })
+        .collect();
+    let spec = fleet::FleetSpec {
+        sessions,
+        concurrency: 1,
+        turns_each: 8,
+        tools: vec!["fs/write".to_string()],
+        scripts,
+        project: Some(repo.clone()),
+    };
+    let fleet_dir = root.join("fleet");
+    let (handle, mut observer) = fleet::spawn(&fleet_dir, &spec).expect("spawn");
+    handle.join();
+    let reports = observer.poll();
+    assert_eq!(reports.len(), sessions, "one report per session");
+    for report in &reports {
+        assert!(report.opened, "{report:?}");
+        assert_eq!(report.error, None, "{report:?}");
+    }
+    for index in 0..sessions {
+        let path = repo.join(format!("worker-{index}.txt"));
+        let content =
+            std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("worker {index} merged"));
+        assert_eq!(content, format!("from s-{index}\n"), "the merge landed");
+    }
+    let before = std::fs::read_to_string(repo.join("worker-1.txt")).unwrap();
+
+    let dir_arg = fleet_dir.to_str().unwrap();
+    let (ok, promoted, stderr) = run(&["fleet", "promote", "--dir", dir_arg, "s-1"], &fleet_dir);
+    assert!(ok, "promotion resolves: {promoted} {stderr}");
+    let worker_root = fleet_dir.join("s-1");
+    assert!(
+        promoted.contains(&worker_root.display().to_string()),
+        "the promotion names the worker's own root: {promoted}"
+    );
+    assert!(
+        worker_root.join("segments").is_dir(),
+        "and that root holds the journal the worker ran"
+    );
+    let after = std::fs::read_to_string(repo.join("worker-1.txt")).unwrap();
+    assert_eq!(
+        before, after,
+        "promotion preserved the destination worktree changes"
+    );
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&status.stdout).trim().is_empty(),
+        "the repository stayed clean after promotion"
+    );
+    let branch = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "--verify", "wisp/s-1"])
+        .output()
+        .unwrap();
+    assert!(
+        branch.status.success(),
+        "the worker branch survives promotion"
+    );
+    std::fs::remove_dir_all(dir.as_path()).ok();
 }

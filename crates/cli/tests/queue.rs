@@ -20,8 +20,9 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn wisp() -> PathBuf {
@@ -899,4 +900,210 @@ fn sigint_settles_the_inflight_item_unknown_then_a_later_run_resumes_pending_ite
     );
     assert_eq!(journal.items[1].state, ItemState::Completed);
     assert_eq!(journal.items[0].state, ItemState::Unknown);
+}
+
+/// A worker lost after a journaled side effect is surfaced, not
+/// replayed blind.
+///
+/// The provider emits one `fs/write` tool call and then hangs; the
+/// call settles (the side effect is durable in the session journal),
+/// the queue process is killed before the item's terminal lands, and
+/// the resumed run settles the interrupted attempt Unknown with the
+/// journaled effect named, skips it, finishes the rest of the queue,
+/// and exits nonzero. Only `--retry-unknown` re-runs it.
+/// The `fs/write` call in the fault fixture needs the shipped `wisp-fs`
+/// companion, the same preflight the production loadout runs.
+fn ensure_wisp_fs() {
+    let profile_dir = PathBuf::from(env!("CARGO_BIN_EXE_wisp"))
+        .parent()
+        .expect("wisp executable profile directory")
+        .to_path_buf();
+    if profile_dir.join("wisp-fs").is_file() {
+        return;
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--bins",
+            "-p",
+            "fs",
+            "--target-dir",
+        ])
+        .arg(profile_dir.parent().expect("target directory"))
+        .status()
+        .expect("spawn sibling build");
+    assert!(status.success(), "the wisp-fs companion builds");
+}
+
+#[cfg(unix)]
+#[test]
+fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_retry() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    ensure_wisp_fs();
+    let dir = scratch("loss-after");
+    let root = dir.join("sess");
+    std::fs::write(
+        dir.join("catalog-mock.json"),
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
+    let file = queue_file(
+        &dir,
+        "work.queue",
+        &[
+            ("one", "write the side effect file"),
+            ("two", "finish the queue"),
+        ],
+    );
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback provider");
+    let address = listener.local_addr().expect("provider address");
+    let endpoint = format!("http://{address}");
+
+    let (hang_tx, hang_rx) = mpsc::channel();
+    let connections = Arc::new(AtomicU32::new(0));
+    let server = std::thread::spawn(move || {
+        loop {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            let index = connections.fetch_add(1, Ordering::SeqCst);
+            let hang_rx = hang_rx.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = read_queue_http_request(&stream);
+                if index == 0 {
+                    let tool_args = r#"{"path":"side-effect.txt","content":"written"}"#;
+                    let body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-side\",\"function\":{\"name\":\"fs/write\",\"arguments\":__ARGS__}}]}}]}\n\n"
+                        .replace("__ARGS__", tool_args);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+                        body.len() + 4096
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                    let _ = stream.flush();
+                    let _ = hang_tx.send(());
+                    let _ = hang_rx.recv_timeout(Duration::from_secs(120));
+                    return;
+                }
+                let text = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    text.len(),
+                    text
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            });
+        }
+        Ok::<(), String>(())
+    });
+    let mut child = queue_provider_command(&dir, &root, &file, &endpoint)
+        .spawn()
+        .expect("queue run spawns");
+    hang_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the side-effect call reached the provider");
+    // The provider hangs before the turn's end, so the item's terminal
+    // cannot land: once the side effect is on disk the worker is lost
+    // while the attempt is still open and its effect journaled.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if dir.join("side-effect.txt").is_file() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("the side-effect call never ran");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child
+        .kill()
+        .expect("the worker is lost after the side effect");
+    let _ = child.wait();
+    let side_effect = std::fs::read_to_string(dir.join("side-effect.txt")).unwrap_or_default();
+    assert_eq!(side_effect, "written", "the journaled side effect happened");
+
+    // The resumed run surfaces the uncertain effect instead of retrying.
+    let resumed = queue_provider_command(&dir, &root, &file, &endpoint)
+        .output()
+        .expect("resumed queue run");
+    assert_eq!(
+        resumed.status.code(),
+        Some(1),
+        "the uncertain item keeps the queue from claiming success: {:?}",
+        resumed
+    );
+    let resumed_stdout = stdout_of(&resumed);
+    assert!(
+        resumed_stdout.contains("item one — unknown (uncertain effects: fs/write)"),
+        "{resumed_stdout}"
+    );
+    assert!(
+        resumed_stdout.contains("item two — completed"),
+        "{resumed_stdout}"
+    );
+    let journal = projection(&root, "work");
+    let one = journal
+        .items
+        .iter()
+        .find(|item| item.id.as_str() == "one")
+        .unwrap();
+    assert_eq!(one.state, ItemState::Unknown);
+    assert_eq!(one.effects, vec!["fs/write".to_string()]);
+    assert_eq!(
+        starts_of(&root, "work", "one"),
+        1,
+        "the uncertain item waits"
+    );
+    assert_eq!(starts_of(&root, "work", "two"), 1);
+
+    // Only the explicit retry re-runs the uncertain item.
+    let retried = queue_provider_command(&dir, &root, &file, &endpoint)
+        .arg("--retry-unknown")
+        .output()
+        .expect("retry queue run");
+    assert_eq!(
+        retried.status.code(),
+        Some(0),
+        "the retried queue completes: {:?}",
+        retried
+    );
+    let retried_stdout = stdout_of(&retried);
+    assert!(
+        retried_stdout.contains("item one — completed"),
+        "{retried_stdout}"
+    );
+    let journal = projection(&root, "work");
+    let one = journal
+        .items
+        .iter()
+        .find(|item| item.id.as_str() == "one")
+        .unwrap();
+    assert_eq!(one.state, ItemState::Completed);
+    assert_eq!(starts_of(&root, "work", "one"), 2);
+    let outcomes: Vec<queue::ItemOutcome> = journal
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            queue::QueueRecord::ItemSettled { item, outcome, .. } if item.as_str() == "one" => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        vec![queue::ItemOutcome::Unknown, queue::ItemOutcome::Completed],
+        "the history keeps Unknown then Completed"
+    );
+    let _ = hang_tx.send(());
 }

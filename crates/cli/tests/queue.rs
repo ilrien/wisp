@@ -950,10 +950,18 @@ fn find_side_effect(dir: &Path, root: &Path) -> String {
         .arg("-name")
         .arg("side-effect.txt")
         .output();
-    match output {
+    let found = match output {
         Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),
         Err(error) => format!("find failed: {error}"),
-    }
+    };
+    let hits = std::process::Command::new("grep")
+        .arg("-r")
+        .arg("malformed")
+        .arg(root)
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
+        .unwrap_or_default();
+    format!("{found}{hits}")
 }
 
 #[cfg(unix)]

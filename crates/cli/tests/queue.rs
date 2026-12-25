@@ -966,14 +966,15 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
     let endpoint = format!("http://{address}");
 
     let release = Arc::new(AtomicBool::new(false));
+    let release_server = Arc::clone(&release);
     let connections = Arc::new(AtomicU32::new(0));
-    let server = std::thread::spawn(move || {
+    let _server = std::thread::spawn(move || {
         loop {
             let Ok((stream, _)) = listener.accept() else {
                 break;
             };
             let index = connections.fetch_add(1, Ordering::SeqCst);
-            let release = Arc::clone(&release);
+            let release = Arc::clone(&release_server);
             std::thread::spawn(move || {
                 let mut stream = stream;
                 let _ = read_queue_http_request(&stream);

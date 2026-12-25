@@ -2,7 +2,6 @@
 //! observer and persists text rows; `wisp fleet status` renders the
 //! same rows without touching a journal.
 
-use fleet::{FleetSpec, ScriptEvent};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

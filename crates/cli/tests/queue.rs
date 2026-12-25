@@ -967,6 +967,8 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
 
     let release = Arc::new(AtomicBool::new(false));
     let release_server = Arc::clone(&release);
+    let initial_done = Arc::new(AtomicBool::new(false));
+    let initial_done_server = Arc::clone(&initial_done);
     let connections = Arc::new(AtomicU32::new(0));
     let _server = std::thread::spawn(move || {
         loop {
@@ -975,6 +977,7 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
             };
             let index = connections.fetch_add(1, Ordering::SeqCst);
             let release = Arc::clone(&release_server);
+            let initial_done = Arc::clone(&initial_done_server);
             std::thread::spawn(move || {
                 let mut stream = stream;
                 if let Err(error) = read_queue_http_request(&stream) {
@@ -1001,9 +1004,14 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                     }
                     return;
                 }
-                let deadline = Instant::now() + Duration::from_secs(120);
-                while !release.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
+                if index == 1 {
+                    let deadline = Instant::now() + Duration::from_secs(120);
+                    while !release.load(Ordering::SeqCst)
+                        && !initial_done.load(Ordering::SeqCst)
+                        && Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
                 let text = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: [DONE]\n\n";
                 let response = format!(
@@ -1053,6 +1061,7 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
         .kill()
         .expect("the worker is lost after the side effect");
     let _ = child.wait();
+    initial_done.store(true, Ordering::SeqCst);
     let side_effect = std::fs::read_to_string(dir.join("side-effect.txt")).unwrap_or_default();
     assert_eq!(side_effect, "written", "the journaled side effect happened");
 

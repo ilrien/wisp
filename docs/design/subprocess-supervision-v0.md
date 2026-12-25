@@ -190,8 +190,18 @@ journal semantics (EVE-12), not a supervision reflex.
 
 Every error leads with the plugin id, then the phase (handshake/call),
 the call id where relevant, the deadline or exit status, and the
-bounded stderr tail on fatal paths. `Display` renders this in one line
-for log attribution (`errors_lead_with_plugin_id`).
+bounded stderr tail on fatal paths. `SuperviseError::stage()` reports
+the stopping phase as `handshake`, `call`, or `restart` and
+`SuperviseError::variant()` pins the stable variant name
+(`stderr_tail_display_is_bounded_flattened_and_last_n`,
+`restart_budget_names_the_restart_stage_and_member`). `Display` renders
+this in one line for log attribution (`errors_lead_with_plugin_id`) and
+appends the newest at most 512 bytes of the captured stderr ring as a
+flattened `(stderr tail: …)` note; the ring itself remains bounded by
+`stderr_cap_bytes` (64 KiB default). Transport heads built by
+`providerhost` use the same `Display` plus variant tag, and the CLI
+wraps supervision failures as `local plugin "<member>" stage=<stage>:
+…` for member and lifecycle-stage attribution.
 
 ## Ambient authority (not a sandbox)
 

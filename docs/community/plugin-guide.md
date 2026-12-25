@@ -147,22 +147,40 @@ Notes that keep the table honest:
   copy parked (`.backup/<name>`, which survives a reopen); `add --replace` is still an
   install and clears any parked backup at commit — best-effort, so a failed
   unlink leaves the tree behind for the next store open to keep as rollback
-  material (if it still parses) or sweep as junk (`recovered: dropped
-  committed backup …`). When the library is driven
+  material (if it still parses) or sweep as junk (`recovered: local plugin
+  "<member>" stage=rollback: dropped committed backup …`). When the library is driven
   directly, `rollback` swaps that copy back in — one generation only, a second
   call toggles forward again. From the CLI the way back is `add --replace` with
   the older source. A crashed store is repaired on the next `Installer::open`,
   which returns the work as a `RecoveryReport` (`discarded_staging`,
   `restored_from_backup`, `dropped_backup`); the CLI prints each entry as
-  `recovered: …` (`recovered: discarded staging …`, `recovered: restored …
-  from backup`, `recovered: dropped committed backup …`) rather than cleaning
-  up silently.
+  `recovered: local plugin "<member>" stage=rollback: …`
+  (`discarded staging …`, `restored … from backup`,
+  `dropped committed backup …`) rather than cleaning up silently.
 - **A refusal leaves the store as it was.** Staging is extracted beside the
   target and renamed into place, so `checksum mismatch for "<path>"`,
   `bad manifest: …`, `install conflict …`, and `install locked by another
   installer: <holder>` all exit 1 with the previous copy intact and
-  enabled-state unchanged. `add`/`update` print them as `plugin store
-  failed: …`; the other verbs use their own name.
+  enabled-state unchanged. `add`/`update` print them as `plugin store failed:
+  local plugin "<name>" stage=install|update: …`; the other verbs use their
+  own name and stage (`plugin enable failed: local plugin "<name>"
+  stage=enable|approval: …`, `plugin remove failed: local plugin "<name>"
+  stage=removal: …`).
+- **Diagnostics name the member and lifecycle stage.** Every local-plugin
+  lifecycle failure renders `local plugin "<member>" stage=<stage>: <reason>`
+  with the fixed stage vocabulary `discovery`, `install`, `approval`,
+  `enable`, `disable`, `update`, `rollback`, `removal`, `activation`,
+  `handshake`, `call`, `restart`. Session startup wraps activation failures as
+  `coding loadout preflight failed: …`; composition `problems` and `conflicts`
+  lines end with `[stage=discovery]`; activation rollback names the members it
+  unregistered. A failed handshake or call includes the bounded stderr tail
+  excerpt (newest 512 bytes of the 64 KiB ring, flattened to one line), and a
+  failed supervised call journals the same diagnostic as its settle reason
+  (within the existing 200-byte reason cap). Bounds stay unchanged (5 s
+  handshake deadline, 64 KiB stderr ring, 0 retries during transactional
+  startup; `spawn_supervised` keeps its configured restart budget). Fixture
+  plugins cover install, approval, contribution discovery, crash, restart,
+  update, rollback, removal, and failed handshake; every source stays local.
 - **`.install.lock` covers one mutation at a time.** A second installer on
   the same directory fails fast instead of interleaving.
 
@@ -173,7 +191,9 @@ in the user config (absolute only) or a trailing positional overrides it.
 
 Every step above runs the plugin's files as data until a session activates
 them, and a subprocess plugin then runs with the user's ambient authority —
-this table is lifecycle bookkeeping, never isolation.
+this table is lifecycle bookkeeping, never isolation. Diagnostics name the
+member and stage for the operator; they do not change authority, and every
+source stays local (no fetch, upload, or remote distribution).
 
 ## 3. Lifecycle and errors
 
@@ -221,7 +241,9 @@ Transport failures (`HandshakeTimeout`, `ExitedDuringCall`,
 `CallTimeout`, `CallCancelled`, `MalformedOutput`, …) kill, reap, and
 unregister the child; the host settles open calls instead of waiting.
 Every supervision error leads with the plugin id and carries the
-bounded stderr tail for diagnosis.
+bounded stderr tail for diagnosis; `Display` appends the newest 512
+bytes of that ring as a flattened `(stderr tail: …)` excerpt, and
+`SuperviseError::stage()` names `handshake`, `call`, or `restart`.
 
 ### Shutdown
 

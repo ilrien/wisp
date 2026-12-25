@@ -103,13 +103,13 @@ describing a roadmap item as if it shipped.
 
 | Step | Command | What ships | Refusal |
 |------|---------|-----------|---------|
-| Discover | `wisp plugin list [plugins-dir]`, `wisp plugin status <name> [plugins-dir]` | Inert read of the store: `version`, `enabled`/`disabled`, `inert`, `abi=v0`/`missing`, `tools=N`, `entry=…`, `validation=ok` or the reason. No child is started. | `plugin status failed: install: unknown plugin "echo-tool"` |
-| Enable | `wisp plugin enable <name> [plugins-dir]` | Adds the name to the store's `enabled` file (atomic temp+rename). Takes effect on the next session; nothing reloads live. | `plugin enable failed: plugin "echo-tool" is not allowlisted in the user layer` — the user-layer `plugins.allow` gate runs first, then `plugin enable failed: plugin "echo-tool" has no valid static ABI-v0 descriptor or still needs build approval`, and the installer adds `BuildPending`/`BuildDenied` for declared-but-unapproved or edited build scripts |
-| Disable | `wisp plugin disable <name> [plugins-dir]` | Removes the name from `enabled`; the files stay installed. Idempotent. | `plugin disable failed: install: unknown plugin "echo-tool"` (a typo must not pass silently) |
-| Replace | `wisp plugin add … --replace` | Swaps an installed copy in place. A replace is still an install, so it **clears** any retained backup at commit rather than parking the old one — only `update` does that. The clear is best-effort: if the unlink fails (or the process dies first) the survivor stays, and the next store open keeps it as rollback material when it still parses, or drops it as junk with `recovered: dropped committed backup …` when cleanup already gutted it. This is also the only CLI route to an older version. | without the flag: `install conflict for "echo-tool": installed version "0.2.0" differs; pass replace:true to swap` |
-| Upgrade | `wisp plugin update <name> <source> [plugins-dir]` | Compares versions and swaps; reports `already at` instead of reinstalling the same version. Keeps the newest backup. | older source: `upgrade "echo-tool": "0.1.0" is older than installed "0.2.0"; pass allow_downgrade:true to force` — and the CLI exposes no `allow_downgrade` flag, so the honest instruction is to use `add --replace` |
-| Rollback | **no CLI verb** | `Installer::rollback` swaps the retained `.backup/<name>` back in when the library is driven directly — one generation only, a second call toggles forward again. `Installer::open` repairs a crashed store and returns what it did as a `RecoveryReport` (`discarded_staging`, `restored_from_backup`, `dropped_backup`); the library prints nothing, the CLI renders each entry as `recovered: …`. A failed loadout activation unwinds what it staged (`activation rollback completed`). | `rollback "echo-tool": no retained backup (upgrade keeps one, install drops it)` |
-| Refuse | every step above | The installer's reason on stderr, exit 1, bytes never partially committed — staging is extracted beside the target and renamed into place. The CLI prefix names the verb: `plugin store failed: …` for `add`/`update`, `plugin <verb> failed: …` for the rest. | `install "echo-tool": checksum mismatch for "<path>"`, `install "echo-tool": build script changed after install; approval voided, re-install then approve`, `install locked by another installer: <holder>`, `install "echo-tool": pinned to version "0.1.0", got "0.2.0"` |
+| Discover | `wisp plugin list [plugins-dir]`, `wisp plugin status <name> [plugins-dir]` | Inert read of the store: `version`, `enabled`/`disabled`, `inert`, `abi=v0`/`missing`, `tools=N`, `entry=…`, `validation=ok` or the reason. No child is started. | `plugin status failed: local plugin "echo-tool" stage=discovery: install: unknown plugin "echo-tool"` |
+| Enable | `wisp plugin enable <name> [plugins-dir]` | Adds the name to the store's `enabled` file (atomic temp+rename). Takes effect on the next session; nothing reloads live. | `plugin enable failed: local plugin "echo-tool" stage=enable: plugin "echo-tool" is not allowlisted in the user layer` — the user-layer `plugins.allow` gate runs first, then `plugin enable failed: local plugin "echo-tool" stage=<approval|discovery>: plugin "echo-tool" has no valid static ABI-v0 descriptor or still needs build approval` (`approval` when `build_pending`, `discovery` when the static descriptor is missing or invalid); installer `BuildPending`/`BuildDenied` refusals for declared-but-unapproved or edited build scripts also stop at `stage=approval` |
+| Disable | `wisp plugin disable <name> [plugins-dir]` | Removes the name from `enabled`; the files stay installed. Idempotent. | `plugin disable failed: local plugin "echo-tool" stage=disable: install: unknown plugin "echo-tool"` (a typo must not pass silently) |
+| Replace | `wisp plugin add … --replace` | Swaps an installed copy in place. A replace is still an install, so it **clears** any retained backup at commit rather than parking the old one — only `update` does that. The clear is best-effort: if the unlink fails (or the process dies first) the survivor stays, and the next store open keeps it as rollback material when it still parses, or drops it as junk with `recovered: local plugin "<name>" stage=rollback: dropped committed backup <name>` when cleanup already gutted it. This is also the only CLI route to an older version. | without the flag: `plugin store failed: local plugin "echo-tool" stage=install: install conflict for "echo-tool": installed version "0.2.0" differs; pass replace:true to swap` |
+| Upgrade | `wisp plugin update <name> <source> [plugins-dir]` | Compares versions and swaps; reports `already at` instead of reinstalling the same version. Keeps the newest backup. | older source: `plugin store failed: local plugin "echo-tool" stage=update: upgrade "echo-tool": "0.1.0" is older than installed "0.2.0"; pass allow_downgrade:true to force` — and the CLI exposes no `allow_downgrade` flag, so the honest instruction is to use `add --replace` |
+| Rollback | **no CLI verb** | `Installer::rollback` swaps the retained `.backup/<name>` back in when the library is driven directly — one generation only, a second call toggles forward again. `Installer::open` repairs a crashed store and returns what it did as a `RecoveryReport` (`discarded_staging`, `restored_from_backup`, `dropped_backup`); the library prints nothing, the CLI renders each entry as `recovered: local plugin "<member>" stage=rollback: …`. A failed loadout activation unwinds what it staged and reports the rolled-back members (`activation rollback completed (rolled back: …)`). | `rollback "echo-tool": no retained backup (upgrade keeps one, install drops it)` |
+| Refuse | every step above | The installer's reason on stderr, exit 1, bytes never partially committed — staging is extracted beside the target and renamed into place. The CLI prefix names the verb (`plugin store failed: …` for `add`/`update`, `plugin <verb> failed: …` for the rest) and every diagnostic wraps the reason as `local plugin "<member>" stage=<stage>: <reason>`. | `install "echo-tool": checksum mismatch for "<path>"`, `install "echo-tool": build script changed after install; approval voided, re-install then approve`, `install locked by another installer: <holder>`, `install "echo-tool": pinned to version "0.1.0", got "0.2.0"` |
 
 Two honest limits on that table. **Rollback is not a user-facing
 operation**: there is no `wisp plugin rollback`, so an operator who wants
@@ -119,6 +119,66 @@ is not activation**: it writes a gate, and a session that starts afterwards
 is the first thing that can act on it — "the next session" is the next `wisp`
 invocation or chat, so nothing needs restarting by hand, but a session already
 running keeps the set it started with.
+
+## Lifecycle diagnostics (as shipped)
+
+Every local-plugin lifecycle failure names the **member** (the plugin
+name or runtime id) and the **stage** it stopped at, in one line:
+
+```text
+local plugin "<member>" stage=<stage>: <detail>
+```
+
+The stage vocabulary is fixed: `discovery` (store reads, status, and
+static contribution/conflict preflight), `install`, `approval`,
+`enable`, `disable`, `update`, `rollback`, `removal`, `activation`
+(transactional session startup), `handshake` (spawn and protocol
+handshake), `call` (a supervised call), and `restart` (a supervision
+restart budget).
+
+- Store verbs keep their prefix and reason; the diagnostic wraps the
+  reason, e.g. `plugin store failed: local plugin "alpha" stage=install:
+  install "alpha": checksum mismatch for "bin/plugin"`, `plugin enable
+  failed: local plugin "alpha" stage=approval: plugin "alpha" has no
+  valid static ABI-v0 descriptor or still needs build approval`, and
+  `plugin remove failed: local plugin "enabled" stage=removal: …`.
+  Approval refusals stop at `stage=approval`; a missing rollback reports
+  `stage=rollback`.
+- Crash recovery prints `recovered: local plugin "<member>"
+  stage=rollback: …` for each entry (`discarded staging <tag>`,
+  `restored <name> from backup`, `dropped committed backup <name>`).
+- Composition refusal lines (`problems`, `conflicts`) in `wisp plugin
+  loadout`, profile preview/activate, and session startup carry the
+  member name where a member is involved and end with
+  `[stage=discovery]`. Activation failures wrap the failing member as
+  `local plugin "<member>" stage=activation: …`, and the unwind lists
+  the members it unregistered (`activation rollback completed (rolled
+  back: …)`).
+- A failed handshake or call carries the bounded stderr tail excerpt
+  rendered by supervision: the newest 512 bytes of the configured ring
+  (64 KiB in production), flattened to one line as `(stderr tail: …)`.
+  A failed supervised call journals the same member/stage diagnostic as
+  its settle reason (within the existing 200-byte reason cap), so
+  replay, export, and follow-up model requests name the member and
+  stage. A contributed provider's transport failure carries the same
+  member and call stage before its bounded driver head.
+- Supervision bounds are unchanged: 5 s handshake deadline, 30 s
+  loadout call deadline, 1 s shutdown grace, 64 KiB stderr ring, and
+  `max_restarts: 0` for transactional startup; `spawn_supervised`
+  keeps its configured bounded retry budget, reports
+  `stage=restart` through `SuperviseError::stage()`, and its error text
+  says `restart budget exhausted after N attempts`.
+
+Fixture plugins cover the list in executable tests:
+`crates/cli/tests/fixtures/abi-echo.sh` (`ok`, `fail`, `bad-handshake`,
+`hang-handshake`, and `crash-call` modes) drives
+`crates/cli/tests/local_plugins.rs` through install, approval,
+contribution discovery, failed handshake, crash, update, restart,
+rollback/recovery, and removal, while the supervision fixture binary
+and its tests cover the restart budget and deadline bounds. Every
+source stays local; nothing is fetched, uploaded, or distributed.
+Diagnostics never change what runs: a subprocess member still runs with
+ambient user authority.
 
 ## Effective loadout and local profiles (as shipped)
 
@@ -199,7 +259,7 @@ unlink that fails (or a crash before it runs) leaves the parked tree in place.
 The next `Installer::open` — reached by a mutating verb, since `list` and
 `status` never open the store — keeps a survivor it can still parse as
 rollback material beside the valid current, and drops one it cannot parse,
-reporting `recovered: dropped committed backup <name>`. The next supersede or
+reporting `recovered: local plugin "<name>" stage=rollback: dropped committed backup <name>`. The next supersede or
 `remove` clears it either way. The
 default store is `.wisp-plugins` in the working directory; `plugins.dir`
 (user layer only, absolute path) moves it, and a trailing positional

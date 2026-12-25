@@ -536,8 +536,21 @@ wire shape. All bundled and local members are preflighted together, so
 cross-member ID or contribution collisions fail before the first spawn.
 Activation then commits through the existing registry/supervisor. A later
 stage, activation, or catalog failure unregisters committed IDs in reverse
-order and shuts down every spawned child. Enable/disable changes apply to
-the next session; there is no hot reload in v0.
+order, reports the members it rolled back, and shuts down every spawned
+child. Enable/disable changes apply to the next session; there is no hot
+reload in v0.
+
+Lifecycle diagnostics name the member and the lifecycle stage
+(`local plugin "<member>" stage=<stage>: …`) across store verbs, crash
+recovery, contribution discovery, transactional activation, supervised
+calls, and the supervision restart budget. A failed handshake or call
+carries the bounded stderr tail excerpt (the newest 512 bytes of the
+64 KiB ring, flattened to one line), and a failed supervised call
+journals the same diagnostic as its settle reason, so replay, export,
+and follow-up model requests agree with the operator's error. Fixture
+plugins cover install, approval, contribution discovery, crash, restart,
+update, rollback, removal, and failed handshake while supervision bounds
+and local-only distribution stay unchanged. [Lifecycle diagnostics](plugin-loadout-v0.md#lifecycle-diagnostics-as-shipped)
 
 Project trust and plugin allowlisting are separate controls. Project trust
 is about repository-local content; the user plugin allowlist authorizes a

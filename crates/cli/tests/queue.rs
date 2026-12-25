@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -942,8 +942,7 @@ fn ensure_wisp_fs() {
 #[cfg(unix)]
 #[test]
 fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_retry() {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     ensure_wisp_fs();
@@ -966,7 +965,7 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
     let address = listener.local_addr().expect("provider address");
     let endpoint = format!("http://{address}");
 
-    let (hang_tx, hang_rx) = mpsc::channel();
+    let release = Arc::new(AtomicBool::new(false));
     let connections = Arc::new(AtomicU32::new(0));
     let server = std::thread::spawn(move || {
         loop {
@@ -974,7 +973,7 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                 break;
             };
             let index = connections.fetch_add(1, Ordering::SeqCst);
-            let hang_rx = hang_rx.clone();
+            let release = Arc::clone(&release);
             std::thread::spawn(move || {
                 let mut stream = stream;
                 let _ = read_queue_http_request(&stream);
@@ -989,8 +988,10 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                     let _ = stream.write_all(head.as_bytes());
                     let _ = stream.write_all(body.as_bytes());
                     let _ = stream.flush();
-                    let _ = hang_tx.send(());
-                    let _ = hang_rx.recv_timeout(Duration::from_secs(120));
+                    let deadline = Instant::now() + Duration::from_secs(120);
+                    while !release.load(Ordering::SeqCst) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     return;
                 }
                 let text = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\ndata: [DONE]\n\n";
@@ -1008,9 +1009,14 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
     let mut child = queue_provider_command(&dir, &root, &file, &endpoint)
         .spawn()
         .expect("queue run spawns");
-    hang_rx
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the side-effect call reached the provider");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !dir.join("side-effect.txt").is_file() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("the side-effect call never reached the provider");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // The provider hangs before the turn's end, so the item's terminal
     // cannot land: once the side effect is on disk the worker is lost
     // while the attempt is still open and its effect journaled.
@@ -1105,5 +1111,5 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
         vec![queue::ItemOutcome::Unknown, queue::ItemOutcome::Completed],
         "the history keeps Unknown then Completed"
     );
-    let _ = hang_tx.send(());
+    release.store(true, Ordering::SeqCst);
 }

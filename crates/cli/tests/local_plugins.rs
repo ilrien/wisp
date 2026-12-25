@@ -412,6 +412,781 @@ fn local_plugin_lifecycle_is_inert_trusted_and_transactional() {
         .any(|status| status.name == "invalid" && !status.abi_valid));
 }
 
+/// RD-35: local plugin store lifecycle failures report the member and
+/// lifecycle stage across install, approval, contribution discovery,
+/// update, rollback/recovery, and removal, using local sources only.
+#[test]
+fn local_plugin_store_lifecycle_diagnostics_cover_install_approval_update_rollback_and_removal() {
+    let _serial = STORE_FIXTURES.lock().unwrap_or_else(|err| err.into_inner());
+    let temp = TempDir::new("store-lifecycle");
+    let project = temp.path().join("project");
+    let home = temp.path().join("home");
+    let store = temp.path().join("store");
+    let sources = temp.path().join("sources");
+    let config = temp.path().join("config");
+    let trust = temp.path().join("trust");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let marker = temp.path().join("marker");
+    write_config(
+        &config,
+        &format!(
+            "plugins.dir = {}\nplugins.allow = alpha,pending,legacy,invalid\n",
+            store.display()
+        ),
+    );
+    let wisp =
+        |args: &[&str]| run_wisp(&project, &home, &config, &trust, Some(&marker), None, args);
+
+    // Install: local data only, and the next step names the member.
+    let v1 = write_abi_source(&sources, "alpha", "0.1.0", "fixture/echo", "ok", true, None);
+    let added = wisp(&["plugin", "add", v1.to_str().unwrap(), "--name", "alpha"]);
+    assert_success("plugin add alpha", &added);
+    let added_stdout = String::from_utf8_lossy(&added.stdout);
+    assert!(
+        added_stdout.contains("installed plugin alpha 0.1.0"),
+        "{added_stdout}"
+    );
+    assert!(
+        added_stdout.contains("next: wisp plugin enable alpha"),
+        "{added_stdout}"
+    );
+    assert!(!marker.exists(), "install never starts plugin code");
+
+    // Install refusal: a checksum mismatch reports member and install stage.
+    let bad = write_abi_source(
+        &sources,
+        "bad-hash",
+        "0.1.0",
+        "fixture/bad",
+        "ok",
+        true,
+        None,
+    );
+    fs::write(bad.join("bin/plugin"), b"#!/bin/sh\nexit 0\n").unwrap();
+    let bad_add = wisp(&["plugin", "add", bad.to_str().unwrap(), "--name", "bad-hash"]);
+    assert!(
+        !bad_add.status.success(),
+        "checksum mismatch refuses: {bad_add:?}"
+    );
+    let bad_stderr = String::from_utf8_lossy(&bad_add.stderr);
+    assert!(
+        bad_stderr.contains("local plugin \"bad-hash\" stage=install:"),
+        "{bad_stderr}"
+    );
+    assert!(bad_stderr.contains("checksum mismatch"), "{bad_stderr}");
+    assert!(
+        !store.join("bad-hash").exists(),
+        "a refused install commits nothing"
+    );
+
+    // Remote sources are refused without any fetch: distribution stays local.
+    let remote = wisp(&[
+        "plugin",
+        "add",
+        "https://example.invalid/plugin",
+        "--name",
+        "remote",
+    ]);
+    assert!(
+        !remote.status.success(),
+        "a remote source is not a local path: {remote:?}"
+    );
+    assert!(
+        !store.join("remote").exists(),
+        "no remote fetch or installation happens"
+    );
+
+    // Approval: an unapproved build refuses enable at the approval stage,
+    // approve-build runs it, and a changed script voids the approval.
+    let pending = write_abi_source(
+        &sources,
+        "pending",
+        "0.1.0",
+        "fixture/pending",
+        "ok",
+        true,
+        Some("printf built > build.marker"),
+    );
+    let pending_add = wisp(&[
+        "plugin",
+        "add",
+        pending.to_str().unwrap(),
+        "--name",
+        "pending",
+    ]);
+    assert_success("plugin add pending", &pending_add);
+    let pending_stdout = String::from_utf8_lossy(&pending_add.stdout);
+    assert!(
+        pending_stdout.contains("next: wisp plugin approve-build pending"),
+        "{pending_stdout}"
+    );
+    let pending_enable = wisp(&["plugin", "enable", "pending"]);
+    assert!(
+        !pending_enable.status.success(),
+        "unapproved build refuses enable: {pending_enable:?}"
+    );
+    let pending_error = String::from_utf8_lossy(&pending_enable.stderr);
+    assert!(
+        pending_error.contains("local plugin \"pending\" stage=approval:"),
+        "{pending_error}"
+    );
+    assert!(pending_error.contains("build approval"), "{pending_error}");
+    assert!(
+        !enabled_contains(&store, "pending"),
+        "a refused enable changes no state"
+    );
+    assert!(
+        !store.join("pending/build.marker").exists(),
+        "the build script never ran"
+    );
+    let approved = wisp(&["plugin", "approve-build", "pending"]);
+    assert_success("plugin approve-build pending", &approved);
+    assert!(String::from_utf8_lossy(&approved.stdout).contains("approved build for plugin pending"));
+    assert!(
+        store.join("pending/build.marker").exists(),
+        "approval ran the declared build"
+    );
+    let pending_enabled = wisp(&["plugin", "enable", "pending"]);
+    assert_success("plugin enable pending after approval", &pending_enabled);
+    assert!(enabled_contains(&store, "pending"));
+
+    let pending_manifest = store.join("pending/wisp-plugin.json");
+    let original_manifest = fs::read_to_string(&pending_manifest).unwrap();
+    assert!(
+        original_manifest.contains("printf built > build.marker"),
+        "{original_manifest}"
+    );
+    fs::write(
+        &pending_manifest,
+        original_manifest.replacen(
+            "printf built > build.marker",
+            "printf tampered > build.marker",
+            1,
+        ),
+    )
+    .unwrap();
+    let tampered = wisp(&["plugin", "approve-build", "pending"]);
+    assert!(
+        !tampered.status.success(),
+        "a changed script voids approval: {tampered:?}"
+    );
+    let tampered_error = String::from_utf8_lossy(&tampered.stderr);
+    assert!(
+        tampered_error.contains("local plugin \"pending\" stage=approval:"),
+        "{tampered_error}"
+    );
+    assert!(
+        tampered_error.contains("approval voided"),
+        "{tampered_error}"
+    );
+    let tampered_enable = wisp(&["plugin", "enable", "pending"]);
+    assert!(
+        !tampered_enable.status.success(),
+        "a changed script blocks enable: {tampered_enable:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&tampered_enable.stderr)
+            .contains("local plugin \"pending\" stage=approval:"),
+        "{}",
+        String::from_utf8_lossy(&tampered_enable.stderr)
+    );
+
+    // Contribution discovery: unknown, legacy, and invalid manifests are
+    // inert and report member and discovery stage.
+    let ghost = wisp(&["plugin", "status", "ghost"]);
+    assert!(!ghost.status.success());
+    let ghost_error = String::from_utf8_lossy(&ghost.stderr);
+    assert!(
+        ghost_error.contains("local plugin \"ghost\" stage=discovery:"),
+        "{ghost_error}"
+    );
+    assert!(ghost_error.contains("unknown plugin"), "{ghost_error}");
+
+    let legacy = write_abi_source(
+        &sources,
+        "legacy",
+        "0.1.0",
+        "fixture/legacy",
+        "ok",
+        false,
+        None,
+    );
+    let legacy_add = wisp(&[
+        "plugin",
+        "add",
+        legacy.to_str().unwrap(),
+        "--name",
+        "legacy",
+    ]);
+    assert_success("plugin add legacy", &legacy_add);
+    let legacy_enable = wisp(&["plugin", "enable", "legacy"]);
+    assert!(!legacy_enable.status.success());
+    let legacy_error = String::from_utf8_lossy(&legacy_enable.stderr);
+    assert!(
+        legacy_error.contains("local plugin \"legacy\" stage=discovery:"),
+        "{legacy_error}"
+    );
+    assert!(legacy_error.contains("static ABI-v0"), "{legacy_error}");
+    assert!(!enabled_contains(&store, "legacy"));
+
+    let invalid = store.join("invalid");
+    fs::create_dir_all(&invalid).unwrap();
+    fs::write(invalid.join("wisp-plugin.json"), b"{not-json").unwrap();
+    let listed = wisp(&["plugin", "list"]);
+    assert_success("plugin list with invalid manifest", &listed);
+    let listed_stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        listed_stdout.contains("invalid\t<invalid>"),
+        "{listed_stdout}"
+    );
+    assert!(listed_stdout.contains("validation="), "{listed_stdout}");
+    let invalid_enable = wisp(&["plugin", "enable", "invalid"]);
+    assert!(!invalid_enable.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid_enable.stderr)
+            .contains("local plugin \"invalid\" stage=discovery:"),
+        "{}",
+        String::from_utf8_lossy(&invalid_enable.stderr)
+    );
+
+    // Update: an upgrade keeps the rollback copy; older and tampered
+    // updates stop at the update stage and preserve the current copy.
+    let v2 = write_abi_source(&sources, "alpha", "0.2.0", "fixture/echo", "ok", true, None);
+    let updated = wisp(&["plugin", "update", "alpha", v2.to_str().unwrap()]);
+    assert_success("plugin update alpha v2", &updated);
+    assert!(String::from_utf8_lossy(&updated.stdout).contains("updated plugin alpha to 0.2.0"));
+    assert!(fs::read_to_string(store.join("alpha/wisp-plugin.json"))
+        .unwrap()
+        .contains("0.2.0"));
+    assert!(
+        store.join(".backup/alpha/wisp-plugin.json").is_file(),
+        "an upgrade retains the previous copy"
+    );
+
+    let downgraded = wisp(&["plugin", "update", "alpha", v1.to_str().unwrap()]);
+    assert!(
+        !downgraded.status.success(),
+        "an older update refuses by default: {downgraded:?}"
+    );
+    let downgrade_error = String::from_utf8_lossy(&downgraded.stderr);
+    assert!(
+        downgrade_error.contains("local plugin \"alpha\" stage=update:"),
+        "{downgrade_error}"
+    );
+    assert!(
+        downgrade_error.contains("is older than installed"),
+        "{downgrade_error}"
+    );
+    assert!(fs::read_to_string(store.join("alpha/wisp-plugin.json"))
+        .unwrap()
+        .contains("0.2.0"));
+
+    let bad_update = write_abi_source(&sources, "alpha", "0.3.0", "fixture/echo", "ok", true, None);
+    fs::write(bad_update.join("bin/plugin"), b"#!/bin/sh\nexit 0\n").unwrap();
+    let tampered_update = wisp(&["plugin", "update", "alpha", bad_update.to_str().unwrap()]);
+    assert!(!tampered_update.status.success());
+    let tampered_update_error = String::from_utf8_lossy(&tampered_update.stderr);
+    assert!(
+        tampered_update_error.contains("local plugin \"alpha\" stage=update:"),
+        "{tampered_update_error}"
+    );
+    assert!(
+        tampered_update_error.contains("checksum mismatch"),
+        "{tampered_update_error}"
+    );
+    assert!(fs::read_to_string(store.join("alpha/wisp-plugin.json"))
+        .unwrap()
+        .contains("0.2.0"));
+    assert!(
+        store.join(".backup/alpha/wisp-plugin.json").is_file(),
+        "a refused update keeps rollback material"
+    );
+
+    // Rollback/recovery: a crashed store repairs from the retained backup
+    // and reports member and rollback stage; the library rollback works
+    // across processes and keeps one generation.
+    fs::remove_dir_all(store.join("alpha")).unwrap();
+    let recovered = wisp(&["plugin", "disable", "alpha"]);
+    assert_success("recovery sweep on reopen", &recovered);
+    let recovered_stderr = String::from_utf8_lossy(&recovered.stderr);
+    assert!(
+        recovered_stderr.contains(
+            "recovered: local plugin \"alpha\" stage=rollback: restored alpha from backup"
+        ),
+        "{recovered_stderr}"
+    );
+    let rolled_status = wisp(&["plugin", "status", "alpha"]);
+    assert_success("status after backup restore", &rolled_status);
+    assert!(
+        String::from_utf8_lossy(&rolled_status.stdout).contains("0.1.0"),
+        "{}",
+        String::from_utf8_lossy(&rolled_status.stdout)
+    );
+
+    let updated_again = wisp(&["plugin", "update", "alpha", v2.to_str().unwrap()]);
+    assert_success("plugin update alpha v2 again", &updated_again);
+    {
+        let (mut installer, recovery) = Installer::open(&store).unwrap();
+        assert!(recovery.restored_from_backup.is_empty());
+        let back = installer.rollback("alpha").expect("library rollback works");
+        assert_eq!(
+            back,
+            install::RollbackOutcome::RolledBack {
+                version: "0.1.0".to_string()
+            }
+        );
+    }
+    let after_rollback = wisp(&["plugin", "status", "alpha"]);
+    assert_success("status after library rollback", &after_rollback);
+    assert!(String::from_utf8_lossy(&after_rollback.stdout).contains("0.1.0"));
+
+    // Removal: removing an enabled plugin disables it first, an absent
+    // removal is idempotent, and a reserved name reports the removal stage.
+    let enabled_alpha = wisp(&["plugin", "enable", "alpha"]);
+    assert_success("plugin enable alpha", &enabled_alpha);
+    assert!(enabled_contains(&store, "alpha"));
+    let removed = wisp(&["plugin", "remove", "alpha"]);
+    assert_success("plugin remove alpha", &removed);
+    assert!(String::from_utf8_lossy(&removed.stdout).contains("removed plugin alpha"));
+    assert!(
+        !store.join("alpha").exists(),
+        "the installed tree is removed"
+    );
+    assert!(
+        !store.join(".backup/alpha").exists(),
+        "remove clears retained rollback material"
+    );
+    assert!(
+        !enabled_contains(&store, "alpha"),
+        "removing an enabled plugin disables it first"
+    );
+    let absent = wisp(&["plugin", "remove", "alpha"]);
+    assert_success("plugin remove absent", &absent);
+    assert!(String::from_utf8_lossy(&absent.stdout).contains("plugin alpha was not installed"));
+    let reserved = wisp(&["plugin", "remove", "enabled"]);
+    assert!(!reserved.status.success());
+    let reserved_error = String::from_utf8_lossy(&reserved.stderr);
+    assert!(
+        reserved_error.contains("local plugin \"enabled\" stage=removal:"),
+        "{reserved_error}"
+    );
+    assert!(
+        reserved_error.contains("reserved by the store"),
+        "{reserved_error}"
+    );
+}
+
+/// RD-35: session-path fixture plugins cover contribution discovery,
+/// failed handshake (exit, rejection, timeout), crash during a call with
+/// the journaled settle reason, restart after update, and the preserved
+/// ambient-authority and local-distribution guarantees.
+#[test]
+fn local_plugin_session_lifecycle_diagnostics_cover_handshake_crash_restart_and_authority() {
+    let _serial = STORE_FIXTURES.lock().unwrap_or_else(|err| err.into_inner());
+    let temp = TempDir::new("session-lifecycle");
+    let project = temp.path().join("project");
+    let home = temp.path().join("home");
+    let store = temp.path().join("store");
+    let sources = temp.path().join("sources");
+    let config = temp.path().join("config");
+    let trust = temp.path().join("trust");
+    let credentials = temp.path().join("credentials.json");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    write_private(&credentials, b"");
+    fs::write(
+        temp.path().join("catalog-mock.json"),
+        br#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
+    ensure_loadout_binaries();
+
+    install_abi_plugin(&store, &sources, "a-healthy", "fixture/healthy", "ok", true);
+    install_abi_plugin(
+        &store,
+        &sources,
+        "bad-handshake",
+        "fixture/bad",
+        "fail",
+        true,
+    );
+    install_abi_plugin(
+        &store,
+        &sources,
+        "bad-proto",
+        "fixture/proto",
+        "bad-handshake",
+        true,
+    );
+    install_abi_plugin(
+        &store,
+        &sources,
+        "hang",
+        "fixture/hang",
+        "hang-handshake",
+        true,
+    );
+    install_abi_plugin(&store, &sources, "collide", "fs/read", "ok", true);
+    install_abi_plugin(
+        &store,
+        &sources,
+        "crashy",
+        "fixture/crashy",
+        "crash-call",
+        true,
+    );
+    {
+        let mut installer = Installer::open(&store).unwrap().0;
+        for name in [
+            "a-healthy",
+            "bad-handshake",
+            "bad-proto",
+            "hang",
+            "collide",
+            "crashy",
+        ] {
+            installer.enable(name).unwrap();
+        }
+    }
+    let allow = |names: &str| {
+        write_config(
+            &config,
+            &format!(
+                "plugins.dir = {}\nplugins.allow = {names}\npolicy.destructive_ask = false\n",
+                store.display()
+            ),
+        );
+    };
+    let marker = temp.path().join("marker");
+
+    // Contribution discovery: a colliding tool descriptor names both
+    // members and the discovery stage before any child starts.
+    allow("collide");
+    let conflict_marker = temp.path().join("conflict-marker");
+    let conflict = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&conflict_marker),
+        None,
+        &[
+            "exec",
+            temp.path().join("conflict-session").to_str().unwrap(),
+            "--",
+            "hello",
+        ],
+    );
+    assert!(!conflict.status.success());
+    let conflict_error = String::from_utf8_lossy(&conflict.stderr);
+    assert!(
+        conflict_error.contains(
+            "conflict: tool contribution \"fs/read\" is claimed by collide (local plugin), fs (eve-fs) [stage=discovery]"
+        ),
+        "{conflict_error}"
+    );
+    assert!(
+        !conflict_marker.exists(),
+        "contribution discovery refuses before the first spawn"
+    );
+
+    // Failed handshake (exit before handshake): the error reports the
+    // member, the handshake and activation stages, the bounded stderr
+    // tail, and the rollback of the members already activated.
+    allow("a-healthy,bad-handshake");
+    let handshake_marker = temp.path().join("handshake-marker");
+    let failed = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&handshake_marker),
+        None,
+        &[
+            "exec",
+            temp.path().join("handshake-session").to_str().unwrap(),
+            "--",
+            "hello",
+        ],
+    );
+    assert!(!failed.status.success());
+    let failed_error = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        failed_error.contains("local plugin \"bad-handshake\" stage=handshake:"),
+        "{failed_error}"
+    );
+    assert!(
+        failed_error.contains("local plugin \"bad-handshake\" stage=activation:"),
+        "{failed_error}"
+    );
+    assert!(
+        failed_error.contains("exited during handshake"),
+        "{failed_error}"
+    );
+    assert!(
+        failed_error.contains("(stderr tail: fail-fixture-exited-before-handshake)"),
+        "{failed_error}"
+    );
+    assert!(
+        failed_error.contains("activation rollback completed (rolled back:"),
+        "{failed_error}"
+    );
+    let handshake_modes = marker_text(&handshake_marker);
+    assert!(handshake_modes.contains("ok:"), "{handshake_modes}");
+    assert!(handshake_modes.contains("fail:"), "{handshake_modes}");
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = handshake_modes
+        .lines()
+        .find_map(|line| line.strip_prefix("ok:"))
+        .and_then(|pid| pid.parse::<u32>().ok())
+    {
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "rollback left healthy member {pid} running"
+        );
+    }
+
+    // Failed handshake (protocol rejection) is fast and names the member.
+    allow("bad-proto");
+    let rejected = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &[
+            "exec",
+            temp.path().join("proto-session").to_str().unwrap(),
+            "--",
+            "hello",
+        ],
+    );
+    assert!(!rejected.status.success());
+    let rejected_error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        rejected_error.contains("local plugin \"bad-proto\" stage=handshake:"),
+        "{rejected_error}"
+    );
+    assert!(
+        rejected_error.contains("handshake rejected"),
+        "{rejected_error}"
+    );
+
+    // Failed handshake (deadline): the 5-second production bound fires,
+    // the child is killed, and the captured stderr tail is shown.
+    allow("hang");
+    let hang_marker = temp.path().join("hang-marker");
+    let started = Instant::now();
+    let timed_out = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&hang_marker),
+        None,
+        &[
+            "exec",
+            temp.path().join("hang-session").to_str().unwrap(),
+            "--",
+            "hello",
+        ],
+    );
+    let elapsed = started.elapsed();
+    assert!(!timed_out.status.success());
+    let timeout_error = String::from_utf8_lossy(&timed_out.stderr);
+    assert!(
+        timeout_error.contains("local plugin \"hang\" stage=handshake:"),
+        "{timeout_error}"
+    );
+    assert!(
+        timeout_error.contains("handshake timed out after 5s"),
+        "{timeout_error}"
+    );
+    assert!(
+        timeout_error.contains("(stderr tail: hang-handshake-fixture)"),
+        "{timeout_error}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "the handshake deadline stays bounded: {elapsed:?}"
+    );
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = marker_text(&hang_marker)
+        .lines()
+        .find_map(|line| line.strip_prefix("hang-handshake:"))
+        .and_then(|pid| pid.parse::<u32>().ok())
+    {
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "the timed-out child {pid} was killed and reaped"
+        );
+    }
+
+    // Crash during a call: the failed call settles with member, call
+    // stage, and bounded stderr tail; the follow-up model request and the
+    // journal both carry the same diagnostic.
+    allow("crashy");
+    let (base_url, requests, server) = start_provider(vec![
+        tool_response("fixture/crashy"),
+        text_response("crash follow-up done"),
+    ]);
+    let session = temp.path().join("crash-session");
+    let policy = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        Some((&credentials, &base_url)),
+        &["exec", session.to_str().unwrap(), "--", "/policy allow"],
+    );
+    assert_success("authorize crash session tools", &policy);
+    let crashed = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        Some((&credentials, &base_url)),
+        &["exec", session.to_str().unwrap(), "--", "call local"],
+    );
+    assert!(
+        !crashed.status.success(),
+        "a crashed tool call fails the run: {crashed:?}"
+    );
+    let request_text = requests.try_iter().collect::<Vec<_>>().join("\n");
+    server.join().unwrap().expect("provider fixture");
+    assert!(
+        request_text.contains("fixture/crashy"),
+        "the call reached the fixture: {request_text}"
+    );
+    assert!(
+        request_text.contains("stage=call:"),
+        "the follow-up carries member and stage: {request_text}"
+    );
+    assert!(
+        request_text.contains("crash-fixture-boom"),
+        "the follow-up carries the stderr tail: {request_text}"
+    );
+    let exported = temp.path().join("crash.jsonl");
+    let session_id = corelib::SessionId::new("chat").unwrap();
+    corelib::export::export_session_jsonl(&session.join("segments"), &session_id, &exported)
+        .unwrap();
+    let dump = fs::read_to_string(&exported).unwrap();
+    let mut settle_text = String::new();
+    for line in dump.lines() {
+        let envelope =
+            corelib::envelope::decode_envelope(line.as_bytes()).expect("envelope decodes");
+        if envelope.kind == corelib::EventKind::CallSettled {
+            settle_text.push_str(&String::from_utf8_lossy(&envelope.payload));
+            settle_text.push('\n');
+        }
+    }
+    assert!(
+        settle_text.contains("local plugin \"crashy\" stage=call:"),
+        "{settle_text}"
+    );
+    assert!(settle_text.contains("lost its child"), "{settle_text}");
+    assert!(settle_text.contains("crash-fixture-boom"), "{settle_text}");
+
+    // Restart: update the crashed plugin to a healthy copy and reopen the
+    // session; the new process activates the updated member and the call
+    // succeeds, while the earlier failed call remains in the journal.
+    let marker_before_update = marker_text(&marker);
+    let healthy = write_abi_source(
+        &sources,
+        "crashy",
+        "0.2.0",
+        "fixture/crashy",
+        "ok",
+        true,
+        None,
+    );
+    let updated = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        None,
+        &["plugin", "update", "crashy", healthy.to_str().unwrap()],
+    );
+    assert_success("update crashy to healthy v2", &updated);
+    assert!(String::from_utf8_lossy(&updated.stdout).contains("updated plugin crashy to 0.2.0"));
+    let (base_url, requests, server) = start_provider(vec![
+        tool_response("fixture/crashy"),
+        text_response("restart follow-up done"),
+    ]);
+    let restarted = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        Some((&credentials, &base_url)),
+        &[
+            "exec",
+            session.to_str().unwrap(),
+            "--",
+            "call local after update",
+        ],
+    );
+    assert_success("restarted session call", &restarted);
+    let restarted_stdout = String::from_utf8_lossy(&restarted.stdout);
+    assert!(
+        restarted_stdout.contains("restart follow-up done"),
+        "stdout={restarted_stdout} stderr={}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    let restart_requests = requests.try_iter().collect::<Vec<_>>().join("\n");
+    server.join().unwrap().expect("restarted provider fixture");
+    assert!(
+        restart_requests.contains("fixture/crashy"),
+        "{restart_requests}"
+    );
+    let marker_after_update = marker_text(&marker);
+    let before_lines = marker_before_update.lines().count();
+    let after_lines: Vec<&str> = marker_after_update.lines().collect();
+    assert!(
+        after_lines.len() > before_lines,
+        "the restarted session spawned the updated plugin: {marker_before_update:?} -> {marker_after_update:?}"
+    );
+    assert!(
+        after_lines[before_lines..]
+            .iter()
+            .all(|line| line.starts_with("ok:")),
+        "the restarted session runs the updated healthy copy: {marker_after_update:?}"
+    );
+
+    // The effective loadout keeps the explicit ambient-authority and
+    // local-store wording after the lifecycle activity.
+    let loadout = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &["plugin", "loadout"],
+    );
+    assert_success("plugin loadout after restart", &loadout);
+    let loadout_text = String::from_utf8_lossy(&loadout.stdout);
+    assert!(loadout_text.contains("crashy 0.2.0 ->"), "{loadout_text}");
+    assert!(
+        loadout_text.contains("source: local plugin store"),
+        "{loadout_text}"
+    );
+    assert!(
+        loadout_text.contains(
+            "trust: enabled in store; user-allowlisted (plugins.allow); subprocess runs with ambient user authority"
+        ),
+        "{loadout_text}"
+    );
+    assert!(loadout_text.contains("version 0.2.0"), "{loadout_text}");
+}
+
 /// RD-33: the effective loadout explains each selected member's
 /// source, trust, capabilities, and compatibility; local profiles
 /// preview and activate composition atomically; invalid updates keep
@@ -1125,6 +1900,53 @@ fn install_abi_plugin(
     installer
         .install_local(name, &source, &InstallOpts::default())
         .unwrap();
+}
+
+/// Writes one local plugin source directory with a chosen version,
+/// ABI descriptor, and optional build script, ready for `wisp plugin
+/// add` or `update`.
+fn write_abi_source(
+    source_root: &Path,
+    name: &str,
+    version: &str,
+    method: &str,
+    mode: &str,
+    abi: bool,
+    build: Option<&str>,
+) -> PathBuf {
+    let source = source_root.join(format!("{name}-{version}"));
+    fs::create_dir_all(source.join("bin")).unwrap();
+    fs::write(source.join("bin/plugin"), FIXTURE).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(source.join("bin/plugin"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let hash = install::sha256_hex(&source.join("bin/plugin")).unwrap();
+    let abi_json = if abi {
+        format!(
+            ",\"abi\":{{\"protocol\":\"v0\",\"contributions\":[{{\"kind\":\"tool\",\"name\":{}}}],\"tools\":[{{\"name\":{},\"description\":\"local lifecycle fixture\",\"params\":{{\"required\":[],\"optional\":[]}}}}],\"args\":[{}]}}",
+            json_string(method),
+            json_string(method),
+            json_string(mode),
+        )
+    } else {
+        String::new()
+    };
+    let build_json = match build {
+        Some(script) => format!(",\"build\":{{\"script\":{}}}", json_string(script)),
+        None => String::new(),
+    };
+    let manifest = format!(
+        "{{\"name\":{},\"version\":{},\"entry\":\"bin/plugin\",\"files\":[{{\"path\":\"bin/plugin\",\"sha256\":\"{}\"}}]{}{}}}",
+        json_string(name),
+        json_string(version),
+        hash,
+        abi_json,
+        build_json
+    );
+    fs::write(source.join("wisp-plugin.json"), manifest).unwrap();
+    source
 }
 
 /// A provider contribution with a static declared catalog: the

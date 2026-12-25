@@ -228,7 +228,7 @@ fn fresh_trusted_forgotten_and_reopened_projects_gate_every_resource() {
         &root,
         &project,
         &home,
-        "/trust always\n/docs\n/help\n/agents\n/memory\n/quit\n",
+        "/trust always\n/trust\n/docs\n/help\n/agents\n/memory\n/quit\n",
     );
     let text = format!("{out}{err}");
     assert!(text.contains("trusted (always)"), "{text}");

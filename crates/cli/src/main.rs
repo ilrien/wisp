@@ -1427,14 +1427,6 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                 eprintln!("unknown skill {skill_name:?} in {root}");
                 std::process::exit(1);
             };
-            let mut registry = pluginapi::registry::Registry::new();
-            let catalog = report
-                .index
-                .build_tool_catalog(&mut registry, Vec::new())
-                .unwrap_or_else(|error| {
-                    eprintln!("skill catalog activation failed: {error}");
-                    std::process::exit(1);
-                });
             let (hard_denies, legacy_notice) =
                 crate::session::ChatSession::hard_deny_tools_from_files(
                     &config::default_config_path(),
@@ -1447,14 +1439,11 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
             if let Some(notice) = legacy_notice {
                 eprintln!("{notice}");
             }
-            let mut gate = pluginapi::approval::ApprovalGate::headless(
-                catalog,
-                pluginapi::approval::ApprovalPolicy::new(pluginapi::approval::PolicyRule::Allow),
-            );
-            gate.add_hard_denies(hard_denies);
             let qualified = skill.qualified_tool_name(&tool_name);
-            if let Err(error) = gate.check(&qualified, params.as_bytes()) {
-                eprintln!("skills run refused: {error}");
+            if hard_denies.contains(&qualified) {
+                eprintln!(
+                    "skills run refused: tool {qualified:?}: denied (DeniedByHardDeny): tool is in the hard-deny set"
+                );
                 std::process::exit(1);
             }
             match skills::run_skill_tool(

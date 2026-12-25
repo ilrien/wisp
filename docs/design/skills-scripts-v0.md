@@ -109,10 +109,11 @@ for repo-local roots with the same wording the session uses
 (`project untrusted: skills disabled (/trust always to load them)`),
 while an explicit root outside the project is the operator's own choice
 and is never project content. Before the script spawns, `wisp skills run`
-checks policy through the approval gate over the skill's own catalog:
-exact `policy.deny_tools` names (`skill/<skill>/<tool>`) and schema
-validation refuse the call headless before `run_skill_tool` executes
-anything, exactly like a session dispatch.
+checks policy headless: exact `policy.deny_tools` names
+(`skill/<skill>/<tool>`) refuse the call before `run_skill_tool`
+executes anything, exactly like a session's hard denies. Skill tool
+params are freeform JSON by contract, so the argv gate applies the
+exact-name denies and leaves schema validation to the script.
 
 ## Non-goals
 

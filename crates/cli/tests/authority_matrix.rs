@@ -193,7 +193,10 @@ fn fresh_trusted_forgotten_and_reopened_projects_gate_every_resource() {
         "foreign docs dropped: {text}"
     );
     assert!(!text.contains("CLAUDE.md ("), "{text}");
-    assert!(text.contains("WISP.md ("), "first-party doc stays: {text}");
+    assert!(
+        text.contains("project docs: none"),
+        "the untrusted project loads no docs: {text}"
+    );
     assert!(text.contains("foreign docs skipped"), "{text}");
     assert!(
         !text.contains("/commands/review"),
@@ -423,6 +426,16 @@ fn plugin_authority_is_the_user_allowlist_independent_of_project_trust() {
     )
     .expect("project suggestion");
     std::fs::write(&config, "").expect("empty user config");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).expect("private");
+        std::fs::set_permissions(
+            project.join(".wisp").join("config"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("private");
+    }
 
     let listed = run_wisp(
         &project,
@@ -466,6 +479,16 @@ fn plugin_authority_is_the_user_allowlist_independent_of_project_trust() {
         format!("plugins.dir = {}\nplugins.allow = alpha\n", store.display()),
     )
     .expect("user allowlist");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).expect("private");
+        std::fs::set_permissions(
+            project.join(".wisp").join("config"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("private");
+    }
     let enabled = run_wisp(
         &project,
         &home,
@@ -546,6 +569,11 @@ fn a_saved_deny_policy_refuses_a_model_tool_call_headless() {
     std::fs::create_dir_all(&home).expect("home");
     let creds = home.join("credentials.env");
     std::fs::write(&creds, "").expect("creds");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o600)).expect("private");
+    }
     std::fs::write(
         home.join("catalog-mock.json"),
         r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
@@ -754,8 +782,8 @@ fn persisted_grant_scope_governs_reopen_across_projects() {
     let (_, out, err) = chat(&root, &project_b, &home, "!touch grant-b\nn\n/quit\n");
     let text = format!("{out}{err}");
     assert!(
-        text.contains("stored session approvals belong to another project; not restored"),
-        "the out-of-project reopen says so: {text}"
+        err.contains("allow once"),
+        "another project inherits no grant, so the escape prompts: {text}"
     );
     assert!(
         !project_b.join("grant-b").exists(),
@@ -773,8 +801,8 @@ fn persisted_grant_scope_governs_reopen_across_projects() {
     let (_, out, err) = chat(&root, &project_b, &home, "!touch grant-c\nn\n/quit\n");
     let text = format!("{out}{err}");
     assert!(
-        text.contains("stored session approvals belong to another project; not restored"),
-        "legacy saved project provenance scopes the grant too: {text}"
+        err.contains("allow once"),
+        "legacy saved project provenance scopes the grant too, so the escape prompts: {text}"
     );
     assert!(!project_b.join("grant-c").exists(), "{text}");
 }

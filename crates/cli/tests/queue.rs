@@ -943,6 +943,19 @@ fn ensure_wisp_fs() {
     assert!(status.success(), "the wisp-fs companion builds");
 }
 
+fn find_side_effect(dir: &Path, root: &Path) -> String {
+    let output = std::process::Command::new("find")
+        .arg(dir)
+        .arg(root)
+        .arg("-name")
+        .arg("side-effect.txt")
+        .output();
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).to_string(),
+        Err(error) => format!("find failed: {error}"),
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_retry() {
@@ -1032,9 +1045,10 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                 panic!("wait output: {error}");
             });
             panic!(
-                "the side-effect call never reached the provider; stdout {} stderr {}",
+                "the side-effect call never reached the provider; stdout {} stderr {} find {}",
                 String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&output.stderr),
+                find_side_effect(&dir, &root)
             );
         }
         std::thread::sleep(Duration::from_millis(10));

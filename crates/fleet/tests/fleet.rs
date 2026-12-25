@@ -786,7 +786,8 @@ fn cancellation_and_recovery_repeat_under_the_supervisor_contract() {
         assert!(
             journal_markers(&root, "s-0")
                 .iter()
-                .any(|outcome| **outcome == looplib::TurnOutcome::Cancelled),
+                .copied()
+                .any(|outcome| outcome == looplib::TurnOutcome::Cancelled),
             "the first cancel finalizes the turn durably cancelled"
         );
     }
@@ -841,7 +842,8 @@ fn cancellation_and_recovery_repeat_under_the_supervisor_contract() {
         assert!(
             journal_markers(&root, "s-0")
                 .iter()
-                .filter(|outcome| **outcome == looplib::TurnOutcome::Cancelled)
+                .copied()
+                .filter(|outcome| outcome == looplib::TurnOutcome::Cancelled)
                 .count()
                 >= 2,
             "the second cancel journals its own cancelled turn marker"

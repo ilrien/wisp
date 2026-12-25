@@ -185,7 +185,7 @@ fn fresh_trusted_forgotten_and_reopened_projects_gate_every_resource() {
         &root,
         &project,
         &home,
-        "/docs\n/help\n/agents\n/memory\n/quit\n",
+        "/docs\n/status\n/help\n/agents\n/memory\n/quit\n",
     );
     let text = format!("{out}{err}");
     assert!(
@@ -197,7 +197,10 @@ fn fresh_trusted_forgotten_and_reopened_projects_gate_every_resource() {
         text.contains("project docs: none"),
         "the untrusted project loads no docs: {text}"
     );
-    assert!(text.contains("foreign docs skipped"), "{text}");
+    assert!(
+        text.contains("project untrusted (foreign docs skipped)"),
+        "the untrusted standing is named: {text}"
+    );
     assert!(
         !text.contains("/commands/review"),
         "contrib rows cleared: {text}"
@@ -443,7 +446,7 @@ fn plugin_authority_is_the_user_allowlist_independent_of_project_trust() {
         &config,
         &trust,
         Some(&marker),
-        &["plugin", "list"],
+        &["plugin", "list", store.to_str().expect("store")],
     );
     assert!(listed.status.success(), "list succeeds: {:?}", listed);
     let list_text = String::from_utf8_lossy(&listed.stdout);

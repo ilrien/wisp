@@ -2175,7 +2175,7 @@ mod tests {
             }
             other => panic!("a valid older record decodes, got {other:?}"),
         }
-        let effects = b"v=1 kind=item-settled item=61 run=72756e2d31 outcome=unknown reason= bytes=0 to=none effects=66732f77726974652c746f6f6c2f7368656c6c";
+        let effects = b"v=1 kind=item-settled item=61 run=72756e2d31 outcome=unknown reason= bytes=0 to=none effects=66732f7772697465,746f6f6c2f7368656c6c";
         match decode_record(effects) {
             Some(QueueRecord::ItemSettled { effects, .. }) => {
                 assert_eq!(effects, vec!["fs/write", "tool/shell"]);

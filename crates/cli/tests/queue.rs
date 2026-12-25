@@ -977,11 +977,16 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
             let release = Arc::clone(&release_server);
             std::thread::spawn(move || {
                 let mut stream = stream;
-                let _ = read_queue_http_request(&stream);
+                if let Err(error) = read_queue_http_request(&stream) {
+                    eprintln!("provider read failed: {error}");
+                    return;
+                }
                 if index == 0 {
                     let tool_args = r#"{"path":"side-effect.txt","content":"written"}"#;
-                    let body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-side\",\"function\":{\"name\":\"fs/write\",\"arguments\":__ARGS__}}]}}]}\n\n"
-                        .replace("__ARGS__", tool_args);
+                    let body = format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call-side\",\"function\":{{\"name\":\"fs/write\",\"arguments\":__ARGS__}}}}]}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n"
+                    )
+                    .replace("__ARGS__", tool_args);
                     let head = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
                         body.len() + 4096
@@ -1014,7 +1019,14 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
     while !dir.join("side-effect.txt").is_file() {
         if Instant::now() >= deadline {
             let _ = child.kill();
-            panic!("the side-effect call never reached the provider");
+            let output = child.wait_with_output().unwrap_or_else(|error| {
+                panic!("wait output: {error}");
+            });
+            panic!(
+                "the side-effect call never reached the provider; stdout {} stderr {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         std::thread::sleep(Duration::from_millis(10));
     }

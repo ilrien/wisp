@@ -1731,6 +1731,10 @@ fn resolve_composition(
     })
 }
 
+fn noop_activator(description: &'static str) -> Activator {
+    Box::new(move || Ok(Box::new(NoopResource { description }) as Box<dyn Disposable>))
+}
+
 fn preflight_registry(members: &[PlannedMember]) -> Result<(), String> {
     let mut registry = Registry::new();
     for member in members {

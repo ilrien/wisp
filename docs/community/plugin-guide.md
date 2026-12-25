@@ -353,7 +353,7 @@ member set is named by the shipped manifest alone
 (`dist/loadout/default.json`, which `wisp plugin loadout` reads): this guide
 deliberately does not restate the list, so a manifest change cannot make the
 guide stale. The subprocess members speak the same v0 ABI you use; the library
-members are linked into the `wisp` binary and are not replaceable through the protocol. Your tools run
+members are linked into the `wisp` binary and are not replaceable through the protocol. `wisp plugin loadout` also states source, trust, capabilities, and compatibility for each selected member, lists inert members excluded by trust or local-profile selection, and reports deterministic conflicts. A local profile is a bounded JSON file (`WISP_PROFILE_FILE`, or `loadout.json` beside the user config) whose `members` and `plugins` fields select composition without granting trust; `wisp plugin loadout preview <file>` shows the change without writing or spawning, and `wisp plugin loadout activate <file>` validates all conflicts and trust gaps before an exclusive-temp, atomic `0600` replace. An invalid update leaves the active profile and catalog intact, and existing journals still replay. Your tools run
 under the host's policy seam (§1 layer 3): Allow/Ask/Deny per tool, with headless callers denying Ask
 instead of prompting. The host safety posture (YOLO default, the
 shell gate, project trust, and the absence of shipped sandboxing)

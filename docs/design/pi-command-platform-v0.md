@@ -543,6 +543,21 @@ Project trust and plugin allowlisting are separate controls. Project trust
 is about repository-local content; the user plugin allowlist authorizes a
 particular installed copy to start. Neither is containment.
 
+The effective-composition view and local profiles sit on top of that
+bridge without adding a protocol path. `wisp plugin loadout` reports
+source, trust, capabilities, compatibility, excluded reasons, and
+deterministic conflicts for the selected members; `/loadout` carries the
+same explanation lines into the session. `wisp plugin loadout preview
+<file>` and `activate <file>` select a subset of the bundled members and
+a sorted list of local plugins from a bounded JSON profile file, refuse
+any conflict or trust gap before disk mutation, and commit the candidate
+with an exclusive temp file, `0600` creation, sync, and atomic rename.
+No child starts during report, preview, or activation; the next session
+runs the existing all-in-memory preflight and transactional activation.
+The active catalog survives a refused update, and the journal format is
+untouched so earlier journals replay unchanged. [Effective loadout and
+local profiles](plugin-loadout-v0.md#effective-loadout-and-local-profiles-as-shipped)
+
 ## Safety boundary
 
 **A subprocess plugin runs with ambient user authority. It is not sandboxed.**
@@ -602,6 +617,7 @@ local manifest catalog is the only discovery mechanism in this slice.
 | Approval owns keyboard priority | `pending_approval_keeps_keyboard_priority_over_an_open_palette` in `crates/cli/src/session.rs` |
 | Projection parity and durable replay (the retired web half moved to frontend) | `crates/frontend/tests/projection_parity.rs` and `crates/frontend/tests/palette.rs`; the `crates/wisp-web` tests and `crates/cli` web adapter were retired per `docs/design/web-retirement.md` |
 | Inert discovery, allowlisting, ABI-v0 validation, shared activation, rollback | `crates/cli/tests/local_plugins.rs` and `crates/install/tests/install.rs` |
+| Effective loadout explanation, deterministic conflicts, local profile preview/atomic activation, replay after update | `crates/cli/tests/local_plugins.rs` and `crates/cli/src/loadout.rs` unit tests |
 | Default six-member loadout through the production path | `crates/m0/tests/loadout_gate.rs`, `crates/cli/tests/coding_session.rs`, and `dist/loadout/default.json` |
 | Exact community facts and honest safety wording | `crates/community/tests/guide.rs` and `docs/community/plugin-guide.md` |
 | Workspace quality, negative gates, and MSRV | `scripts/verify.sh` and `scripts/test-gates.sh` |

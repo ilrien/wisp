@@ -5189,6 +5189,7 @@ impl ChatSession {
                 detail:
                     "test host catalog; subprocess activation is exercised by the production gate"
                         .to_string(),
+                explanations: Vec::new(),
             });
         // No servers are connected at open; the map starts empty and
         // `/mcp connect` fills it, with every later loop open merging
@@ -11567,7 +11568,7 @@ impl ChatSession {
                 return;
             }
         };
-        let status = &self.loadout_status;
+        let status = self.loadout_status.clone();
         self.view.push_system(&format!(
             "loadout {}: ABI {}; members={}; tools={}; {}",
             requested.as_str(),
@@ -11576,6 +11577,9 @@ impl ChatSession {
             status.tools.join(","),
             status.detail
         ));
+        for line in &status.explanations {
+            self.view.push_system(&format!("  {line}"));
+        }
     }
 
     /// Take the pending driver command and clear it, so each fires once.

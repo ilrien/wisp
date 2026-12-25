@@ -412,6 +412,465 @@ fn local_plugin_lifecycle_is_inert_trusted_and_transactional() {
         .any(|status| status.name == "invalid" && !status.abi_valid));
 }
 
+/// RD-33: the effective loadout explains each selected member's
+/// source, trust, capabilities, and compatibility; local profiles
+/// preview and activate composition atomically; invalid updates keep
+/// the active profile and a previous journal keeps replaying.
+#[test]
+fn local_profile_explains_composition_previews_activates_and_preserves_catalog_and_replay() {
+    let _serial = STORE_FIXTURES.lock().unwrap_or_else(|err| err.into_inner());
+    let temp = TempDir::new("local-profile");
+    let project = temp.path().join("project");
+    let home = temp.path().join("home");
+    let store = temp.path().join("store");
+    let source_root = temp.path().join("sources");
+    let config = temp.path().join("config");
+    let trust = temp.path().join("trust");
+    let credentials = temp.path().join("credentials.json");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    write_private(&credentials, b"");
+    ensure_loadout_binaries();
+
+    install_abi_plugin(&store, &source_root, "alpha", "fixture/echo", "ok", true);
+    install_abi_plugin(&store, &source_root, "beta", "fixture/beta", "ok", true);
+    install_abi_plugin(&store, &source_root, "fs-clash", "fs/read", "ok", true);
+    install_abi_plugin(&store, &source_root, "hidden", "fixture/hidden", "ok", true);
+    install_abi_plugin(&store, &source_root, "dup-a", "fixture/dup", "ok", true);
+    install_abi_plugin(&store, &source_root, "dup-z", "fixture/dup", "ok", true);
+    {
+        let mut installer = Installer::open(&store).unwrap().0;
+        for name in ["alpha", "beta", "fs-clash", "hidden", "dup-a", "dup-z"] {
+            installer.enable(name).unwrap();
+        }
+    }
+    write_config(
+        &config,
+        &format!(
+            "plugins.dir = {}\nplugins.allow = alpha\npolicy.destructive_ask = false\n",
+            store.display()
+        ),
+    );
+    let marker = temp.path().join("profile-marker");
+
+    let report = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        None,
+        &["plugin", "loadout"],
+    );
+    assert_success("effective loadout report", &report);
+    let report_text = String::from_utf8_lossy(&report.stdout);
+    for needle in [
+        "default loadout (abi v0):",
+        "profile: default (built-in;",
+        "source: embedded dist/loadout/default.json (bundle default)",
+        "trust: linked first-party crate corelib (built into wisp; not replaceable through the protocol)",
+        "capabilities: tools fs/read, fs/list, fs/write, fs/edit",
+        "compatibility: ABI v0; version pin 0.1.0 matches workspace",
+        "alpha 0.1.0 ->",
+        "(local)",
+        "trust: enabled in store; user-allowlisted (plugins.allow); subprocess runs with ambient user authority",
+        "capabilities: tools fixture/echo",
+        "compatibility: static ABI descriptor protocol v0 valid; checksum verified; entry executable; version 0.1.0",
+        "beta: enabled in store but not allowlisted in user layer (plugins.allow)",
+        "conflicts: none",
+    ] {
+        assert!(
+            report_text.contains(needle),
+            "effective loadout is missing {needle:?}:\n{report_text}"
+        );
+    }
+    assert!(
+        !marker.exists(),
+        "effective loadout discovery never starts plugin code"
+    );
+
+    let profile_one = temp.path().join("profile-one.json");
+    write_private(
+        &profile_one,
+        br#"{"profile":"coding-lite","base":"default","members":["core","fs","provider","skills"],"plugins":["alpha"]}"#,
+    );
+    let preview = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "preview",
+            profile_one.to_str().unwrap(),
+        ],
+    );
+    assert_success("profile preview", &preview);
+    let preview_text = String::from_utf8_lossy(&preview.stdout);
+    for needle in [
+        "profile preview: active default -> candidate coding-lite",
+        "bundled members: added=[] removed=[bash, git] unchanged=[core, fs, provider, skills]",
+        "local plugins: added=[] removed=[] unchanged=[alpha]",
+        "candidate valid: 5 member(s), 5 tool(s)",
+    ] {
+        assert!(
+            preview_text.contains(needle),
+            "profile preview is missing {needle:?}:\n{preview_text}"
+        );
+    }
+    let active_profile = temp.path().join("loadout.json");
+    assert!(
+        !active_profile.exists(),
+        "preview never writes the active local profile"
+    );
+    assert!(!marker.exists(), "preview never starts plugin code");
+
+    let activated = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "activate",
+            profile_one.to_str().unwrap(),
+        ],
+    );
+    assert_success("profile activate", &activated);
+    assert!(
+        String::from_utf8_lossy(&activated.stdout)
+            .contains("activated local profile coding-lite at"),
+        "{}",
+        String::from_utf8_lossy(&activated.stdout)
+    );
+    assert_eq!(
+        fs::read(&active_profile).unwrap(),
+        fs::read(&profile_one).unwrap(),
+        "activation commits the candidate bytes"
+    );
+    assert!(!marker.exists(), "activation never starts plugin code");
+
+    let after = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        None,
+        &["plugin", "loadout"],
+    );
+    assert_success("effective loadout after activation", &after);
+    let after_text = String::from_utf8_lossy(&after.stdout);
+    assert!(
+        after_text.contains("profile: coding-lite (source:"),
+        "{after_text}"
+    );
+    assert!(
+        after_text.contains("bash: bundled member not selected by local profile"),
+        "{after_text}"
+    );
+    assert!(after_text.contains("alpha 0.1.0 ->"), "{after_text}");
+    assert!(
+        after_text.contains("capabilities: tools fixture/echo"),
+        "{after_text}"
+    );
+
+    // The active composition drives a real loopback tool call and
+    // leaves a durable journal that later profile updates must not
+    // break.
+    let (base_url, requests, server) = start_provider(vec![
+        tool_response("fixture/echo"),
+        text_response("profile follow-up done"),
+    ]);
+    let session = temp.path().join("profile-session");
+    let policy = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        Some((&credentials, &base_url)),
+        &["exec", session.to_str().unwrap(), "--", "/policy allow"],
+    );
+    assert_success("authorize profile session tools", &policy);
+    let called = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        Some(&marker),
+        Some((&credentials, &base_url)),
+        &["exec", session.to_str().unwrap(), "--", "call profile"],
+    );
+    assert_success("profile local tool call", &called);
+    let called_stdout = String::from_utf8_lossy(&called.stdout);
+    assert!(
+        called_stdout.contains("profile follow-up done"),
+        "stdout={called_stdout} stderr={}",
+        String::from_utf8_lossy(&called.stderr)
+    );
+    let request_text = requests.try_iter().collect::<Vec<_>>().join("\n");
+    assert!(request_text.contains("fixture/echo"), "{request_text}");
+    server.join().unwrap().expect("provider fixture");
+    assert!(marker_text(&marker).contains("ok:"), "local child started");
+
+    // An untrusted profile update is refused and leaves the active
+    // profile and its catalog untouched.
+    let profile_hidden = temp.path().join("profile-hidden.json");
+    write_private(
+        &profile_hidden,
+        br#"{"profile":"hidden-profile","base":"default","members":["core","fs"],"plugins":["hidden"]}"#,
+    );
+    let hidden_preview = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "preview",
+            profile_hidden.to_str().unwrap(),
+        ],
+    );
+    assert!(!hidden_preview.status.success());
+    let hidden_preview_stdout = String::from_utf8_lossy(&hidden_preview.stdout);
+    assert!(
+        hidden_preview_stdout.contains("candidate refused:"),
+        "{hidden_preview_stdout}"
+    );
+    assert!(
+        hidden_preview_stdout.contains(
+            "local plugin \"hidden\" is not allowlisted in the user layer (plugins.allow)"
+        ),
+        "{hidden_preview_stdout}"
+    );
+    let active_before = fs::read(&active_profile).unwrap();
+    let hidden_activate = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "activate",
+            profile_hidden.to_str().unwrap(),
+        ],
+    );
+    assert!(!hidden_activate.status.success());
+    let hidden_error = String::from_utf8_lossy(&hidden_activate.stderr);
+    assert!(
+        hidden_error.contains("profile activation refused")
+            && hidden_error.contains("not allowlisted in the user layer"),
+        "{hidden_error}"
+    );
+    assert_eq!(
+        fs::read(&active_profile).unwrap(),
+        active_before,
+        "an invalid update preserves the active profile bytes"
+    );
+    let still_active = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &["plugin", "loadout"],
+    );
+    assert_success("active loadout after refused update", &still_active);
+    let still_text = String::from_utf8_lossy(&still_active.stdout);
+    assert!(
+        still_text.contains("profile: coding-lite (source:"),
+        "{still_text}"
+    );
+    assert!(still_text.contains("alpha 0.1.0 ->"), "{still_text}");
+
+    let replay_session = |label: &str| {
+        let replay = run_wisp(
+            &project,
+            &home,
+            &config,
+            &trust,
+            None,
+            None,
+            &["replay", session.join("segments").to_str().unwrap(), "chat"],
+        );
+        assert_success(label, &replay);
+        let replay_text = String::from_utf8_lossy(&replay.stdout);
+        for witness in [
+            "call-admitted call=call-local",
+            "call-settled call=call-local",
+            "high-water=",
+        ] {
+            assert!(
+                replay_text.contains(witness),
+                "replay keeps {witness}: {replay_text}"
+            );
+        }
+    };
+    replay_session("replay after refused update");
+
+    // Conflicting compositions are refused deterministically regardless
+    // of the order plugins appear in the profile file.
+    write_config(
+        &config,
+        &format!(
+            "plugins.dir = {}\nplugins.allow = alpha,beta,fs-clash,dup-a,dup-z\npolicy.destructive_ask = false\n",
+            store.display()
+        ),
+    );
+    let conflict_a = temp.path().join("conflict-a.json");
+    let conflict_b = temp.path().join("conflict-b.json");
+    write_private(
+        &conflict_a,
+        br#"{"profile":"conflict","members":["core","fs"],"plugins":["dup-z","fs-clash","dup-a"]}"#,
+    );
+    write_private(
+        &conflict_b,
+        br#"{"profile":"conflict","members":["core","fs"],"plugins":["fs-clash","dup-a","dup-z"]}"#,
+    );
+    let refused_a = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "activate",
+            conflict_a.to_str().unwrap(),
+        ],
+    );
+    let refused_b = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "activate",
+            conflict_b.to_str().unwrap(),
+        ],
+    );
+    assert!(!refused_a.status.success());
+    assert!(!refused_b.status.success());
+    let error_a = String::from_utf8_lossy(&refused_a.stderr);
+    let error_b = String::from_utf8_lossy(&refused_b.stderr);
+    assert_eq!(
+        error_a, error_b,
+        "conflict refusals do not depend on profile plugin order"
+    );
+    for needle in [
+        "conflict: tool contribution \"fixture/dup\" is claimed by dup-a (local plugin), dup-z (local plugin)",
+        "conflict: tool contribution \"fs/read\" is claimed by fs (eve-fs), fs-clash (local plugin)",
+    ] {
+        assert!(
+            error_a.contains(needle),
+            "conflict refusal is missing {needle:?}: {error_a}"
+        );
+    }
+    assert_eq!(
+        fs::read(&active_profile).unwrap(),
+        active_before,
+        "a conflicting update preserves the active profile"
+    );
+
+    // A valid update is atomic and still leaves the previous journal
+    // replayable.
+    let profile_two = temp.path().join("profile-two.json");
+    write_private(
+        &profile_two,
+        br#"{"profile":"coding-next","base":"default","members":["core","fs","bash","git","provider","skills"],"plugins":["beta"]}"#,
+    );
+    let preview_two = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "preview",
+            profile_two.to_str().unwrap(),
+        ],
+    );
+    assert_success("profile two preview", &preview_two);
+    let preview_two_text = String::from_utf8_lossy(&preview_two.stdout);
+    for needle in [
+        "bundled members: added=[bash, git] removed=[] unchanged=[core, fs, provider, skills]",
+        "local plugins: added=[beta] removed=[alpha] unchanged=[]",
+        "candidate valid:",
+    ] {
+        assert!(
+            preview_two_text.contains(needle),
+            "profile two preview missing {needle:?}:\n{preview_two_text}"
+        );
+    }
+    let activate_two = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &[
+            "plugin",
+            "loadout",
+            "activate",
+            profile_two.to_str().unwrap(),
+        ],
+    );
+    assert_success("profile two activate", &activate_two);
+    assert_eq!(
+        fs::read(&active_profile).unwrap(),
+        fs::read(&profile_two).unwrap()
+    );
+    let final_report = run_wisp(
+        &project,
+        &home,
+        &config,
+        &trust,
+        None,
+        None,
+        &["plugin", "loadout"],
+    );
+    assert_success("final effective loadout", &final_report);
+    let final_text = String::from_utf8_lossy(&final_report.stdout);
+    assert!(
+        final_text.contains("profile: coding-next (source:"),
+        "{final_text}"
+    );
+    assert!(final_text.contains("beta 0.1.0 ->"), "{final_text}");
+    assert!(
+        final_text.contains("capabilities: tools fixture/beta"),
+        "{final_text}"
+    );
+    assert!(
+        final_text.contains("alpha: local plugin not selected by local profile"),
+        "{final_text}"
+    );
+    replay_session("replay after valid update");
+}
+
 /// `wisp models` answers a contributed provider from its static
 /// manifest against a real scratch store: the declared ids on
 /// stdout, the plugin provenance on stderr — no credential, no

@@ -12,11 +12,18 @@ use corelib::ids::PluginId;
 use install::PluginInspector;
 use pluginapi::approval::{ToolCatalog, ToolDescriptor};
 use pluginapi::registry::{Activator, Disposable, Registry};
+use provider::JVal;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use supervise::{SuperviseConfig, Supervisor};
+
+const DEFAULT_BUNDLE_MEMBERS: [&str; 6] = ["core", "fs", "bash", "git", "provider", "skills"];
+const MAX_PROFILE_BYTES: u64 = 32768;
+static PROFILE_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// User-facing names accepted by the loadout command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +38,275 @@ pub(crate) enum LoadoutName {
 pub(crate) struct LocalPluginConfig {
     pub(crate) dir: PathBuf,
     pub(crate) allow: BTreeSet<String>,
+}
+
+/// One local loadout profile. A profile selects composition only; it
+/// can never grant plugin trust (the user-layer `plugins.allow` set
+/// and the store's `enabled` set remain the only authority).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalProfile {
+    pub(crate) name: Option<String>,
+    pub(crate) base: String,
+    pub(crate) members: Option<Vec<String>>,
+    pub(crate) plugins: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveProfile {
+    path: PathBuf,
+    profile: LocalProfile,
+}
+
+fn valid_profile_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+fn valid_local_plugin_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && !name.starts_with('.')
+        && !name.contains('/')
+        && !name.contains('\\')
+        && corelib::ids::is_valid_id_syntax(name)
+}
+
+/// Path of the active local profile: `WISP_PROFILE_FILE` when set,
+/// otherwise `loadout.json` beside the resolved user config file. A
+/// missing file means the built-in default composition.
+pub(crate) fn default_profile_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("WISP_PROFILE_FILE") {
+        return PathBuf::from(path);
+    }
+    let config = config::default_config_path();
+    match config.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join("loadout.json"),
+        _ => PathBuf::from("loadout.json"),
+    }
+}
+
+pub(crate) fn parse_profile_bytes(bytes: &[u8], label: &str) -> Result<LocalProfile, String> {
+    if bytes.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(format!(
+            "profile {label}: {} bytes, limit is {MAX_PROFILE_BYTES}",
+            bytes.len()
+        ));
+    }
+    let value = provider::parse_json(bytes)
+        .map_err(|error| format!("profile {label}: invalid JSON: {error}"))?;
+    let JVal::Obj(pairs) = &value else {
+        return Err(format!("profile {label}: expected a JSON object"));
+    };
+    let mut seen = BTreeSet::new();
+    for (key, _) in pairs {
+        if !matches!(key.as_str(), "profile" | "base" | "members" | "plugins") {
+            return Err(format!("profile {label}: unknown field {key:?}"));
+        }
+        if !seen.insert(key.as_str()) {
+            return Err(format!("profile {label}: duplicate field {key:?}"));
+        }
+    }
+    let name = match value.get("profile") {
+        None | Some(JVal::Null) => None,
+        Some(raw) => {
+            let name = raw
+                .as_str()
+                .ok_or_else(|| format!("profile {label}: `profile` must be a string"))?;
+            if !valid_profile_name(name) {
+                return Err(format!(
+                    "profile {label}: invalid profile name {name:?} (lowercase ASCII, digits, '-' or '_'; 1-64 bytes)"
+                ));
+            }
+            Some(name.to_string())
+        }
+    };
+    let base = match value.get("base") {
+        None | Some(JVal::Null) => "default".to_string(),
+        Some(raw) => match raw.as_str() {
+            Some("default") | Some("coding") => "default".to_string(),
+            Some(other) => {
+                return Err(format!(
+                    "profile {label}: unsupported base bundle {other:?} (available: default)"
+                ));
+            }
+            None => return Err(format!("profile {label}: `base` must be a string")),
+        },
+    };
+    let members = match value.get("members") {
+        None | Some(JVal::Null) => None,
+        Some(raw) => {
+            let JVal::Arr(items) = raw else {
+                return Err(format!("profile {label}: `members` must be an array"));
+            };
+            let mut selected = BTreeSet::new();
+            for item in items {
+                let member = item
+                    .as_str()
+                    .ok_or_else(|| format!("profile {label}: `members` entries must be strings"))?;
+                if !DEFAULT_BUNDLE_MEMBERS.contains(&member) {
+                    return Err(format!(
+                        "profile {label}: unknown bundled member {member:?} (available: {})",
+                        DEFAULT_BUNDLE_MEMBERS.join(", ")
+                    ));
+                }
+                if !selected.insert(member.to_string()) {
+                    return Err(format!("profile {label}: duplicate member {member:?}"));
+                }
+            }
+            let canonical = DEFAULT_BUNDLE_MEMBERS
+                .iter()
+                .filter(|member| selected.contains(**member))
+                .map(|member| (*member).to_string())
+                .collect();
+            Some(canonical)
+        }
+    };
+    let mut plugins = Vec::new();
+    let mut seen_plugins = BTreeSet::new();
+    if let Some(raw) = value.get("plugins") {
+        if !matches!(raw, JVal::Null) {
+            let JVal::Arr(items) = raw else {
+                return Err(format!("profile {label}: `plugins` must be an array"));
+            };
+            for item in items {
+                let plugin = item
+                    .as_str()
+                    .ok_or_else(|| format!("profile {label}: `plugins` entries must be strings"))?;
+                if !valid_local_plugin_name(plugin) {
+                    return Err(format!("profile {label}: invalid plugin name {plugin:?}"));
+                }
+                if !seen_plugins.insert(plugin.to_string()) {
+                    return Err(format!("profile {label}: duplicate plugin {plugin:?}"));
+                }
+                plugins.push(plugin.to_string());
+            }
+        }
+    }
+    plugins.sort();
+    Ok(LocalProfile {
+        name,
+        base,
+        members,
+        plugins,
+    })
+}
+
+fn read_profile_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("local profile {}: {error}", path.display())),
+    };
+    if !metadata.is_file() {
+        return Err(format!(
+            "local profile {}: not a regular file",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_PROFILE_BYTES {
+        return Err(format!(
+            "local profile {}: {} bytes, limit is {MAX_PROFILE_BYTES}",
+            path.display(),
+            metadata.len()
+        ));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("local profile {}: {error}", path.display()))?;
+    if bytes.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(format!(
+            "local profile {}: {} bytes, limit is {MAX_PROFILE_BYTES}",
+            path.display(),
+            bytes.len()
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+fn load_active_profile() -> Result<Option<ActiveProfile>, String> {
+    let path = default_profile_path();
+    let Some(bytes) = read_profile_bytes(&path)? else {
+        return Ok(None);
+    };
+    let profile = parse_profile_bytes(&bytes, &path.display().to_string())?;
+    Ok(Some(ActiveProfile { path, profile }))
+}
+
+fn load_candidate_profile(path: &Path) -> Result<(Vec<u8>, LocalProfile), String> {
+    let bytes = read_profile_bytes(path)?
+        .ok_or_else(|| format!("local profile {}: not found", path.display()))?;
+    let profile = parse_profile_bytes(&bytes, &path.display().to_string())?;
+    Ok((bytes, profile))
+}
+
+fn sync_parent(parent: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(parent)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+        Ok(())
+    }
+}
+
+fn write_profile_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    std::fs::create_dir_all(&parent).map_err(|error| {
+        format!(
+            "local profile {}: cannot create directory {}: {error}",
+            path.display(),
+            parent.display()
+        )
+    })?;
+    let base = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("loadout.json");
+    for _ in 0..100 {
+        let sequence = PROFILE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base}.tmp.{}.{sequence}", std::process::id()));
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = match options.open(&tmp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "local profile {}: cannot create temp file: {error}",
+                    path.display()
+                ));
+            }
+        };
+        let result = (|| -> std::io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)?;
+            sync_parent(&parent)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return result.map_err(|error| format!("local profile {}: {error}", path.display()));
+    }
+    Err(format!(
+        "local profile {}: temp file contention",
+        path.display()
+    ))
 }
 
 impl LoadoutName {
@@ -61,16 +337,25 @@ pub(crate) struct LoadoutStatus {
     pub(crate) tools: Vec<String>,
     pub(crate) active: bool,
     pub(crate) detail: String,
+    pub(crate) explanations: Vec<String>,
 }
 
 /// One preflighted subprocess member.
 #[derive(Debug, Clone)]
 struct PlannedMember {
+    member_name: String,
+    origin: MemberOrigin,
     id: PluginId,
     binary: PathBuf,
     args: Vec<String>,
     manifest: pluginapi::registry::PluginManifest,
     descriptors: Vec<ToolDescriptor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberOrigin {
+    Bundled,
+    Local,
 }
 
 /// A member whose shape and placeholders have been checked but whose
@@ -85,13 +370,106 @@ struct PendingMember {
     descriptors: Vec<ToolDescriptor>,
 }
 
-/// One enabled + user-allowlisted local plugin after checksumming and
-/// absolute entrypoint resolution. No subprocess exists yet.
-#[derive(Debug, Clone)]
-struct PlannedLocalMember {
-    runtime: install::RuntimePlugin,
-    manifest: pluginapi::registry::PluginManifest,
-    descriptors: Vec<ToolDescriptor>,
+/// One member as exposed by the effective loadout report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MemberExplanation {
+    name: String,
+    crate_name: String,
+    version: String,
+    kind: &'static str,
+    binary: Option<PathBuf>,
+    args: Vec<String>,
+    calls: Vec<String>,
+    source: String,
+    trust: String,
+    capabilities: String,
+    compatibility: String,
+    active: bool,
+}
+
+impl MemberExplanation {
+    fn detail_line(&self) -> String {
+        format!(
+            "member {}: source={}; trust={}; capabilities={}; compatibility={}",
+            self.name, self.source, self.trust, self.capabilities, self.compatibility
+        )
+    }
+}
+
+/// Fully resolved local composition. `conflicts` and `problems` are
+/// deterministic sorted vectors; activation refuses before the first
+/// spawn when either is non-empty.
+#[derive(Debug, Clone, Default)]
+struct Composition {
+    profile_label: String,
+    profile_source: String,
+    profile_active: bool,
+    selected_base: Vec<String>,
+    selected_local: Vec<String>,
+    members: Vec<MemberExplanation>,
+    excluded: Vec<String>,
+    conflicts: Vec<String>,
+    problems: Vec<String>,
+    planned: Vec<PlannedMember>,
+}
+
+impl Composition {
+    fn valid(&self) -> bool {
+        self.conflicts.is_empty() && self.problems.is_empty()
+    }
+
+    fn explanation_lines(&self) -> Vec<String> {
+        self.members
+            .iter()
+            .map(MemberExplanation::detail_line)
+            .collect()
+    }
+
+    fn active_member_names(&self) -> Vec<String> {
+        self.members
+            .iter()
+            .filter(|member| member.active)
+            .map(|member| member.name.clone())
+            .collect()
+    }
+
+    fn tool_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for member in &self.planned {
+            for descriptor in &member.descriptors {
+                names.insert(descriptor.name.clone());
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    fn refusals(&self) -> Vec<String> {
+        let mut out = self.conflicts.clone();
+        out.extend(self.problems.iter().cloned());
+        out
+    }
+}
+
+enum BundleShape {
+    Library {
+        name: String,
+        crate_name: String,
+        version: String,
+    },
+    Subprocess {
+        pending: PendingMember,
+        crate_name: String,
+        version: String,
+    },
+}
+
+impl BundleShape {
+    fn name(&self) -> &str {
+        match self {
+            Self::Library { name, .. } => name,
+            Self::Subprocess { pending, .. } => &pending.name,
+        }
+    }
 }
 
 /// A fully activated, session-owned loadout.
@@ -501,7 +879,7 @@ fn expected_library_crate(name: &str) -> Option<&'static str> {
     }
 }
 
-fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<String>), String> {
+fn check_bundle_header(loadout: &Loadout) -> Result<(), String> {
     if loadout.bundle != "default" {
         return Err(format!(
             "coding loadout requires bundle `default`, found {:?}",
@@ -514,6 +892,10 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
             loadout.abi
         ));
     }
+    Ok(())
+}
+
+fn validate_root(root: &Path) -> Result<PathBuf, String> {
     if !root.is_absolute() {
         return Err(format!(
             "coding loadout root {} must be an absolute directory",
@@ -532,8 +914,11 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
             root.display()
         ));
     }
+    Ok(root)
+}
 
-    let expected = ["core", "fs", "bash", "git", "provider", "skills"];
+fn validate_bundle_members(loadout: &Loadout) -> Result<Vec<BundleShape>, String> {
+    let expected = DEFAULT_BUNDLE_MEMBERS;
     if loadout.members.len() != expected.len() {
         return Err(format!(
             "coding loadout must contain exactly {} members, found {}",
@@ -541,9 +926,7 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
             loadout.members.len()
         ));
     }
-
-    let mut pending = Vec::new();
-    let mut members = Vec::new();
+    let mut shapes = Vec::with_capacity(loadout.members.len());
     let mut seen = BTreeSet::new();
     for member in &loadout.members {
         if !expected.contains(&member.name.as_str()) {
@@ -587,6 +970,11 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
                         member.name
                     ));
                 }
+                shapes.push(BundleShape::Library {
+                    name: member.name.clone(),
+                    crate_name: member.crate_name.clone(),
+                    version: member.version.clone(),
+                });
             }
             "subprocess" => {
                 let expected = expected_subprocess(&member.name).ok_or_else(|| {
@@ -661,12 +1049,16 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
                         member.name
                     ));
                 }
-                pending.push(PendingMember {
-                    name: member.name.clone(),
-                    binary,
-                    args: member.args.clone(),
-                    manifest: expected.manifest,
-                    descriptors: expected.descriptors,
+                shapes.push(BundleShape::Subprocess {
+                    pending: PendingMember {
+                        name: member.name.clone(),
+                        binary,
+                        args: member.args.clone(),
+                        manifest: expected.manifest,
+                        descriptors: expected.descriptors,
+                    },
+                    crate_name: member.crate_name.clone(),
+                    version: member.version.clone(),
                 });
             }
             other => {
@@ -676,7 +1068,6 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
                 ));
             }
         }
-        members.push(member.name.clone());
     }
     let missing: Vec<&str> = expected
         .iter()
@@ -688,6 +1079,27 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
             "coding loadout is missing member(s): {}",
             missing.join(", ")
         ));
+    }
+    Ok(shapes)
+}
+
+#[cfg(test)]
+fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<String>), String> {
+    check_bundle_header(loadout)?;
+    let root = validate_root(root)?;
+    let shapes = validate_bundle_members(loadout)?;
+    let mut names = Vec::new();
+    let mut pending = Vec::new();
+    for shape in shapes {
+        match shape {
+            BundleShape::Library { name, .. } => names.push(name),
+            BundleShape::Subprocess {
+                pending: member, ..
+            } => {
+                names.push(member.name.clone());
+                pending.push(member);
+            }
+        }
     }
     let needs_git = pending
         .iter()
@@ -712,6 +1124,8 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
         let binary = resolve_member_binary(&member.name, &member.binary)?;
         let id = member.manifest.id.clone();
         planned.push(PlannedMember {
+            member_name: member.name.clone(),
+            origin: MemberOrigin::Bundled,
             id,
             binary,
             args,
@@ -719,61 +1133,602 @@ fn preflight(root: &Path, loadout: &Loadout) -> Result<(Vec<PlannedMember>, Vec<
             descriptors: member.descriptors,
         });
     }
-    Ok((planned, members))
+    Ok((planned, names))
 }
 
-fn noop_activator(description: &'static str) -> Activator {
-    Box::new(move || Ok(Box::new(NoopResource { description }) as Box<dyn Disposable>))
+fn contribution_kind_label(kind: pluginapi::registry::ContributionKind) -> &'static str {
+    match kind {
+        pluginapi::registry::ContributionKind::Tool => "tool",
+        pluginapi::registry::ContributionKind::Provider => "provider",
+        pluginapi::registry::ContributionKind::Hook(_) => "hook",
+    }
 }
 
-fn preflight_local_plugins(
-    config: Option<&LocalPluginConfig>,
-) -> Result<Vec<PlannedLocalMember>, String> {
-    let Some(config) = config else {
-        return Ok(Vec::new());
-    };
-    let inspector = PluginInspector::new(&config.dir);
-    let runtimes = inspector
-        .enabled_runtime(&config.allow)
-        .map_err(|error| format!("local plugin {error}"))?;
-    let mut ids = BTreeSet::new();
-    let mut contributions: BTreeSet<(u8, String)> = BTreeSet::new();
-    let mut planned = Vec::with_capacity(runtimes.len());
-    for runtime in runtimes {
-        let id = PluginId::new(runtime.name.clone())
-            .map_err(|error| format!("local plugin id {:?} is invalid: {error}", runtime.name))?;
-        if !ids.insert(id.to_string()) {
-            return Err(format!("local plugin id {:?} is duplicated", runtime.name));
+fn contribution_rank(kind: pluginapi::registry::ContributionKind) -> u8 {
+    match kind {
+        pluginapi::registry::ContributionKind::Tool => 0,
+        pluginapi::registry::ContributionKind::Provider => 1,
+        pluginapi::registry::ContributionKind::Hook(_) => 2,
+    }
+}
+
+fn capability_summary(
+    contributions: &[pluginapi::registry::Contribution],
+) -> (String, Vec<String>) {
+    let mut tools = Vec::new();
+    let mut providers = Vec::new();
+    let mut hooks = Vec::new();
+    for contribution in contributions {
+        match contribution.kind {
+            pluginapi::registry::ContributionKind::Tool => tools.push(contribution.name.clone()),
+            pluginapi::registry::ContributionKind::Provider => {
+                if contribution.models.is_empty() {
+                    providers.push(contribution.name.clone());
+                } else {
+                    providers.push(format!(
+                        "{} [{}]",
+                        contribution.name,
+                        contribution.models.join(", ")
+                    ));
+                }
+            }
+            pluginapi::registry::ContributionKind::Hook(_) => hooks.push(contribution.name.clone()),
         }
-        let mut manifest = pluginapi::registry::PluginManifest {
-            id: id.clone(),
-            contributions: runtime.abi.contributions.clone(),
-        };
-        manifest
-            .contributions
-            .sort_by(|left, right| left.name.cmp(&right.name));
-        for contribution in &manifest.contributions {
-            let namespace = match contribution.kind {
-                pluginapi::registry::ContributionKind::Tool => 0,
-                pluginapi::registry::ContributionKind::Provider => 1,
-                pluginapi::registry::ContributionKind::Hook(_) => 2,
-            };
-            if !contributions.insert((namespace, contribution.name.clone())) {
-                return Err(format!(
-                    "local plugins collide on contribution {:?}",
-                    contribution.name
-                ));
+    }
+    let mut parts = Vec::new();
+    if !tools.is_empty() {
+        parts.push(format!("tools {}", tools.join(", ")));
+    }
+    if !providers.is_empty() {
+        parts.push(format!("providers {}", providers.join(", ")));
+    }
+    if !hooks.is_empty() {
+        parts.push(format!("hooks {}", hooks.join(", ")));
+    }
+    let summary = if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join("; ")
+    };
+    (summary, tools)
+}
+
+fn member_label(member: &PlannedMember) -> String {
+    match member.origin {
+        MemberOrigin::Bundled => format!("{} ({})", member.member_name, member.id),
+        MemberOrigin::Local => format!("{} (local plugin)", member.member_name),
+    }
+}
+
+fn detect_conflicts(members: &[PlannedMember]) -> Vec<String> {
+    let mut entries: BTreeMap<(u8, String), String> = BTreeMap::new();
+    let mut ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut contributions: BTreeMap<(String, String), BTreeMap<String, usize>> = BTreeMap::new();
+    let mut descriptors: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for member in members {
+        let label = member_label(member);
+        ids.entry(member.id.to_string())
+            .or_default()
+            .insert(label.clone());
+        let mut tool_names = BTreeSet::new();
+        for contribution in &member.manifest.contributions {
+            let kind = contribution_kind_label(contribution.kind).to_string();
+            contributions
+                .entry((kind, contribution.name.clone()))
+                .or_default()
+                .entry(label.clone())
+                .and_modify(|count| *count += 1)
+                .or_insert(1);
+            if contribution.kind == pluginapi::registry::ContributionKind::Tool {
+                tool_names.insert(contribution.name.clone());
             }
         }
-        let mut descriptors = runtime.abi.tools.clone();
-        descriptors.sort_by(|left, right| left.name.cmp(&right.name));
-        planned.push(PlannedLocalMember {
-            runtime,
-            manifest,
-            descriptors,
-        });
+        for descriptor in &member.descriptors {
+            descriptors
+                .entry(descriptor.name.clone())
+                .or_default()
+                .entry(label.clone())
+                .and_modify(|count| *count += 1)
+                .or_insert(1);
+            if !tool_names.contains(&descriptor.name) {
+                entries.insert(
+                    (3, format!("{}:{}", descriptor.name, label)),
+                    format!(
+                        "conflict: tool descriptor {:?} from {label} has no tool contribution",
+                        descriptor.name
+                    ),
+                );
+            }
+        }
+        for tool in &tool_names {
+            if !member
+                .descriptors
+                .iter()
+                .any(|descriptor| descriptor.name == *tool)
+            {
+                entries.insert(
+                    (3, format!("{tool}:{label}")),
+                    format!("conflict: tool {tool:?} from {label} has no descriptor"),
+                );
+            }
+        }
     }
-    Ok(planned)
+    for (id, owners) in ids {
+        if owners.len() > 1 {
+            entries.insert(
+                (0, id.clone()),
+                format!(
+                    "conflict: plugin id {id:?} is claimed by {}",
+                    owners.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            );
+        }
+    }
+    for ((kind, name), owners) in contributions {
+        let total: usize = owners.values().sum();
+        if total > 1 {
+            let owner_list = owners.keys().cloned().collect::<Vec<_>>().join(", ");
+            let text = if owners.len() > 1 {
+                format!("conflict: {kind} contribution {name:?} is claimed by {owner_list}")
+            } else {
+                format!("conflict: {kind} contribution {name:?} is repeated by {owner_list}")
+            };
+            entries.insert((1, format!("{kind}:{name}")), text);
+        }
+    }
+    for (name, owners) in descriptors {
+        let total: usize = owners.values().sum();
+        if total > 1 {
+            let owner_list = owners.keys().cloned().collect::<Vec<_>>().join(", ");
+            let text = if owners.len() > 1 {
+                format!("conflict: tool descriptor {name:?} is described by {owner_list}")
+            } else {
+                format!("conflict: tool descriptor {name:?} is described twice by {owner_list}")
+            };
+            entries.insert((2, name), text);
+        }
+    }
+    entries.into_values().collect()
+}
+
+fn refused_local_member(
+    name: &str,
+    source: String,
+    version: String,
+    trust: String,
+    capabilities: String,
+    compatibility: String,
+) -> MemberExplanation {
+    MemberExplanation {
+        name: name.to_string(),
+        crate_name: "local".to_string(),
+        version,
+        kind: "local",
+        binary: None,
+        args: Vec::new(),
+        calls: Vec::new(),
+        source,
+        trust,
+        capabilities,
+        compatibility,
+        active: false,
+    }
+}
+
+fn profile_label(path: Option<&Path>, profile: Option<&LocalProfile>) -> String {
+    match profile {
+        Some(profile) => profile.name.clone().unwrap_or_else(|| {
+            path.and_then(|path| path.file_stem())
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("local")
+                .to_string()
+        }),
+        None => "default".to_string(),
+    }
+}
+
+fn resolve_composition(
+    root: &Path,
+    loadout: &Loadout,
+    local: Option<&LocalPluginConfig>,
+    active_profile: Option<&ActiveProfile>,
+) -> Result<Composition, String> {
+    check_bundle_header(loadout)?;
+    let root = validate_root(root)?;
+    let shapes = validate_bundle_members(loadout)?;
+    let profile = active_profile.map(|active| &active.profile);
+    let mut problems: BTreeSet<String> = BTreeSet::new();
+    let mut members = Vec::new();
+    let mut excluded = Vec::new();
+    let mut planned = Vec::new();
+    if let Some(profile) = profile {
+        if profile.base != "default" {
+            problems.insert(format!(
+                "local profile requires base bundle `default`, found {:?}",
+                profile.base
+            ));
+        }
+    }
+    let all_names: Vec<String> = shapes
+        .iter()
+        .map(|shape| shape.name().to_string())
+        .collect();
+    let selected_base: Vec<String> = match profile.and_then(|profile| profile.members.as_ref()) {
+        Some(list) => {
+            let mut set = BTreeSet::new();
+            for name in list {
+                if !all_names.iter().any(|known| known == name) {
+                    problems.insert(format!(
+                        "local profile names unknown bundled member {name:?}"
+                    ));
+                } else if !set.insert(name.clone()) {
+                    problems.insert(format!("local profile repeats bundled member {name:?}"));
+                }
+            }
+            all_names
+                .iter()
+                .filter(|name| set.contains(*name))
+                .cloned()
+                .collect()
+        }
+        None => all_names.clone(),
+    };
+    let git_needed = shapes.iter().any(|shape| {
+        selected_base.iter().any(|name| name == shape.name())
+            && matches!(
+                shape,
+                BundleShape::Subprocess { pending, .. }
+                    if pending.args.iter().any(|arg| arg == "<git-binary>")
+            )
+    });
+    let git = git_needed.then(resolve_git_binary);
+    let workspace_version = env!("CARGO_PKG_VERSION");
+    for shape in &shapes {
+        let name = shape.name().to_string();
+        let selected = selected_base.iter().any(|selected| selected == &name);
+        if !selected {
+            if profile.is_some() {
+                excluded.push(format!(
+                    "{name}: bundled member not selected by local profile"
+                ));
+            }
+            continue;
+        }
+        match shape {
+            BundleShape::Library {
+                crate_name,
+                version,
+                ..
+            } => {
+                members.push(MemberExplanation {
+                    name: name.clone(),
+                    crate_name: crate_name.clone(),
+                    version: version.clone(),
+                    kind: "library",
+                    binary: None,
+                    args: Vec::new(),
+                    calls: Vec::new(),
+                    source: "embedded dist/loadout/default.json (bundle default)".to_string(),
+                    trust: format!(
+                        "linked first-party crate {crate_name} (built into wisp; not replaceable through the protocol)"
+                    ),
+                    capabilities: format!("linked library crate {crate_name}"),
+                    compatibility: format!(
+                        "ABI v0; version pin {version} matches workspace {workspace_version}"
+                    ),
+                    active: true,
+                });
+            }
+            BundleShape::Subprocess {
+                pending,
+                crate_name,
+                version,
+            } => {
+                let (capabilities, calls) = capability_summary(&pending.manifest.contributions);
+                let mut invalid: Option<String> = None;
+                let mut resolved_args = Vec::new();
+                for arg in &pending.args {
+                    match arg.as_str() {
+                        "<root>" => resolved_args.push(root.display().to_string()),
+                        "<git-binary>" if pending.name == "git" => match &git {
+                            Some(Ok(path)) => resolved_args.push(path.display().to_string()),
+                            Some(Err(error)) => {
+                                problems.insert(error.clone());
+                                invalid = Some(error.clone());
+                            }
+                            None => {
+                                let error = "coding loadout git placeholder has no resolved binary"
+                                    .to_string();
+                                problems.insert(error.clone());
+                                invalid = Some(error);
+                            }
+                        },
+                        value => resolved_args.push(value.to_string()),
+                    }
+                }
+                let mut resolved_binary = None;
+                if invalid.is_none() {
+                    match resolve_member_binary(&pending.name, &pending.binary) {
+                        Ok(path) => resolved_binary = Some(path),
+                        Err(error) => {
+                            problems.insert(error.clone());
+                            invalid = Some(error);
+                        }
+                    }
+                }
+                let active = invalid.is_none();
+                let compatibility = match &invalid {
+                    Some(reason) => format!("invalid: {reason}"),
+                    None => format!(
+                        "ABI v0; version pin {version} matches workspace {workspace_version}; binary executable"
+                    ),
+                };
+                let trust = if active {
+                    "bundled first-party sibling (not user-allowlisted); runs with ambient user authority".to_string()
+                } else {
+                    "bundled first-party sibling; missing or unusable binary refused before spawn; runs with ambient user authority".to_string()
+                };
+                members.push(MemberExplanation {
+                    name: pending.name.clone(),
+                    crate_name: crate_name.clone(),
+                    version: version.clone(),
+                    kind: "subprocess",
+                    binary: resolved_binary.clone(),
+                    args: pending.args.clone(),
+                    calls: calls.clone(),
+                    source: "embedded dist/loadout/default.json (bundle default)".to_string(),
+                    trust,
+                    capabilities,
+                    compatibility,
+                    active,
+                });
+                if active {
+                    if let Some(binary) = resolved_binary {
+                        planned.push(PlannedMember {
+                            member_name: pending.name.clone(),
+                            origin: MemberOrigin::Bundled,
+                            id: pending.manifest.id.clone(),
+                            binary,
+                            args: resolved_args,
+                            manifest: pending.manifest.clone(),
+                            descriptors: pending.descriptors.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut selected_local = Vec::new();
+    match local {
+        None => {
+            if let Some(profile) = profile {
+                for name in &profile.plugins {
+                    selected_local.push(name.clone());
+                    problems.insert(format!(
+                        "local plugin {name:?} is selected by the local profile but plugins.dir is not set in the user layer"
+                    ));
+                    members.push(refused_local_member(
+                        name,
+                        "local plugin store <unset> (plugins.dir is not set in the user layer)"
+                            .to_string(),
+                        "?".to_string(),
+                        "not trusted: no local plugin store configured".to_string(),
+                        "unavailable: no local plugin store configured".to_string(),
+                        "invalid: plugins.dir is not set in the user layer".to_string(),
+                    ));
+                }
+            }
+        }
+        Some(config) => {
+            let inspector = PluginInspector::new(&config.dir);
+            let mut enabled_set: Option<BTreeSet<String>> = None;
+            match inspector.enabled_names() {
+                Ok(set) => enabled_set = Some(set),
+                Err(error) => {
+                    problems.insert(format!("local plugin {error}"));
+                }
+            }
+            let selected_for_run: Vec<String> = match profile {
+                Some(profile) => profile.plugins.clone(),
+                None => {
+                    let mut names: Vec<String> = enabled_set
+                        .as_ref()
+                        .map(|set| {
+                            set.iter()
+                                .filter(|name| config.allow.contains(*name))
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    names.sort();
+                    names
+                }
+            };
+            selected_local = selected_for_run.clone();
+            for status in inspector.list() {
+                if selected_for_run.iter().any(|name| name == &status.name) {
+                    continue;
+                }
+                if status.enabled && config.allow.contains(&status.name) {
+                    if profile.is_some() {
+                        excluded.push(format!(
+                            "{}: local plugin not selected by local profile",
+                            status.name
+                        ));
+                    }
+                } else if status.enabled && !config.allow.contains(&status.name) {
+                    excluded.push(format!(
+                        "{}: enabled in store but not allowlisted in user layer (plugins.allow)",
+                        status.name
+                    ));
+                }
+            }
+            for name in selected_for_run {
+                if let Err(error) = PluginId::new(name.clone()) {
+                    problems.insert(format!("local plugin name {name:?} is invalid: {error}"));
+                    members.push(refused_local_member(
+                        &name,
+                        format!("local plugin store {}", config.dir.display()),
+                        "?".to_string(),
+                        "refused: invalid plugin name".to_string(),
+                        "unavailable".to_string(),
+                        format!("invalid: {error}"),
+                    ));
+                    continue;
+                }
+                let status = match inspector.status(&name) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        problems.insert(format!("local plugin {error}"));
+                        members.push(refused_local_member(
+                            &name,
+                            format!("local plugin store {}", config.dir.display()),
+                            "?".to_string(),
+                            format!(
+                                "not trusted: installation or static ABI unreadable; {}; subprocess runs with ambient user authority",
+                                if config.allow.contains(&name) {
+                                    "user-allowlisted (plugins.allow)"
+                                } else {
+                                    "not allowlisted (plugins.allow)"
+                                }
+                            ),
+                            "unavailable: plugin manifest unreadable".to_string(),
+                            format!("invalid: {error}"),
+                        ));
+                        continue;
+                    }
+                };
+                let enabled_ok = enabled_set
+                    .as_ref()
+                    .map(|set| set.contains(&name))
+                    .unwrap_or(true);
+                let allowed = config.allow.contains(&name);
+                let mut member_problems = false;
+                if !enabled_ok {
+                    problems.insert(format!("local plugin {name:?} is not enabled in the store"));
+                    member_problems = true;
+                }
+                if !allowed {
+                    problems.insert(format!(
+                        "local plugin {name:?} is not allowlisted in the user layer (plugins.allow)"
+                    ));
+                    member_problems = true;
+                }
+                let trust = format!(
+                    "{}; {}; subprocess runs with ambient user authority",
+                    if enabled_ok {
+                        "enabled in store"
+                    } else {
+                        "not enabled in the store"
+                    },
+                    if allowed {
+                        "user-allowlisted (plugins.allow)"
+                    } else {
+                        "not allowlisted (plugins.allow)"
+                    }
+                );
+                let source = format!(
+                    "local plugin store {} (installed root {})",
+                    config.dir.display(),
+                    config.dir.join(&name).display()
+                );
+                match inspector.runtime_plugin(&name) {
+                    Ok(runtime) => {
+                        let Ok(id) = PluginId::new(runtime.name.clone()) else {
+                            problems
+                                .insert(format!("local plugin id {:?} is invalid", runtime.name));
+                            continue;
+                        };
+                        let mut manifest = pluginapi::registry::PluginManifest {
+                            id,
+                            contributions: runtime.abi.contributions.clone(),
+                        };
+                        manifest.contributions.sort_by(|left, right| {
+                            (contribution_rank(left.kind), left.name.as_str())
+                                .cmp(&(contribution_rank(right.kind), right.name.as_str()))
+                        });
+                        let mut descriptors = runtime.abi.tools.clone();
+                        descriptors.sort_by(|left, right| left.name.cmp(&right.name));
+                        let (capabilities, calls) = capability_summary(&manifest.contributions);
+                        let active = !member_problems;
+                        let compatibility = format!(
+                            "static ABI descriptor protocol {} valid; checksum verified; entry executable; version {}",
+                            runtime.abi.protocol, runtime.version
+                        );
+                        members.push(MemberExplanation {
+                            name: name.clone(),
+                            crate_name: "local".to_string(),
+                            version: runtime.version.clone(),
+                            kind: "local",
+                            binary: Some(runtime.entry.clone()),
+                            args: runtime.args.clone(),
+                            calls,
+                            source: source.clone(),
+                            trust: trust.clone(),
+                            capabilities,
+                            compatibility,
+                            active,
+                        });
+                        if active {
+                            planned.push(PlannedMember {
+                                member_name: name.clone(),
+                                origin: MemberOrigin::Local,
+                                id: manifest.id.clone(),
+                                binary: runtime.entry,
+                                args: runtime.args,
+                                manifest,
+                                descriptors,
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        problems.insert(format!("local plugin {error}"));
+                        let capabilities = if status.abi.is_some() {
+                            format!(
+                                "static ABI {} declared with {} tool(s); runtime refused",
+                                status.abi.as_deref().unwrap_or("?"),
+                                status.tool_count
+                            )
+                        } else {
+                            "unavailable: no valid static ABI descriptor".to_string()
+                        };
+                        members.push(refused_local_member(
+                            &name,
+                            source,
+                            status.version,
+                            trust,
+                            capabilities,
+                            format!("refused: {error}"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let conflicts = detect_conflicts(&planned);
+    if conflicts.is_empty() {
+        if let Err(error) = preflight_registry(&planned) {
+            problems.insert(error);
+        }
+    }
+    let label = profile_label(active_profile.map(|active| active.path.as_path()), profile);
+    let profile_source = match active_profile {
+        Some(active) => active.path.display().to_string(),
+        None => "built-in default bundle (no local profile active)".to_string(),
+    };
+    Ok(Composition {
+        profile_label: label,
+        profile_source,
+        profile_active: active_profile.is_some(),
+        selected_base,
+        selected_local,
+        members,
+        excluded,
+        conflicts,
+        problems: problems.into_iter().collect(),
+        planned,
+    })
 }
 
 fn preflight_registry(members: &[PlannedMember]) -> Result<(), String> {
@@ -861,9 +1816,8 @@ pub(crate) fn activate_with_local_plugins(
     local: Option<&LocalPluginConfig>,
 ) -> Result<ActiveLoadout, String> {
     ensure_source_tree_companions()?;
-    let _profile = name.as_str();
     let loadout = load_default_loadout()?;
-    let (mut planned, mut members) = preflight(root, &loadout)?;
+    let active_profile = load_active_profile()?;
     // Hold the installer mutation lock across local verification and every
     // subsequent child spawn. Without this guard a cooperating update could
     // replace a checksum-verified entrypoint in the handoff window.
@@ -876,26 +1830,25 @@ pub(crate) fn activate_with_local_plugins(
     } else {
         None
     };
-    let local_members = preflight_local_plugins(local)?;
-    let local_count = local_members.len();
-    for member in local_members {
-        members.push(member.runtime.name.clone());
-        let PlannedLocalMember {
-            runtime,
-            manifest,
-            descriptors,
-        } = member;
-        planned.push(PlannedMember {
-            id: manifest.id.clone(),
-            binary: runtime.entry,
-            args: runtime.args,
-            manifest,
-            descriptors,
-        });
-    }
     // All registry ids, contribution names, descriptors, executable
     // paths, and checksums are known before the first child exists.
-    preflight_registry(&planned)?;
+    let composition = resolve_composition(root, &loadout, local, active_profile.as_ref())?;
+    if !composition.valid() {
+        return Err(composition.refusals().join("; "));
+    }
+    let members = composition.active_member_names();
+    let local_count = composition
+        .members
+        .iter()
+        .filter(|member| member.kind == "local" && member.active)
+        .count();
+    let explanations = composition.explanation_lines();
+    let profile_note = if composition.profile_active {
+        format!("local profile {}", composition.profile_label)
+    } else {
+        "built-in default (no local profile)".to_string()
+    };
+    let planned = composition.planned;
     let supervisor = Arc::new(Mutex::new(Supervisor::new(production_supervise_config())));
     let mut registry = Registry::new();
     let mut plugin_ids = Vec::new();
@@ -953,8 +1906,9 @@ pub(crate) fn activate_with_local_plugins(
         tools,
         active: true,
         detail: format!(
-            "default manifest aliases coding; bundled fs/bash/git plus {local_count} enabled+allowlisted local plugin(s) supervised"
+            "bundle default (abi v0); {profile_note}; {local_count} local plugin(s) active; subprocess members run with ambient user authority"
         ),
+        explanations,
     };
     Ok(ActiveLoadout {
         registry,
@@ -1031,6 +1985,363 @@ fn ensure_source_tree_companions() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn format_composition(composition: &Composition) -> String {
+    let mut out = String::from("default loadout (abi v0):\n");
+    out.push_str(&format!(
+        "profile: {}{}\n",
+        composition.profile_label,
+        if composition.profile_active {
+            format!(" (source: {})", composition.profile_source)
+        } else {
+            format!(" (built-in; {})", composition.profile_source)
+        }
+    ));
+    for member in &composition.members {
+        match member.kind {
+            "library" => {
+                out.push_str(&format!(
+                    "  {} {} {} (library, linked)\n    source: {}\n    trust: {}\n    capabilities: {}\n    compatibility: {}\n",
+                    member.name,
+                    member.crate_name,
+                    member.version,
+                    member.source,
+                    member.trust,
+                    member.capabilities,
+                    member.compatibility
+                ));
+            }
+            "subprocess" => {
+                let target = match &member.binary {
+                    Some(path) => path.display().to_string(),
+                    None => "MISSING (expected beside the wisp binary)".to_string(),
+                };
+                let argv = if member.args.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    member.args.join(" ")
+                };
+                let calls = if member.calls.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    member.calls.join(", ")
+                };
+                out.push_str(&format!(
+                    "  {} {} {} -> {}\n    argv: {argv}; calls: {calls}\n    source: {}\n    trust: {}\n    capabilities: {}\n    compatibility: {}\n",
+                    member.name,
+                    member.crate_name,
+                    member.version,
+                    target,
+                    member.source,
+                    member.trust,
+                    member.capabilities,
+                    member.compatibility
+                ));
+            }
+            _ => {
+                let target = match &member.binary {
+                    Some(path) => path.display().to_string(),
+                    None => "MISSING (local plugin unavailable)".to_string(),
+                };
+                let argv = if member.args.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    member.args.join(" ")
+                };
+                let calls = if member.calls.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    member.calls.join(", ")
+                };
+                out.push_str(&format!(
+                    "  {} {} -> {} (local)\n    argv: {argv}; calls: {calls}\n    source: {}\n    trust: {}\n    capabilities: {}\n    compatibility: {}\n",
+                    member.name,
+                    member.version,
+                    target,
+                    member.source,
+                    member.trust,
+                    member.capabilities,
+                    member.compatibility
+                ));
+            }
+        }
+    }
+    if !composition.excluded.is_empty() {
+        out.push_str("excluded:\n");
+        for line in &composition.excluded {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    if composition.conflicts.is_empty() {
+        out.push_str("conflicts: none\n");
+    } else {
+        out.push_str("conflicts:\n");
+        for line in &composition.conflicts {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    if !composition.problems.is_empty() {
+        out.push_str("problems:\n");
+        for line in &composition.problems {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out
+}
+
+fn current_cli_root() -> Result<PathBuf, String> {
+    std::env::current_dir().map_err(|error| format!("cannot resolve current directory: {error}"))
+}
+
+fn effective_report() -> Result<(String, Option<String>), String> {
+    let loadout = load_default_loadout()?;
+    let local = load_local_plugin_config(&config::default_config_path())?;
+    let active = load_active_profile()?;
+    let root = current_cli_root()?;
+    let composition = resolve_composition(&root, &loadout, local.as_ref(), active.as_ref())?;
+    let report = format_composition(&composition);
+    let tail = if composition.valid() {
+        None
+    } else if composition.problems.iter().any(|problem| {
+        problem.contains("missing beside the wisp executable")
+            || problem.contains("is missing or not executable")
+    }) {
+        Some("loadout incomplete: ship the member binaries beside wisp".to_string())
+    } else if !composition.conflicts.is_empty() {
+        Some("loadout has conflicts".to_string())
+    } else {
+        Some("loadout has problems".to_string())
+    };
+    Ok((report, tail))
+}
+
+fn diff_selection(label: &str, active: &[String], candidate: &[String]) -> String {
+    let active_set: BTreeSet<&str> = active.iter().map(String::as_str).collect();
+    let candidate_set: BTreeSet<&str> = candidate.iter().map(String::as_str).collect();
+    let added: Vec<&str> = candidate_set.difference(&active_set).copied().collect();
+    let removed: Vec<&str> = active_set.difference(&candidate_set).copied().collect();
+    let unchanged: Vec<&str> = active_set.intersection(&candidate_set).copied().collect();
+    format!(
+        "{label}: added=[{}] removed=[{}] unchanged=[{}]\n",
+        added.join(", "),
+        removed.join(", "),
+        unchanged.join(", ")
+    )
+}
+
+fn member_signature(member: &MemberExplanation) -> String {
+    format!(
+        "{} {} {}; source={}; trust={}; capabilities={}; compatibility={}",
+        member.kind,
+        member.version,
+        member.crate_name,
+        member.source,
+        member.trust,
+        member.capabilities,
+        member.compatibility
+    )
+}
+
+fn preview_changes(active: &Composition, candidate: &Composition) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "profile preview: active {} -> candidate {}\n",
+        active.profile_label, candidate.profile_label
+    ));
+    out.push_str(&diff_selection(
+        "bundled members",
+        &active.selected_base,
+        &candidate.selected_base,
+    ));
+    out.push_str(&diff_selection(
+        "local plugins",
+        &active.selected_local,
+        &candidate.selected_local,
+    ));
+    let old_map: BTreeMap<&str, &MemberExplanation> = active
+        .members
+        .iter()
+        .map(|member| (member.name.as_str(), member))
+        .collect();
+    let new_map: BTreeMap<&str, &MemberExplanation> = candidate
+        .members
+        .iter()
+        .map(|member| (member.name.as_str(), member))
+        .collect();
+    let names: BTreeSet<&str> = old_map.keys().chain(new_map.keys()).copied().collect();
+    for name in names {
+        match (old_map.get(name).copied(), new_map.get(name).copied()) {
+            (None, Some(new)) => {
+                out.push_str(&format!(
+                    "  + {name}: {}; source: {}; trust: {}\n",
+                    new.capabilities, new.source, new.trust
+                ));
+            }
+            (Some(old), None) => {
+                out.push_str(&format!(
+                    "  - {name}: {}; source: {}\n",
+                    old.capabilities, old.source
+                ));
+            }
+            (Some(old), Some(new)) if member_signature(old) != member_signature(new) => {
+                out.push_str(&format!(
+                    "  ~ {name}: {} [{}] -> {} [{}]; compatibility: {}\n",
+                    old.version, old.capabilities, new.version, new.capabilities, new.compatibility
+                ));
+            }
+            _ => {}
+        }
+    }
+    if candidate.valid() {
+        out.push_str(&format!(
+            "candidate valid: {} member(s), {} tool(s)\n",
+            candidate
+                .members
+                .iter()
+                .filter(|member| member.active)
+                .count(),
+            candidate.tool_names().len()
+        ));
+    } else {
+        out.push_str("candidate refused:\n");
+        for line in &candidate.conflicts {
+            out.push_str(&format!("  {line}\n"));
+        }
+        for line in &candidate.problems {
+            out.push_str(&format!("  problem: {line}\n"));
+        }
+    }
+    out
+}
+
+fn preview_profile(path: &Path) -> Result<(String, bool), String> {
+    let active_profile = load_active_profile()?;
+    let (_bytes, candidate_profile) = load_candidate_profile(path)?;
+    let local = load_local_plugin_config(&config::default_config_path())?;
+    let loadout = load_default_loadout()?;
+    let root = current_cli_root()?;
+    let active = resolve_composition(&root, &loadout, local.as_ref(), active_profile.as_ref())?;
+    let candidate_active = ActiveProfile {
+        path: path.to_path_buf(),
+        profile: candidate_profile,
+    };
+    let candidate = resolve_composition(&root, &loadout, local.as_ref(), Some(&candidate_active))?;
+    let mut report = preview_changes(&active, &candidate);
+    if !active.valid() {
+        report.push_str("active problems:\n");
+        for line in active.conflicts.iter().chain(active.problems.iter()) {
+            report.push_str(&format!("  {line}\n"));
+        }
+    }
+    Ok((report, candidate.valid()))
+}
+
+fn activate_profile(path: &Path) -> Result<String, String> {
+    let (bytes, profile) = load_candidate_profile(path)?;
+    let local = load_local_plugin_config(&config::default_config_path())?;
+    let loadout = load_default_loadout()?;
+    let root = current_cli_root()?;
+    let candidate = ActiveProfile {
+        path: path.to_path_buf(),
+        profile,
+    };
+    let composition = resolve_composition(&root, &loadout, local.as_ref(), Some(&candidate))?;
+    if !composition.valid() {
+        return Err(composition.refusals().join("; "));
+    }
+    let target = default_profile_path();
+    write_profile_atomic(&target, &bytes)?;
+    let members = composition
+        .members
+        .iter()
+        .filter(|member| member.active)
+        .count();
+    let tools = composition.tool_names();
+    let mut out = format!(
+        "activated local profile {} at {}\n",
+        composition.profile_label,
+        target.display()
+    );
+    out.push_str(&format!(
+        "bundled members: {}\n",
+        composition.selected_base.join(", ")
+    ));
+    out.push_str(&format!(
+        "local plugins: {}\n",
+        if composition.selected_local.is_empty() {
+            "(none)".to_string()
+        } else {
+            composition.selected_local.join(", ")
+        }
+    ));
+    out.push_str(&format!(
+        "members: {members}; tools: {}\n",
+        if tools.is_empty() {
+            "(none)".to_string()
+        } else {
+            tools.join(", ")
+        }
+    ));
+    Ok(out)
+}
+
+/// Entry point for `wisp plugin loadout [preview <file> | activate <file>]`.
+pub(crate) fn run_plugin_loadout(args: impl Iterator<Item = String>) -> ! {
+    let rest: Vec<String> = args.collect();
+    match rest.as_slice() {
+        [] => match effective_report() {
+            Ok((report, tail)) => {
+                if let Some(tail) = tail {
+                    eprint!("{report}");
+                    eprintln!("{tail}");
+                    std::process::exit(1);
+                }
+                print!("{report}");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("loadout failed: {error}");
+                std::process::exit(1);
+            }
+        },
+        [verb, file] if verb == "preview" => match preview_profile(Path::new(file)) {
+            Ok((report, valid)) => {
+                print!("{report}");
+                if valid {
+                    std::process::exit(0);
+                }
+                eprintln!("profile preview refused");
+                std::process::exit(1);
+            }
+            Err(error) => {
+                eprintln!("profile preview failed: {error}");
+                std::process::exit(1);
+            }
+        },
+        [verb, file] if verb == "activate" => match activate_profile(Path::new(file)) {
+            Ok(report) => {
+                print!("{report}");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("profile activation refused: {error}");
+                std::process::exit(1);
+            }
+        },
+        [flag] if matches!(flag.as_str(), "--help" | "-h") => {
+            println!(
+                "usage: wisp plugin loadout [preview <profile-file> | activate <profile-file>]"
+            );
+            std::process::exit(0);
+        }
+        _ => {
+            eprintln!(
+                "usage: wisp plugin loadout [preview <profile-file> | activate <profile-file>]"
+            );
+            std::process::exit(2);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1238,5 +2549,166 @@ mod tests {
         bash.args = vec!["--unexpected".to_string()];
         let error = preflight(&root, &changed).expect_err("extra argv refuses");
         assert!(error.contains("args do not match"), "{error}");
+    }
+
+    #[test]
+    fn local_profile_parser_accepts_selection_and_refuses_typos() {
+        let parsed = parse_profile_bytes(
+            br#"{"profile":"coding-lite","base":"coding","members":["skills","core","fs"],"plugins":["zeta","alpha"]}"#,
+            "profile.json",
+        )
+        .expect("valid profile");
+        assert_eq!(parsed.name.as_deref(), Some("coding-lite"));
+        assert_eq!(parsed.base, "default");
+        assert_eq!(
+            parsed.members,
+            Some(vec![
+                "core".to_string(),
+                "fs".to_string(),
+                "skills".to_string()
+            ])
+        );
+        assert_eq!(
+            parsed.plugins,
+            vec!["alpha".to_string(), "zeta".to_string()]
+        );
+
+        let minimal = parse_profile_bytes(br#"{}"#, "profile.json").expect("empty profile");
+        assert!(minimal.name.is_none());
+        assert_eq!(minimal.base, "default");
+        assert!(minimal.members.is_none());
+        assert!(minimal.plugins.is_empty());
+
+        for (candidate, needle) in [
+            (r#"{"profile":"Bad Name"}"#, "invalid profile name"),
+            (r#"{"base":"other"}"#, "unsupported base bundle"),
+            (r#"{"members":["core","core"]}"#, "duplicate member"),
+            (r#"{"members":["fs","nope"]}"#, "unknown bundled member"),
+            (r#"{"plugins":["alpha","alpha"]}"#, "duplicate plugin"),
+            (r#"{"plugins":["../escape"]}"#, "invalid plugin name"),
+            (r#"{"extra":true}"#, "unknown field"),
+            (r#"{"base":"default","base":"coding"}"#, "duplicate field"),
+            (r#"{"members":"core"}"#, "`members` must be an array"),
+        ] {
+            let error = parse_profile_bytes(candidate.as_bytes(), "profile.json")
+                .expect_err("invalid profile refused");
+            assert!(
+                error.contains(needle),
+                "{candidate} should mention {needle:?}: {error}"
+            );
+        }
+    }
+
+    fn planned_for_conflicts(member_name: &str, id: &str, tools: &[&str]) -> PlannedMember {
+        let plugin_id = PluginId::new(id).expect("test plugin id");
+        PlannedMember {
+            member_name: member_name.to_string(),
+            origin: MemberOrigin::Local,
+            id: plugin_id.clone(),
+            binary: PathBuf::from("/bin/fixture"),
+            args: Vec::new(),
+            manifest: pluginapi::registry::PluginManifest {
+                id: plugin_id,
+                contributions: tools
+                    .iter()
+                    .map(|tool| pluginapi::registry::Contribution {
+                        kind: pluginapi::registry::ContributionKind::Tool,
+                        name: (*tool).to_string(),
+                        models: Vec::new(),
+                    })
+                    .collect(),
+            },
+            descriptors: tools
+                .iter()
+                .map(|tool| ToolDescriptor {
+                    name: (*tool).to_string(),
+                    description: "fixture".to_string(),
+                    params: pluginapi::approval::ParamSchema {
+                        required: Vec::new(),
+                        optional: Vec::new(),
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn conflicts_are_sorted_and_owners_are_deterministic() {
+        let alpha = planned_for_conflicts("alpha", "alpha", &["fixture/dup"]);
+        let zeta = planned_for_conflicts("zeta", "zeta", &["fixture/dup"]);
+        let forward = detect_conflicts(&[alpha.clone(), zeta.clone()]);
+        let reverse = detect_conflicts(&[zeta, alpha]);
+        assert_eq!(forward, reverse, "member order must not change the report");
+        assert_eq!(forward.len(), 2, "{forward:?}");
+        assert!(
+            forward[0].contains(
+                "tool contribution \"fixture/dup\" is claimed by alpha (local plugin), zeta (local plugin)"
+            ),
+            "{forward:?}"
+        );
+        assert!(
+            forward[1].contains("tool descriptor \"fixture/dup\" is described by"),
+            "{forward:?}"
+        );
+
+        let bundled = PlannedMember {
+            member_name: "fs".to_string(),
+            origin: MemberOrigin::Bundled,
+            id: PluginId::new("eve-fs").expect("static id"),
+            binary: PathBuf::from("/bin/wisp-fs"),
+            args: Vec::new(),
+            manifest: pluginapi::registry::PluginManifest {
+                id: PluginId::new("eve-fs").expect("static id"),
+                contributions: vec![pluginapi::registry::Contribution {
+                    kind: pluginapi::registry::ContributionKind::Tool,
+                    name: "fs/read".to_string(),
+                    models: Vec::new(),
+                }],
+            },
+            descriptors: vec![ToolDescriptor {
+                name: "fs/read".to_string(),
+                description: "read".to_string(),
+                params: pluginapi::approval::ParamSchema {
+                    required: Vec::new(),
+                    optional: Vec::new(),
+                },
+            }],
+        };
+        let collide = planned_for_conflicts("collide", "collide", &["fs/read"]);
+        let mixed = detect_conflicts(&[bundled.clone(), collide.clone()]);
+        let mixed_reverse = detect_conflicts(&[collide, bundled]);
+        assert_eq!(mixed, mixed_reverse);
+        assert!(
+            mixed[0].contains(
+                "tool contribution \"fs/read\" is claimed by collide (local plugin), fs (eve-fs)"
+            ),
+            "{mixed:?}"
+        );
+    }
+
+    #[test]
+    fn descriptor_mismatches_are_conflicts_too() {
+        let mut broken = planned_for_conflicts("broken", "broken", &["fixture/real"]);
+        broken.descriptors = vec![ToolDescriptor {
+            name: "fixture/ghost".to_string(),
+            description: "ghost".to_string(),
+            params: pluginapi::approval::ParamSchema {
+                required: Vec::new(),
+                optional: Vec::new(),
+            },
+        }];
+        let conflicts = detect_conflicts(&[broken]);
+        assert!(
+            conflicts
+                .iter()
+                .any(|line| line.contains("from broken (local plugin) has no tool contribution")),
+            "{conflicts:?}"
+        );
+        assert!(
+            conflicts
+                .iter()
+                .any(|line| line.contains("has no descriptor")),
+            "{conflicts:?}"
+        );
     }
 }

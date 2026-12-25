@@ -994,54 +994,6 @@ pub fn resolve_loadout_binary(binary: &str) -> Option<PathBuf> {
     None
 }
 
-/// Renders the default loadout with resolved binary paths.
-/// `Ok` carries the table when every subprocess member resolves;
-/// `Err` carries the same table with `MISSING` markers for the
-/// caller to report.
-pub fn loadout_report() -> Result<String, String> {
-    let loadout = load_default_loadout()?;
-    let mut missing = 0;
-    let mut out = format!("{} loadout (abi {}):\n", loadout.bundle, loadout.abi);
-    for member in &loadout.members {
-        if member.kind == "library" {
-            out.push_str(&format!(
-                "  {} {} {} (library, linked)\n",
-                member.name, member.crate_name, member.version
-            ));
-            continue;
-        }
-        let binary = member.binary.as_deref().unwrap_or("?");
-        let argv = if member.args.is_empty() {
-            "(none)".to_string()
-        } else {
-            member.args.join(" ")
-        };
-        let calls = member.methods.join(", ");
-        match resolve_loadout_binary(binary) {
-            Some(path) => {
-                out.push_str(&format!(
-                    "  {} {} {} -> {}\n    argv: {argv}; calls: {calls}\n",
-                    member.name,
-                    member.crate_name,
-                    member.version,
-                    path.display()
-                ));
-            }
-            None => {
-                missing += 1;
-                out.push_str(&format!(
-                    "  {} {} {} -> MISSING (expected beside the wisp binary)\n    argv: {argv}; calls: {calls}\n",
-                    member.name, member.crate_name, member.version
-                ));
-            }
-        }
-    }
-    if missing > 0 {
-        return Err(out);
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

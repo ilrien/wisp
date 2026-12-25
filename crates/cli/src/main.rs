@@ -2328,22 +2328,7 @@ fn run_plugin(mut args: impl Iterator<Item = String>) -> ! {
                 }
             }
         }
-        "loadout" => {
-            if args.next().is_some() {
-                usage();
-            }
-            match plugin::loadout_report() {
-                Ok(report) => {
-                    print!("{report}");
-                    std::process::exit(0);
-                }
-                Err(report) => {
-                    eprint!("{report}");
-                    eprintln!("loadout incomplete: ship the member binaries beside wisp");
-                    std::process::exit(1);
-                }
-            }
-        }
+        "loadout" => crate::loadout::run_plugin_loadout(args),
         "add" => run_plugin_store(args, StoreAction::Add),
         "package" => run_plugin_package(args),
         "list" => run_plugin_store(args, StoreAction::List),

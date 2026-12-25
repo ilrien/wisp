@@ -120,6 +120,74 @@ is the first thing that can act on it — "the next session" is the next `wisp`
 invocation or chat, so nothing needs restarting by hand, but a session already
 running keeps the set it started with.
 
+## Effective loadout and local profiles (as shipped)
+
+`wisp plugin loadout` renders the effective composition for the current
+user profile. The first-party bundle lines keep their pinned versions and
+resolved sibling paths; every selected member then states its provenance
+and limits on four lines the CLI explains directly:
+
+- `source`: the embedded `dist/loadout/default.json` bundle, or the local
+  plugin store and installed root.
+- `trust`: linked first-party library, bundled first-party sibling, or
+  enabled in store plus user-allowlisted in `plugins.allow`. Every
+  subprocess member states that it runs with ambient user authority.
+- `capabilities`: tools, providers (with declared models), or hooks from
+  the static ABI manifest; linked crates name their library crate.
+- `compatibility`: bundle/ABI v0, workspace version pin, executable
+  resolution, or static ABI-v0 validation, checksum verification, and
+  entrypoint executability for a local plugin.
+
+`excluded` explains inert members without starting them: enabled store
+plugins missing from the user allowlist show their trust refusal, and
+members outside a local profile show that they were not selected.
+`conflicts` lists every collision in deterministic sorted order
+(plugin ids, contribution kind plus name, duplicate or unmatched tool
+descriptors) with sorted owner labels. `problems` lists deterministic
+preflight refusals. Missing sibling binaries keep the
+`loadout incomplete: ship the member binaries beside wisp` refusal.
+
+A local profile is a bounded JSON file at `WISP_PROFILE_FILE`, or
+`loadout.json` beside the resolved user config file:
+
+```json
+{
+  "profile": "coding-lite",
+  "base": "default",
+  "members": ["core", "fs", "provider", "skills"],
+  "plugins": ["alpha"]
+}
+```
+
+`base` accepts `default` (and the `coding` alias, canonicalized to
+`default`). `members` is an optional subset of the six bundled members;
+omitting it selects all of them. `plugins` is an optional sorted list of
+local plugin names; omitting it selects none. With no profile file the
+legacy composition remains: all six bundled members plus every
+installed, enabled, and user-allowlisted local plugin. A profile selects
+composition only. It cannot grant trust: a selected plugin must still be
+installed, enabled in the store, and present in the user allowlist, or
+the candidate is refused. Linked library crates remain compiled into
+`wisp`; selecting a subset records which bundled members participate in
+the profile's declared composition and spawns only the selected
+subprocess members.
+
+Two verbs manage the active profile without spawning plugin code:
+
+- `wisp plugin loadout preview <file>` resolves the candidate with the
+  same preflight as activation and prints added, removed, and changed
+  bundled members, local plugins, and member signatures. It writes
+  nothing and exits nonzero when the candidate has conflicts or problems.
+- `wisp plugin loadout activate <file>` refuses an invalid candidate
+  before touching disk. A valid candidate's bytes are committed with an
+  exclusive sibling temp file, `0600` creation, file sync, atomic rename,
+  and directory sync. An invalid update leaves the active profile file
+  and its effective catalog unchanged. Activation still does not spawn
+  plugins; the next session activates the composition transactionally
+  through the existing registry and supervisor path. The journal format
+  is unchanged, so a previous session's journal still replays after a
+  profile update.
+
 Store layout, for the operator who has to repair one by hand:
 `<plugins-dir>/<name>/` per plugin, `enabled` (one name per line),
 `.backup/<name>/` (the copy an *upgrade* parks — it survives `open` so a

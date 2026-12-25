@@ -140,6 +140,20 @@ resume context checks, and cancellation coverage from installed binaries.
   [Paid reservations](../design/paid-reservations-v0.md) ·
   [Spend admission](../../crates/cli/src/spend.rs) ·
   [Exec fixtures](../../crates/cli/tests/exec.rs)
+- **RD-33.** The effective loadout is explicit and locally composable.
+  `wisp plugin loadout` names each selected member's source, trust,
+  capabilities, and compatibility, explains excluded trust/selection
+  reasons, and reports conflicts in deterministic sorted order with
+  sorted owners; `/loadout` carries the same member explanations into
+  the session. A local profile file selects bundled members and
+  allowlisted local plugins, `preview` shows the composition and member
+  diff without writing or spawning, and `activate` validates conflicts,
+  trust, binaries, and static ABI-v0 facts before committing the bytes
+  through an exclusive `0600` temp file, sync, and atomic rename. A
+  refused update leaves the active profile and catalog unchanged, and
+  the journal format is untouched so earlier journals still replay.
+  [Loadout contract](../design/plugin-loadout-v0.md#effective-loadout-and-local-profiles-as-shipped) ·
+  [Local plugin fixture](../../crates/cli/tests/local_plugins.rs)
 - **RD-10, RD-11, and RD-12.** Narrow panes retain the connection and send hints
   when completions open. Model shorthand ranks base IDs ahead of tied
   variants, and a single adjacent-letter swap can recover an otherwise

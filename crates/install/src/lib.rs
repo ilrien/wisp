@@ -1140,6 +1140,13 @@ impl PluginInspector {
         acquire_install_lock(&self.dir)
     }
 
+    /// Read-only enabled-name set. A missing `enabled` file is the
+    /// legitimate empty store; an unreadable one is an error rather
+    /// than a silent fallback. Never creates, locks, or writes.
+    pub fn enabled_names(&self) -> Result<BTreeSet<String>, InstallError> {
+        read_enabled_set(&self.dir).map_err(|error| InstallError::Io(error.to_string()))
+    }
+
     /// Read-only status for one installed plugin.
     pub fn status(&self, name: &str) -> Result<PluginStatus, InstallError> {
         let manifest = parse_installed_manifest(&self.dir, name)?;

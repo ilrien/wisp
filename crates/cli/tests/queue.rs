@@ -984,7 +984,7 @@ fn worker_loss_after_a_journaled_side_effect_surfaces_the_effect_and_waits_for_r
                 if index == 0 {
                     let tool_args = r#"{"path":"side-effect.txt","content":"written"}"#;
                     let body = format!(
-                        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call-side\",\"function\":{{\"name\":\"fs/write\",\"arguments\":__ARGS__}}}}]}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n"
+                        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call-side\",\"function\":{{\"name\":\"fs/write\",\"arguments\":__ARGS__}}}}],\"finish_reason\":null}}]}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n"
                     )
                     .replace("__ARGS__", tool_args);
                     let head = format!(

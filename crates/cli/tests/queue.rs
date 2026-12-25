@@ -745,6 +745,10 @@ fn read_queue_http_request(stream: &TcpStream) -> Result<(), String> {
         }
     };
     let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+    eprintln!(
+        "provider request head: {}",
+        headers.lines().next().unwrap_or("")
+    );
     let content_length = headers
         .lines()
         .find_map(|line| line.strip_prefix("content-length:"))

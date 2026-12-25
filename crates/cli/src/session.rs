@@ -43259,6 +43259,7 @@ pub(crate) mod tests {
         let provider = paid_anthropic_provider("claude-sonnet-4", provider::CredentialKind::ApiKey);
         let messages = vec![paid_test_message("hello")];
         let mut chat = session(&dir, Some(provider.clone()));
+        let expected_tools = chat.tool_defs.len() as u64;
         chat.set_spend_limit(SpendLimit::Maximum(1_000_000));
         chat.start_spend_attempt(
             &provider,
@@ -43298,13 +43299,14 @@ pub(crate) mod tests {
         assert_eq!(tariff.cache_write_per_million_micro, 6_000_000);
         assert_eq!(tariff.output_token_ceiling, 4096);
         assert_eq!(*message_count, 1);
-        assert_eq!(*tools, 0);
+        assert_eq!(*tools, expected_tools);
         assert_eq!(thinking, "off");
         assert_eq!(
             tariff.input_token_ceiling,
             *wire_bytes
                 + provider::PAID_REQUEST_OVERHEAD_TOKENS
                 + provider::PAID_MESSAGE_OVERHEAD_TOKENS
+                + expected_tools * provider::PAID_TOOL_OVERHEAD_TOKENS
         );
         let static_rates = provider::static_rates("claude-sonnet-4").expect("static rates");
         assert_eq!(

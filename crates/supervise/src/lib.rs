@@ -42,6 +42,10 @@ const GRACE_POLL_STEP: Duration = Duration::from_millis(1);
 /// frame and group-kill its own in-flight descendants, short enough
 /// that a stop still settles promptly.
 const CANCEL_NOTIFY_GRACE: Duration = Duration::from_millis(500);
+/// Newest bytes of the captured stderr ring shown in `Display`: the
+/// ring stays bounded by `SuperviseConfig::stderr_cap_bytes`, and the
+/// rendered line stays bounded too.
+const DISPLAY_STDERR_TAIL_BYTES: usize = 512;
 /// Response-wait poll step: short enough that the caller can repaint
 /// and read the keyboard between polls, long enough that a chatty
 /// child does not spin the loop. The cadence Pi's loader ticks at,
@@ -230,6 +234,110 @@ pub enum SuperviseError {
     },
 }
 
+impl SuperviseError {
+    /// Lifecycle stage this failure stopped at: spawn/handshake, an
+    /// in-flight call, or the restart budget. Hosts render the member
+    /// (the plugin id) and this stage in their lifecycle diagnostics.
+    pub fn stage(&self) -> SuperviseStage {
+        match self {
+            Self::AbsolutePathRequired { .. }
+            | Self::SpawnFailed { .. }
+            | Self::AlreadyRunning { .. }
+            | Self::HandshakeTimeout { .. }
+            | Self::HandshakeRejected { .. }
+            | Self::ExitedDuringHandshake { .. } => SuperviseStage::Handshake,
+            Self::UnknownPlugin { .. }
+            | Self::MalformedOutput { .. }
+            | Self::CallTimeout { .. }
+            | Self::CallCancelled { .. }
+            | Self::ExitedDuringCall { .. }
+            | Self::CallOutputLimit { .. }
+            | Self::InvalidCall { .. }
+            | Self::CallIo { .. } => SuperviseStage::Call,
+            Self::RestartBudgetExhausted { .. } => SuperviseStage::Restart,
+        }
+    }
+
+    /// Stable variant name for diagnostics and transport heads that
+    /// must pin the exact failure kind without relying on prose.
+    pub fn variant(&self) -> &'static str {
+        match self {
+            Self::AbsolutePathRequired { .. } => "AbsolutePathRequired",
+            Self::SpawnFailed { .. } => "SpawnFailed",
+            Self::AlreadyRunning { .. } => "AlreadyRunning",
+            Self::UnknownPlugin { .. } => "UnknownPlugin",
+            Self::HandshakeTimeout { .. } => "HandshakeTimeout",
+            Self::HandshakeRejected { .. } => "HandshakeRejected",
+            Self::ExitedDuringHandshake { .. } => "ExitedDuringHandshake",
+            Self::MalformedOutput { .. } => "MalformedOutput",
+            Self::CallTimeout { .. } => "CallTimeout",
+            Self::CallCancelled { .. } => "CallCancelled",
+            Self::ExitedDuringCall { .. } => "ExitedDuringCall",
+            Self::CallOutputLimit { .. } => "CallOutputLimit",
+            Self::InvalidCall { .. } => "InvalidCall",
+            Self::CallIo { .. } => "CallIo",
+            Self::RestartBudgetExhausted { .. } => "RestartBudgetExhausted",
+        }
+    }
+}
+
+/// The supervision phase a [`SuperviseError`] stopped at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuperviseStage {
+    /// Spawn or the protocol handshake before the child is registered.
+    Handshake,
+    /// One supervised call after a healthy handshake.
+    Call,
+    /// A [`Supervisor::spawn_supervised`] restart budget was spent.
+    Restart,
+}
+
+impl SuperviseStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Handshake => "handshake",
+            Self::Call => "call",
+            Self::Restart => "restart",
+        }
+    }
+}
+
+impl core::fmt::Display for SuperviseStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Render at most the newest [`DISPLAY_STDERR_TAIL_BYTES`] bytes of the
+/// captured stderr ring as one flattened line. The ring itself stays
+/// bounded by [`SuperviseConfig::stderr_cap_bytes`]; this excerpt keeps
+/// a rendered error line bounded too.
+fn stderr_tail_suffix(stderr: &[u8]) -> String {
+    if stderr.is_empty() {
+        return String::new();
+    }
+    let start = stderr.len().saturating_sub(DISPLAY_STDERR_TAIL_BYTES);
+    let tail = String::from_utf8_lossy(&stderr[start..]);
+    let mut flattened = String::with_capacity(tail.len());
+    for character in tail.chars() {
+        if character.is_control() {
+            if !flattened.ends_with(' ') {
+                flattened.push(' ');
+            }
+        } else if character == ' ' && flattened.ends_with(' ') {
+            continue;
+        } else {
+            flattened.push(character);
+        }
+    }
+    let text = flattened.trim();
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!(" (stderr tail: {text})")
+    }
+}
+
 impl core::fmt::Display for SuperviseError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -249,41 +357,89 @@ impl core::fmt::Display for SuperviseError {
             Self::UnknownPlugin { plugin } => {
                 write!(f, "plugin {plugin}: no supervised child")
             }
-            Self::HandshakeTimeout { plugin, after, .. } => {
-                write!(f, "plugin {plugin}: handshake timed out after {after:?}")
-            }
-            Self::HandshakeRejected { plugin, reason, .. } => {
-                write!(f, "plugin {plugin}: handshake rejected: {reason}")
-            }
-            Self::ExitedDuringHandshake { plugin, status, .. } => {
+            Self::HandshakeTimeout {
+                plugin,
+                after,
+                stderr,
+            } => {
                 write!(
                     f,
-                    "plugin {plugin}: exited during handshake: {}",
-                    exit_text(*status)
+                    "plugin {plugin}: handshake timed out after {after:?}{}",
+                    stderr_tail_suffix(stderr)
                 )
             }
-            Self::MalformedOutput { plugin, reason, .. } => {
-                write!(f, "plugin {plugin}: malformed output: {reason}")
+            Self::HandshakeRejected {
+                plugin,
+                reason,
+                stderr,
+            } => {
+                write!(
+                    f,
+                    "plugin {plugin}: handshake rejected: {reason}{}",
+                    stderr_tail_suffix(stderr)
+                )
+            }
+            Self::ExitedDuringHandshake {
+                plugin,
+                status,
+                stderr,
+            } => {
+                write!(
+                    f,
+                    "plugin {plugin}: exited during handshake: {}{}",
+                    exit_text(*status),
+                    stderr_tail_suffix(stderr)
+                )
+            }
+            Self::MalformedOutput {
+                plugin,
+                reason,
+                stderr,
+            } => {
+                write!(
+                    f,
+                    "plugin {plugin}: malformed output: {reason}{}",
+                    stderr_tail_suffix(stderr)
+                )
             }
             Self::CallTimeout {
-                plugin, id, after, ..
-            } => {
-                write!(f, "plugin {plugin}: call {id:?} timed out after {after:?}")
-            }
-            Self::CallCancelled { plugin, id, .. } => {
-                write!(f, "plugin {plugin}: call {id:?} was cancelled")
-            }
-            Self::ExitedDuringCall {
-                plugin, id, status, ..
+                plugin,
+                id,
+                after,
+                stderr,
             } => {
                 write!(
                     f,
-                    "plugin {plugin}: call {id:?} lost its child: {}",
-                    exit_text(*status)
+                    "plugin {plugin}: call {id:?} timed out after {after:?}{}",
+                    stderr_tail_suffix(stderr)
                 )
             }
-            Self::CallOutputLimit { plugin, id, .. } => {
-                write!(f, "plugin {plugin}: call {id:?} exceeded the output budget")
+            Self::CallCancelled { plugin, id, stderr } => {
+                write!(
+                    f,
+                    "plugin {plugin}: call {id:?} was cancelled{}",
+                    stderr_tail_suffix(stderr)
+                )
+            }
+            Self::ExitedDuringCall {
+                plugin,
+                id,
+                status,
+                stderr,
+            } => {
+                write!(
+                    f,
+                    "plugin {plugin}: call {id:?} lost its child: {}{}",
+                    exit_text(*status),
+                    stderr_tail_suffix(stderr)
+                )
+            }
+            Self::CallOutputLimit { plugin, id, stderr } => {
+                write!(
+                    f,
+                    "plugin {plugin}: call {id:?} exceeded the output budget{}",
+                    stderr_tail_suffix(stderr)
+                )
             }
             Self::InvalidCall { plugin, reason } => {
                 write!(f, "plugin {plugin}: invalid call: {reason}")
@@ -1944,5 +2100,77 @@ mod tests {
             stderr: Vec::new(),
         };
         assert!(error.to_string().starts_with("plugin p-x:"));
+        assert_eq!(error.stage(), SuperviseStage::Call);
+        assert_eq!(error.variant(), "CallTimeout");
+    }
+
+    #[test]
+    fn stderr_tail_display_is_bounded_flattened_and_last_n() {
+        let id = PluginId::new("p-tail").unwrap();
+        let quiet = SuperviseError::ExitedDuringHandshake {
+            plugin: id.clone(),
+            status: Some(9),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            quiet.to_string(),
+            "plugin p-tail: exited during handshake: exit code 9"
+        );
+        assert_eq!(quiet.stage(), SuperviseStage::Handshake);
+
+        let noisy = SuperviseError::ExitedDuringHandshake {
+            plugin: id.clone(),
+            status: Some(9),
+            stderr: b"first line\r\nsecond\tline\x1b[0m\n".to_vec(),
+        };
+        let rendered = noisy.to_string();
+        assert!(
+            rendered.contains("(stderr tail: first line second line [0m)"),
+            "control bytes flatten to spaces: {rendered}"
+        );
+        assert!(!rendered.contains('\n'), "one line: {rendered}");
+
+        let mut flood = vec![b'x'; 4096];
+        flood.extend_from_slice(b"NEWEST");
+        let long = SuperviseError::CallTimeout {
+            plugin: id,
+            id: "c-1".to_string(),
+            after: Duration::from_millis(5),
+            stderr: flood,
+        };
+        let rendered = long.to_string();
+        assert!(
+            rendered.ends_with("NEWEST)"),
+            "keeps the newest bytes: {rendered}"
+        );
+        assert!(
+            rendered.len() < 512 + 128,
+            "rendered excerpt stays bounded: {} bytes",
+            rendered.len()
+        );
+        assert_eq!(long.variant(), "CallTimeout");
+    }
+
+    #[test]
+    fn restart_budget_names_the_restart_stage_and_member() {
+        let id = PluginId::new("p-flap").unwrap();
+        let error = SuperviseError::RestartBudgetExhausted {
+            plugin: id.clone(),
+            attempts: 3,
+            last: Box::new(SuperviseError::ExitedDuringHandshake {
+                plugin: id,
+                status: Some(3),
+                stderr: b"flap\n".to_vec(),
+            }),
+        };
+        assert_eq!(error.stage(), SuperviseStage::Restart);
+        assert_eq!(error.variant(), "RestartBudgetExhausted");
+        let rendered = error.to_string();
+        assert!(rendered.starts_with("plugin p-flap:"), "{rendered}");
+        assert!(
+            rendered.contains("restart budget exhausted after 3 attempts"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("(stderr tail: flap)"), "{rendered}");
     }
 }

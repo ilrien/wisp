@@ -309,7 +309,11 @@ impl<'a> SubprocessProvider<'a> {
                 });
             }
             Err(error) => {
-                return Err(DriverError::Transport(head(&format!("{error:?}"))));
+                return Err(DriverError::Transport(head(&format!(
+                    "{} ({})",
+                    error,
+                    error.variant()
+                ))));
             }
         };
         match wire::parse_request_ack(&bytes) {
@@ -370,7 +374,11 @@ impl<'a> SubprocessProvider<'a> {
                 });
             }
             Err(error) => {
-                return Err(DriverError::Transport(head(&format!("{error:?}"))));
+                return Err(DriverError::Transport(head(&format!(
+                    "{} ({})",
+                    error,
+                    error.variant()
+                ))));
             }
         };
         let event =

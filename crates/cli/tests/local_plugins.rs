@@ -584,6 +584,11 @@ fn local_profile_explains_composition_previews_activates_and_preserves_catalog_a
     // The active composition drives a real loopback tool call and
     // leaves a durable journal that later profile updates must not
     // break.
+    fs::write(
+        temp.path().join("catalog-mock.json"),
+        br#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .unwrap();
     let (base_url, requests, server) = start_provider(vec![
         tool_response("fixture/echo"),
         text_response("profile follow-up done"),

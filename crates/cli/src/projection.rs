@@ -161,7 +161,7 @@ fn replay_admission_args(payload: &[u8]) -> Option<&[u8]> {
 /// has to recognise an older echo by its shape — the prefix and this
 /// tail together are what say "this line is a fallback, not a model's
 /// answer".
-const ECHO_TAIL: &str = "(run `wisp login` for live chat)";
+pub(crate) const ECHO_TAIL: &str = "(run `wisp login` for live chat)";
 
 /// The provider's envelope, stripped out of a replayed turn.
 ///

@@ -9220,7 +9220,7 @@ impl ChatSession {
                 if self.offline_mode == OfflineMode::Demo {
                     format!("demo: echo: {request} (no model called)")
                 } else {
-                    format!("echo: {request} {ECHO_TAIL}")
+                    format!("echo: {request} {}", crate::projection::ECHO_TAIL)
                 },
                 None,
                 Vec::new(),

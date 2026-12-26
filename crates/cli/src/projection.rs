@@ -776,7 +776,11 @@ mod tests {
             .any(|call| call.name == "fs/read" && call.status == ToolStatus::Done));
         assert!(calls
             .iter()
-            .any(|call| call.name == "bash/run" && call.status == ToolStatus::Failed));
+            .any(|call| call.name == "bash/run" && call.status == ToolStatus::Pending));
+        assert!(view
+            .tools()
+            .iter()
+            .any(|tool| tool.name == "bash/run" && tool.status == ToolStatus::Failed));
         assert_eq!(view.approvals().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -8584,14 +8584,6 @@ impl ChatSession {
         }
     }
 
-    /// Active instruction, memory, agent and loadout sources named in
-    /// the capability state message; each also has its own report
-    /// command (`/docs`, `/memory`, `/agents`, `/loadout`). Attachments
-    /// are reported per turn as they are included.
-    fn active_context_sources(&self) -> String {
-        self.capability_view().sources_line()
-    }
-
     /// The current capability state a resumed, forked, or compacted
     /// conversation needs ahead of its earlier history, so assistant
     /// claims made under an older policy or toolset do not stand alone.
@@ -23066,7 +23058,7 @@ pub(crate) mod tests {
         chat.loadout_status.profile_source = "/tmp/loadout.json".to_string();
         chat.loadout_status.excluded =
             vec!["bash: bundled member not selected by local profile".to_string()];
-        let sources = chat.active_context_sources();
+        let sources = chat.capability_view().sources_line();
         assert!(sources.contains("loadout=coding-lite"), "{sources}");
         let mark = system_lines(&chat).len();
         type_line(&mut chat, "/loadout");

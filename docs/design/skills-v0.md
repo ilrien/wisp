@@ -117,6 +117,16 @@ wisp skills install ./my-skill .wisp-chat/skills
 wisp skills list .wisp-chat/skills
 ```
 
+`wisp skills install <local-dir>` and `wisp skills run <skill> <tool>`
+default to `.wisp-chat/skills` under the current project directory.
+`wisp skills list` with no explicit root uses the same default; on a
+fresh project where that directory does not exist it prints a hint
+naming the default root and `wisp skills install <local-dir>` to
+stderr, exits 0, and creates nothing. An explicitly named missing root
+still fails discovery as a typo refusal instead of reading as an empty
+catalog
+(`default_skills_list_is_usable_on_a_fresh_project_and_explicit_missing_refuses`).
+
 Installation does not execute resource files. A host can call
 `SkillCatalog::build_tool_catalog`: the catalog is activated as the inert
 `skills` registry owner and the qualified descriptors are passed through

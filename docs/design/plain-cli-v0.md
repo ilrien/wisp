@@ -353,6 +353,12 @@ as memory on future turns. Wisp refreshes memory from disk for each listing and
 before building provider context. Two sessions share the same IDs
 and committed changes. If a writer is busy, retry the command.
 
+`/remember` and `/memory` name the resolved log path in their replies,
+including when `WISP_CHAT_MEMORY_DIR` moves it. `/memory` prints the
+source after the active facts, and `/memory forget <id>` reports the
+tombstone in that source and says later turns no longer receive the
+fact while earlier add records stay in the log.
+
 The project log is `.wisp-chat/memory/facts.log`. It retains complete
 add records and tombstones, so forgotten text remains in earlier log
 records. Each transaction atomically extends the committed prefix and
@@ -385,6 +391,13 @@ session's approval gate both enforce the restriction. Session grants,
 operator policy and sandbox checks still apply. The directive does
 not change subprocess privileges.
 
+`/init` scaffolds the default project surfaces without overwriting
+anything: it writes `AGENTS.md` and `.wisp-chat/agents/reviewer.md`
+with exclusive create, reports each file written or kept (existing
+files stay byte-identical), and reloads project resources so `/agents`
+lists the reviewer and `/agents reviewer` selects it in the same
+session.
+
 The selected profile lives in the active session. `/agents off`, a
 new or resumed session, or `/trust never` clears it. Catalog refresh
 and checkpoint restoration within the active session reapply it. A
@@ -395,6 +408,36 @@ followed by one tool name per line in sorted order. An empty allowlist
 has only the agent line. The marker's `scope` field encodes the event's
 sequence in hexadecimal. Old markers and unrestricted agents omit it.
 
+
+## Usable defaults
+
+A fresh checkout has working defaults without extra setup:
+
+- `wisp skills list` with no explicit root uses `.wisp-chat/skills`; on
+  a fresh project where that directory does not exist it prints a hint
+  naming the default root and `wisp skills install <local-dir>`, exits
+  0, and creates nothing. An explicitly named missing root still fails
+  discovery.
+- `/loadout` names the active local profile, its source, excluded
+  members, and per-member explanations; the status strip, `/doctor`,
+  `/session`, and capability state use the same profile label.
+- `/init` scaffolds `AGENTS.md` and the reviewer agent once and reloads
+  project resources so `/agents` sees them immediately; `/memory` and
+  `/remember` name the resolved facts log and `/memory forget`
+  tombstones without rewriting earlier records.
+- A fan-out worker inherits the parent's environment, credentials,
+  active profile selection, and loadout tools, gets a fresh brief in its
+  own session root, and never inherits the parent transcript, selected
+  agent, or parent memory. With `--worktrees` it works in a clean
+  checkout of committed files on its own branch; ignored `.wisp-chat`
+  memory and agents are not copied there.
+
+Subprocess members and workers still run with the user's ambient
+authority: defaults choose a usable composition and clear reporting,
+not a sandbox. The worker boundary and the isolated review fan-out
+walkthrough are specified in
+[`subagent-fanout-v0.md`](subagent-fanout-v0.md#what-a-worker-inherits-as-shipped)
+and [`worktree-v0.md`](worktree-v0.md#where-the-session-comes-in).
 
 ## Resumed context and capability state
 

@@ -178,6 +178,37 @@ resume context checks, and cancellation coverage from installed binaries.
   [Lifecycle diagnostics](../design/plugin-loadout-v0.md#lifecycle-diagnostics-as-shipped) ·
   [Local plugin fixtures](../../crates/cli/tests/local_plugins.rs) ·
   [Supervision contract](../design/subprocess-supervision-v0.md)
+- **RD-36.** Defaults are usable without configuration and reported where
+  they take effect. `wisp plugin loadout` and session `/loadout` name
+  each local profile's selected members, excluded members, source, and
+  each linked crate's role (journal/turn loop/context budget/approval
+  primitives for `corelib`, adapter/catalog/wire shapes for `provider`,
+  local `SKILL.md` catalog and script runner for `skills`), and the
+  status strip, `/doctor`, `/session`, and capability state carry the
+  active profile label instead of the bundle alias. `/init` writes an
+  `AGENTS.md` stub and `.wisp-chat/agents/reviewer.md` with exclusive
+  create, keeps existing files byte-identical, and reloads project
+  resources so `/agents` sees the reviewer in the same session.
+  `/remember`, `/memory`, and `/memory forget` name the resolved facts
+  log; forgetting tombstones the fact so later turns stop receiving it
+  while earlier add records remain. A fresh project's `wisp skills list`
+  with no explicit root prints the default-root hint and exits 0 without
+  creating `.wisp-chat/skills`, while an explicit missing root still
+  refuses. A two-worker isolated review fan-out drives the shipped
+  binary: each worker moves into `<repo>-worktrees/<worker-id>` on
+  branch `wisp/<worker-id>`, writes and commits its own file, inherits
+  the active profile's tools and committed project docs, and does not
+  see the parent transcript, selected agent, or untracked parent memory;
+  the handoff records bounded results, `/fanout review` sends only
+  recorded evidence to a tool-free fresh provider request, `wisp worktree
+  merge` fast-forwards one worker branch into a clean main tree, and
+  SIGINT during a review cancels it into `Failed(stage=review)` while
+  keeping the completed worker result readable.
+  [Usable defaults](../design/plain-cli-v0.md#usable-defaults) ·
+  [Loadout contract](../design/plugin-loadout-v0.md#effective-loadout-and-local-profiles-as-shipped) ·
+  [Worker inheritance](../design/subagent-fanout-v0.md#what-a-worker-inherits-as-shipped) ·
+  [Usable-defaults fixture](../../crates/cli/tests/usable_defaults.rs) ·
+  [Skills fixture](../../crates/cli/tests/skills.rs)
 - **RD-10, RD-11, and RD-12.** Narrow panes retain the connection and send hints
   when completions open. Model shorthand ranks base IDs ahead of tied
   variants, and a single adjacent-letter swap can recover an otherwise

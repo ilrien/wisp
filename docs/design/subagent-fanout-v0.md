@@ -130,6 +130,53 @@ is `wisp worker --session-root <dir> --session <id>`, which:
 `WISP_WORKER_PROGRAM` points the fan-out at a different worker
 implementation. It is a path, never a search.
 
+## What a worker inherits (as shipped)
+
+The shipped `wisp worker` is a subprocess with the user's ambient
+authority, so "inherits" means process inheritance plus its brief, not
+a copied transcript:
+
+- **Fresh request data.** The worker gets only its brief — the parent's
+  bounded `context` ahead of the `task`, in one `subagent/run` call.
+  The parent transcript, the parent's selected `/agents` brief, and
+  parent session memory are not forwarded.
+- **Inherited process context.** The worker keeps the parent's
+  environment (including config, trust, credentials, and the active
+  local profile selection such as `WISP_PROFILE_FILE`), provider
+  selection, and loadout composition, so its selected loadout members
+  and contributed tools follow the same active profile as the parent.
+  Its system prompt still loads project docs from its own working
+  directory.
+- **Own session root.** Each worker journals under
+  `<parent-root>/workers/<worker-id>`; its child handoff journal lives
+  under `<parent-root>/handoffs/children/<worker-id>` and carries the
+  parent-written `ChildStarted` depth stamp.
+- **Working directory.** Without `--worktrees`, every worker shares the
+  parent's working directory and therefore the same project files,
+  `.wisp-chat` memory, and agents. With `--worktrees`, the worker moves
+  into `<repo>-worktrees/<worker-id>` on branch `wisp/<worker-id>`
+  before its session opens. That tree is a clean checkout of committed
+  files: committed `AGENTS.md` is visible, while ignored/untracked
+  `.wisp-chat` memory and agents are not copied into it unless the
+  inherited `WISP_CHAT_MEMORY_DIR` or `WISP_CHAT_AGENTS_DIR` points
+  elsewhere. Worktree isolation removes repository contention, not
+  authority.
+
+## Reviewing a completed worker
+
+`/fanout review <worker> <criteria...>` reads a completed handoff and
+sends one fresh, tool-free provider request: a system instruction plus
+a user message carrying only the worker id, recorded task, output,
+summary, and criteria as JSON evidence. The reviewer returns one JSON
+object with `approved` (boolean) and a nonempty `summary`; nothing from
+the parent transcript, project docs, selected agent, or parent memory
+rides that request. The handoff journal records `ReviewStarted` and
+either `ReviewCompleted` or `Failed(stage=review)`, keeping the
+worker's `ChildCompleted` result intact. In `wisp exec`, SIGINT while
+the review request is in flight cancels the provider stream, journals
+`Failed(stage=review)` with a cancelled reason, exits nonzero, and
+leaves the completed worker result readable and the review retryable.
+
 ## Outcomes a reader can see
 
 | journaled state | meaning |
@@ -249,6 +296,18 @@ Every claim below names the fixture that carries it.
   (`a_session_fan_out_journals_a_terminal_for_every_worker`), and a
   refused request that starts nothing
   (`a_session_fan_out_refuses_a_bad_request_before_any_worker`).
+- `crates/cli/tests/usable_defaults.rs` — usable defaults and the
+  isolated review fan-out through the shipped binary:
+  `isolated_review_fan_out_inherits_the_profile_and_hands_off_bounded_results`
+  runs two `--worktrees` workers that write and commit in their own trees,
+  asserts the tool-free review request carries only recorded evidence,
+  merges one worker branch into a clean main tree, and checks the fresh
+  brief/inheritance boundary; `worker_brief_carries_fresh_context_ahead_of_task_and_inherits_the_active_profile`
+  pins fresh context before task under an active profile's tool
+  selection; and
+  `cancelling_a_review_keeps_the_worker_result_and_journals_the_failed_review`
+  sends SIGINT during a stalled review request and verifies the worker
+  stays `completed` while the review settles `Failed(stage=review)`.
 - The retired workbench's `workers` route contract and page renderer
   (`crates/wisp-web/src/lib.rs`, removed per
   `docs/design/web-retirement.md`) — historical; the fan-out mechanism

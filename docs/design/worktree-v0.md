@@ -102,6 +102,16 @@ has nothing to do with the worker's work.
 The same flag is available inside a session: `/fanout <workers>
 --worktrees <task>`.
 
+Each worktree is a clean checkout of the repository's committed tree on
+branch `wisp/<name>`. A worker in it sees committed project docs such as
+`AGENTS.md`, while ignored `.wisp-chat` memory and agents are not copied
+into the tree; it still inherits the parent's environment, credentials,
+and active local profile selection. `wisp worktree merge --project <repo>
+--name <name>` fast-forwards a worker's committed branch into the main
+tree while the repository is clean. The worker inheritance boundary is
+specified in
+[`subagent-fanout-v0.md`](subagent-fanout-v0.md#what-a-worker-inherits-as-shipped).
+
 ## What it is not
 
 - **Not a plugin method.** `wisp-git` serves three read-only verbs to

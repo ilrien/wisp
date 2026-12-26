@@ -193,7 +193,11 @@ and limits on four lines the CLI explains directly:
   enabled in store plus user-allowlisted in `plugins.allow`. Every
   subprocess member states that it runs with ambient user authority.
 - `capabilities`: tools, providers (with declared models), or hooks from
-  the static ABI manifest; linked crates name their library crate.
+  the static ABI manifest; linked crates name their role alongside the
+  crate — `corelib` (journal, turn loop, context budget, and approval
+  primitives), `provider` (provider adapters, model catalog, and wire
+  shapes), and `skills` (local `SKILL.md` catalog and script runner
+  (`wisp skills`)).
 - `compatibility`: bundle/ABI v0, workspace version pin, executable
   resolution, or static ABI-v0 validation, checksum verification, and
   entrypoint executability for a local plugin.
@@ -206,6 +210,14 @@ members outside a local profile show that they were not selected.
 descriptors) with sorted owner labels. `problems` lists deterministic
 preflight refusals. Missing sibling binaries keep the
 `loadout incomplete: ship the member binaries beside wisp` refusal.
+
+Inside a session, `/loadout` renders the same composition as one
+scriptable reply: the effective profile label, its source, every
+excluded member, and one explanation line per active member (source,
+trust, capabilities, compatibility). The status strip, `/doctor`,
+`/session`, and the capability state's `loadout=` field name the active
+local profile's label instead of the bundle alias, so an active
+`coding-lite` composition is never reported as `coding`.
 
 A local profile is a bounded JSON file at `WISP_PROFILE_FILE`, or
 `loadout.json` beside the resolved user config file:

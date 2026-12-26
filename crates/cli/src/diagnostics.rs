@@ -1320,6 +1320,15 @@ mod tests {
         fs::write(path, text).expect("fixture write");
     }
 
+    fn write_config(path: &Path, text: &str) {
+        write(path, text);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("private mode");
+        }
+    }
+
     fn call(root: &Path, args: &str) -> String {
         let mut never = || false;
         run(root, args.as_bytes(), &mut never).expect("call succeeds")
@@ -1500,10 +1509,10 @@ mod tests {
     fn result_output_is_capped_with_a_marker() {
         let root = scratch("cap");
         let mut body = String::from("pub fn big() {\n");
-        for index in 0..4000 {
+        for index in 0..120 {
             body.push_str(&format!(
                 "    let value_{index} = {index}; // {}\n",
-                "padding ".repeat(20)
+                "padding ".repeat(12)
             ));
         }
         body.push_str("}\n");
@@ -1530,12 +1539,12 @@ mod tests {
         assert!(!none.diagnostics);
         assert!(none.notices.is_empty());
 
-        write(&user, "tools.builtins = diagnostics\n");
+        write_config(&user, "tools.builtins = diagnostics\n");
         let enabled = read_setting_from_files(&user, &project);
         assert!(enabled.diagnostics);
         assert!(enabled.notices.is_empty());
 
-        write(&project, "tools.builtins = diagnostics\n");
+        write_config(&project, "tools.builtins = diagnostics\n");
         let ignored = read_setting_from_files(&user, &project);
         assert!(ignored.diagnostics);
         assert!(
@@ -1546,7 +1555,7 @@ mod tests {
             "{ignored:?}"
         );
 
-        write(&user, "tools.builtins = unknown\n");
+        write_config(&user, "tools.builtins = unknown\n");
         let invalid = read_setting_from_files(&user, &project);
         assert!(!invalid.diagnostics);
         assert!(

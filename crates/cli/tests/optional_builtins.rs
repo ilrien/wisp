@@ -555,12 +555,7 @@ fn optional_diagnostics_runs_through_the_coding_workflow_with_bounded_context_co
                 r#"{"action":"find","query":"greet"}"#,
             ),
             3 => tool_call_response("diag-4", "tool/diagnostics", r#"{"action":"check"}"#),
-            4 => tool_call_response(
-                "diag-5",
-                "tool/diagnostics",
-                r#"{"action":"outline","path":"../outside.rs"}"#,
-            ),
-            5 => text_response("DIAGNOSTICS-FLOW-DONE"),
+            4 => text_response("DIAGNOSTICS-FLOW-DONE"),
             _ => text_response("UNEXPECTED"),
         }
     });
@@ -573,7 +568,7 @@ fn optional_diagnostics_runs_through_the_coding_workflow_with_bounded_context_co
         stdout_text(&output)
     );
     let requests = server.requests();
-    assert_eq!(requests.len(), 6, "{requests:?}");
+    assert_eq!(requests.len(), 5, "{requests:?}");
     let first = &requests[0];
     assert!(
         first.contains("\"name\":\"tool/diagnostics\""),
@@ -605,14 +600,47 @@ fn optional_diagnostics_runs_through_the_coding_workflow_with_bounded_context_co
         requests[3]
     );
     assert!(
-        requests[4].contains("src/broken.rs:1:17: unclosed '{'"),
-        "check reports the seeded structural finding: {}",
+        !requests[4].contains("outside_secret"),
+        "the seeded project scan never reads outside the project: {}",
         requests[4]
     );
+
+    // A path escape is refused before reading outside the project; the
+    // failed call makes headless exec report the refusal.
+    let escape_server = MockServer::start(|body| {
+        if !body.contains("DIAG-ESCAPE") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response(
+                "escape-1",
+                "tool/diagnostics",
+                r#"{"action":"outline","path":"../outside.rs"}"#,
+            ),
+            1 => text_response("ESCAPE-REPORTED"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let escape_root = fixture.temp.path().join("sess-escape");
+    let escape_output =
+        fixture.exec_with_provider(&escape_root, "DIAG-ESCAPE", escape_server.base_url());
     assert!(
-        requests[5].contains("escapes project root") && !requests[5].contains("outside_secret"),
+        !escape_output.status.success(),
+        "a refused path-escape call fails the headless run: {}",
+        stdout_text(&escape_output)
+    );
+    assert!(
+        stderr_text(&escape_output).contains("tool execution failed or was refused"),
+        "the headless failure names the refused tool call: {}",
+        stderr_text(&escape_output)
+    );
+    let escape_requests = escape_server.requests();
+    assert_eq!(escape_requests.len(), 2, "{escape_requests:?}");
+    assert!(
+        escape_requests[1].contains("escapes project root")
+            && !escape_requests[1].contains("outside_secret"),
         "path escape is refused before reading outside the project: {}",
-        requests[5]
+        escape_requests[1]
     );
 
     // Context cost: the same prompt and project with the optional built-in

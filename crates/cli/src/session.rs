@@ -11937,16 +11937,17 @@ impl ChatSession {
                     ));
                     return;
                 }
-                self.view.push_system(&format!(
+                let mut lines = vec![format!(
                     "memory: {} fact{}",
                     facts.len(),
                     if facts.len() == 1 { "" } else { "s" }
-                ));
+                )];
                 for fact in &facts {
-                    self.view
-                        .push_system(&format!("#{}: {}", fact.seq, fact.text));
+                    lines.push(format!("#{}: {}", fact.seq, fact.text));
                 }
-                self.view.push_system(&format!("source: {source}"));
+                lines.push(format!("source: {source}"));
+                self.view
+                    .push_system(&crate::plain::printable(&lines.join("\n")));
             }
             ["forget", seq] => {
                 let Ok(seq) = seq.parse::<u64>() else {

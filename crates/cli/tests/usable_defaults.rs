@@ -588,7 +588,7 @@ fn profile_report_shows_member_contributions_and_session_loadout_names_the_profi
     assert_success("wisp exec /loadout", &output);
     let text = stdout_text(&output);
     assert!(
-        text.contains("loadout team-default: ABI v0; members=core, fs, provider, skills; tools="),
+        text.contains("loadout team-default: ABI v0; members=core,fs,provider,skills; tools="),
         "{text}"
     );
     assert!(text.contains("fs/read"), "{text}");
@@ -636,7 +636,7 @@ fn profile_report_shows_member_contributions_and_session_loadout_names_the_profi
 fn init_and_agents_defaults_work_through_the_shipped_binary() {
     ensure_loadout_binaries();
     let fixture = Fixture::new("init");
-    let session_root = fixture.temp.path().join("session");
+    let session_root = fixture.project.join(".wisp-chat");
     let init = fixture.exec(&session_root, "/init");
     assert_success("/init", &init);
     let first = stdout_text(&init);
@@ -1136,6 +1136,7 @@ fn worker_brief_carries_fresh_context_ahead_of_task_and_inherits_the_active_prof
         Reply::Text(text_response("UNROUTED-WORKER-REQUEST"))
     });
     let worker_root = fixture.temp.path().join("worker-w1-1");
+    fs::create_dir_all(&worker_root).expect("worker root");
     let mut command = fixture.command();
     with_mock_provider(&mut command, server.base_url());
     command.env("WISP_PROFILE_FILE", &profile);

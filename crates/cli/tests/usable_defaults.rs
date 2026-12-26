@@ -942,9 +942,9 @@ fn isolated_review_fan_out_inherits_the_profile_and_hands_off_bounded_results() 
         assert!(body.contains("\"name\":\"fs/read\""), "{body}");
         assert!(body.contains("\"name\":\"bash/run\""), "{body}");
     }
-    for (marker, expected) in [
-        ("WRITE-NOTES w1", "WORKER-w1-DONE"),
-        ("WRITE-NOTES w2", "WORKER-w2-DONE"),
+    for (marker, call_id) in [
+        ("WRITE-NOTES w1", "call-write-w1"),
+        ("WRITE-NOTES w2", "call-write-w2"),
     ] {
         let first = worker_bodies
             .iter()
@@ -955,7 +955,10 @@ fn isolated_review_fan_out_inherits_the_profile_and_hands_off_bounded_results() 
             .iter()
             .find(|body| body.contains(marker) && body.contains("\"role\":\"tool\""))
             .unwrap_or_else(|| panic!("{marker} follow-up request recorded"));
-        assert!(follow_up.contains(expected), "{follow_up}");
+        assert!(
+            follow_up.contains(&format!("\"tool_call_id\":\"{call_id}\"")),
+            "{follow_up}"
+        );
     }
 
     let status = git(

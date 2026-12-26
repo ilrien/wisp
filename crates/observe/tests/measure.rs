@@ -196,6 +196,27 @@ fn session_storage_refuses_foreign_files() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+#[test]
+fn session_storage_skips_project_resources_inside_the_default_wisp_chat_root() {
+    let scratch = scratch_root("wisp-chat");
+    let root = scratch.join(".wisp-chat");
+    std::fs::create_dir_all(root.join("agents")).expect("agents dir");
+    std::fs::write(root.join("agents").join("reviewer.md"), b"brief").expect("agent");
+    std::fs::create_dir_all(root.join("memory")).expect("memory dir");
+    std::fs::write(root.join("memory").join("facts.log"), b"{\"seq\":1}\n").expect("facts");
+    std::fs::create_dir_all(root.join("skills").join("hello")).expect("skills dir");
+    std::fs::write(root.join("skills").join("hello").join("SKILL.md"), b"skill").expect("skill");
+    std::fs::write(root.join("seg-0001.wispj"), vec![0u8; 100]).expect("segment");
+
+    let snapshot = snapshot_storage(&root, 1 << 30, 0)
+        .expect("both walks skip the default project resource directories");
+    assert_eq!(snapshot.files.segments, 1);
+    assert_eq!(snapshot.files.locks, 0);
+    assert_eq!(snapshot.files.temp, 0);
+    assert_eq!(snapshot.files.assets, 0);
+    std::fs::remove_dir_all(&scratch).ok();
+}
+
 /// The observe crate and the quota ledger account for the same session
 /// root with two independent implementations: `snapshot_storage` walks
 /// the tree and attributes each file to a category itself, while

@@ -90,7 +90,7 @@ pub fn snapshot_storage(
 fn count_by_category(
     root: &Path,
 ) -> Result<(CategoryUsage, CategoryUsage), Box<dyn std::error::Error>> {
-    use corelib::quota::{accounted_len, classify_name};
+    use corelib::quota::{accounted_len, classify_name, is_project_resource_dir};
     let mut files = CategoryUsage::default();
     let mut bytes = CategoryUsage::default();
     // Mirrors the ledger walk by *sharing* its classifier: the name →
@@ -110,6 +110,10 @@ fn count_by_category(
     // leftover it exists to count — and the caller mapped that to the
     // string `"scan refused: foreign file in session root"` with no test
     // to notice.
+    let project_root = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == ".wisp-chat");
     let mut stack = vec![(root.to_path_buf(), 0usize, false)];
     while let Some((dir, depth, in_assets)) = stack.pop() {
         if depth > 16 {
@@ -122,14 +126,15 @@ fn count_by_category(
                 return Err("foreign file in session root".into());
             }
             if kind.is_dir() {
+                let dir_name = entry.file_name();
+                let dir_name = dir_name.to_str();
+                if depth == 0 && project_root && dir_name.is_some_and(is_project_resource_dir) {
+                    continue;
+                }
                 // Mirrors the ledger walk: only the root's own `assets`
                 // directory carries the assets flag, to its direct
                 // children only.
-                let child_assets = depth == 0
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name == "assets");
+                let child_assets = depth == 0 && dir_name == Some("assets");
                 stack.push((entry.path(), depth + 1, child_assets));
                 continue;
             }

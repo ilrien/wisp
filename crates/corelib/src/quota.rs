@@ -124,6 +124,17 @@ pub fn is_session_state_scratch(name: &str) -> bool {
         && sequence.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Project-scoped resource directories that share the default
+/// `.wisp-chat` session root with the journal. When the quota root
+/// itself is named `.wisp-chat`, the walk leaves these top-level
+/// directories alone: agents, memory, and skills are bounded by their
+/// own stores (`MAX_AGENT_BRIEF_BYTES`, the memory log caps, the skill
+/// install caps), and a default project with `/init`, `/remember`, or
+/// installed skills must still open its default session root.
+pub fn is_project_resource_dir(name: &str) -> bool {
+    matches!(name, "agents" | "memory" | "skills")
+}
+
 /// Classifies one file name into its accounted category, with the
 /// file's place: `in_assets` is true when the file sits directly under
 /// the session root's `assets` directory, the one place the image
@@ -237,6 +248,12 @@ impl QuotaLedger {
                 "session root too deep",
             )));
         }
+        let project_root = depth == 0
+            && self
+                .root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == ".wisp-chat");
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let kind = entry.file_type()?;
@@ -246,14 +263,15 @@ impl QuotaLedger {
                 )));
             }
             if kind.is_dir() {
+                let dir_name = entry.file_name();
+                let dir_name = dir_name.to_str();
+                if project_root && dir_name.is_some_and(is_project_resource_dir) {
+                    continue;
+                }
                 // Only the root's own `assets` directory carries the
                 // assets flag, and only to its direct children: a
                 // deeper tree is not the sanctioned asset place.
-                let child_assets = depth == 0
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name == "assets");
+                let child_assets = depth == 0 && dir_name == Some("assets");
                 self.walk(&entry.path(), depth + 1, child_assets, usage)?;
                 continue;
             }

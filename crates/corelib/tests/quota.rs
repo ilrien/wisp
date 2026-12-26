@@ -526,6 +526,74 @@ fn image_assets_are_accounted_by_place_and_reopen() {
     );
 }
 
+/// The default `.wisp-chat` session root holds the project's own
+/// resource directories beside the journal. A scanned `.wisp-chat`
+/// root therefore leaves its top-level `agents`, `memory`, and `skills`
+/// directories to their own stores, while any other root name and any
+/// foreign file outside those directories still refuses the open.
+#[test]
+fn default_wisp_chat_project_resources_share_the_root_without_refusing_the_scan() {
+    let dir = root("project-resources");
+    let session_root = dir.join(".wisp-chat");
+    std::fs::create_dir_all(session_root.join("agents")).unwrap();
+    std::fs::write(session_root.join("agents").join("reviewer.md"), b"brief").unwrap();
+    std::fs::create_dir_all(session_root.join("memory")).unwrap();
+    std::fs::write(
+        session_root.join("memory").join("facts.log"),
+        b"{\"seq\":1,\"op\":\"add\",\"fact\":\"f\"}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(session_root.join("skills").join("hello")).unwrap();
+    std::fs::write(
+        session_root.join("skills").join("hello").join("SKILL.md"),
+        b"---\nname: hello\n---\n",
+    )
+    .unwrap();
+    std::fs::write(session_root.join("seg-000001.wispj"), &[1u8; 32]).unwrap();
+
+    let ledger = QuotaLedger::scan(
+        QuotaConfig {
+            budget_bytes: 1 << 20,
+        },
+        &session_root,
+    )
+    .expect("project resources in the default root are not foreign session files");
+    assert_eq!(
+        ledger.usage().segments,
+        accounted_len(32),
+        "the journal is still accounted and the project resources are left to their own stores"
+    );
+
+    std::fs::write(session_root.join("notes.txt"), b"stranger").unwrap();
+    let refused = QuotaLedger::scan(
+        QuotaConfig {
+            budget_bytes: 1 << 20,
+        },
+        &session_root,
+    )
+    .expect_err("a foreign file outside the project resource dirs still refuses");
+    assert!(
+        format!("{refused:?}").contains("foreign file in session root"),
+        "{refused:?}"
+    );
+    std::fs::remove_file(session_root.join("notes.txt")).unwrap();
+
+    let other = dir.join("session");
+    std::fs::create_dir_all(other.join("agents")).unwrap();
+    std::fs::write(other.join("agents").join("reviewer.md"), b"brief").unwrap();
+    let other_refused = QuotaLedger::scan(
+        QuotaConfig {
+            budget_bytes: 1 << 20,
+        },
+        &other,
+    )
+    .expect_err("the carve-out belongs only to the default .wisp-chat root");
+    assert!(
+        format!("{other_refused:?}").contains("foreign file in session root"),
+        "{other_refused:?}"
+    );
+}
+
 #[test]
 fn foreign_file_refuses_open() {
     let dir = root("foreign");

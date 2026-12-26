@@ -260,6 +260,15 @@ Two verbs manage the active profile without spawning plugin code:
   is unchanged, so a previous session's journal still replays after a
   profile update.
 
+Optional built-in host tools are not loadout members. `tools.builtins =
+diagnostics` in the user layer adds the in-process, read-only
+`tool/diagnostics` entry to the session's merged host catalog without
+changing the six-member `dist/loadout/default.json` bundle, local profile
+selection, or `/loadout` output. It is disabled by default, ignored from
+the project layer, and passes the same catalog, hard-denial, approval,
+journal, and executor path; see
+[optional built-ins](plain-cli-v0.md#optional-built-ins-rd-38).
+
 Store layout, for the operator who has to repair one by hand:
 `<plugins-dir>/<name>/` per plugin, `enabled` (one name per line),
 `.backup/<name>/` (the copy an *upgrade* parks — it survives `open` so a

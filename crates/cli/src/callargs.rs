@@ -89,6 +89,11 @@ pub(crate) fn subject(name: &str, args: &[u8]) -> String {
         fields.get(&COMMAND_KEYS)
     } else if name == "tool/search" {
         fields.get(&["query"])
+    } else if name == "tool/diagnostics" {
+        fields
+            .get(&["path"])
+            .or_else(|| fields.get(&["query"]))
+            .or_else(|| fields.get(&["action"]))
     } else if name.starts_with("git/") {
         fields.get(&PATH_KEYS).or_else(|| fields.get(&REPO_KEYS))
     } else {
@@ -183,6 +188,25 @@ mod tests {
     fn a_shell_call_names_the_command() {
         let args = br#"{"command":"sleep 8 && printf 'ok'"}"#;
         assert_eq!(subject("bash/run", args), "sleep 8 && printf 'ok'");
+    }
+
+    #[test]
+    fn a_diagnostics_call_names_its_target_or_action() {
+        assert_eq!(
+            subject(
+                "tool/diagnostics",
+                br#"{"action":"outline","path":"src/lib.rs"}"#
+            ),
+            "src/lib.rs"
+        );
+        assert_eq!(
+            subject("tool/diagnostics", br#"{"action":"find","query":"greet"}"#),
+            "greet"
+        );
+        assert_eq!(
+            subject("tool/diagnostics", br#"{"action":"status"}"#),
+            "status"
+        );
     }
 
     #[test]

@@ -33,6 +33,10 @@ pub fn default_config_path() -> PathBuf {
 /// Env override for the project config file location.
 pub const PROJECT_CONFIG_ENV: &str = "WISP_PROJECT_CONFIG_FILE";
 
+/// Optional built-in capability names accepted by `tools.builtins`.
+/// Keeping the set here lets config validation and the host agree.
+pub const BUILTIN_DIAGNOSTICS: &str = "diagnostics";
+
 /// Resolves the project config file: explicit env override, else
 /// `<cwd>/.wisp/config`. The project layer is checked into repos
 /// and may be attacker-controlled, so the trust machinery in
@@ -247,6 +251,7 @@ fn is_known_key(key: &str) -> bool {
             | "provider.idle_timeout_ms"
             | "plugins.allow"
             | "plugins.dir"
+            | "tools.builtins"
             | "policy.deny_tools"
             | "policy.destructive_ask" // legacy no-op; retained so old configs do not block startup
             | "session.quota_bytes"
@@ -423,6 +428,13 @@ pub struct Config {
     /// the operator's session nor attach an observer to it — and
     /// file order is chain order.
     user_hooks: Vec<(String, String, u32)>,
+    /// Raw user-layer `tools.builtins` entry: optional built-ins
+    /// expand the host's tool catalog, so they read the user layer
+    /// only. A project config cannot turn an optional capability on
+    /// for the operator; its raw value is retained only to report
+    /// that the suggestion was ignored.
+    user_builtins: Option<(String, u32)>,
+    project_builtins: Option<String>,
 }
 
 impl Default for Config {
@@ -436,6 +448,8 @@ impl Default for Config {
             deny_tool_entries: Vec::new(),
             user_virtual: Vec::new(),
             user_hooks: Vec::new(),
+            user_builtins: None,
+            project_builtins: None,
         };
         config.values.insert(
             "provider.base_url".to_string(),
@@ -490,6 +504,15 @@ impl Config {
             if entry.key == "policy.deny_tools" {
                 self.deny_tool_entries
                     .push((entry.value.clone(), kind, entry.line));
+            }
+            match (kind, entry.key.as_str()) {
+                (LayerKind::User, "tools.builtins") => {
+                    self.user_builtins = Some((entry.value.clone(), entry.line));
+                }
+                (LayerKind::Project, "tools.builtins") => {
+                    self.project_builtins = Some(entry.value.clone());
+                }
+                _ => {}
             }
             if kind == LayerKind::User {
                 match entry.key.as_str() {
@@ -992,6 +1015,68 @@ impl Config {
             configured.push((name.clone(), class));
         }
         Ok(configured)
+    }
+
+    /// Optional built-in capability names enabled by the user layer's
+    /// `tools.builtins` key. A project-layer value never reaches this
+    /// list; it is only reported by [`Self::project_builtin_suggestion`]
+    /// so the session can say the suggestion was ignored.
+    ///
+    /// Values are comma-separated names from the fixed supported set.
+    /// Empty names, duplicates, and unknown names are `InvalidValue`
+    /// naming the user file and line; an empty value disables all
+    /// optional built-ins.
+    pub fn builtin_tools(&self) -> Result<Vec<String>, ConfigError> {
+        let Some((raw, line)) = &self.user_builtins else {
+            return Ok(Vec::new());
+        };
+        if raw.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = self
+            .user_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("<user>"));
+        let mut names = BTreeSet::new();
+        for item in raw.split(',') {
+            let name = item.trim();
+            if name.is_empty() {
+                return Err(ConfigError::InvalidValue {
+                    path,
+                    key: "tools.builtins".to_string(),
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: "expected comma-separated optional built-in names; empty entry"
+                        .to_string(),
+                });
+            }
+            if name != crate::BUILTIN_DIAGNOSTICS {
+                return Err(ConfigError::InvalidValue {
+                    path,
+                    key: "tools.builtins".to_string(),
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: format!(
+                        "unknown optional built-in `{name}` (available: {})",
+                        crate::BUILTIN_DIAGNOSTICS
+                    ),
+                });
+            }
+            if !names.insert(name.to_string()) {
+                return Err(ConfigError::InvalidValue {
+                    path,
+                    key: "tools.builtins".to_string(),
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: format!("duplicate optional built-in `{name}`"),
+                });
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+
+    /// Raw project-layer `tools.builtins` value, when present. Optional
+    /// built-ins are user-layer only, so callers use this for an honest
+    /// "ignored" notice rather than applying the suggestion.
+    pub fn project_builtin_suggestion(&self) -> Option<&str> {
+        self.project_builtins.as_deref()
     }
 
     /// Names of project/session-suggested plugins that resolved to

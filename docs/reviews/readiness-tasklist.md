@@ -233,6 +233,26 @@ resume context checks, and cancellation coverage from installed binaries.
   [Context seam](../../crates/cli/src/context.rs) ·
   [Projection seam](../../crates/cli/src/projection.rs) ·
   [Headless seam](../../crates/cli/src/headless.rs)
+- **RD-38.** Optional built-ins are validated through the same coding
+  workflow with one bounded capability: `tools.builtins = diagnostics`
+  (user layer only; a project value is ignored with a notice; an invalid
+  user value disables with a notice) adds the in-process, read-only
+  `tool/diagnostics` host tool with `status`, `outline`, `find`, and
+  `check` actions. The per-call bounded index (2048 files, 16 MiB,
+  256 KiB/file, 6 KiB result; skips VCS/chat/build dirs, symlinks, and
+  secret-shaped names) rebuilds from disk on initialization and restart
+  with no persistent cache, reports ambient user authority honestly (not
+  a sandbox, compiler, LSP/DAP client), and adds one compact schema entry
+  only when enabled. The shipped-binary fixture drives the mock coding
+  workflow over a real Git project: navigation and structural findings,
+  restart reflecting edits and fixed findings, unchanged default loadout,
+  context-cost delta bounds, path-escape/secret/symlink refusals,
+  project-layer refusal, `policy.deny_tools` schema withholding, headless
+  `/policy ask` refusal, and unsupported-project/invalid-setting fallback.
+  LSP/DAP tools and extra provider integrations stay deferred (EVE-86).
+  [Optional built-ins](../design/plain-cli-v0.md#optional-built-ins-rd-38) ·
+  [Config contract](../design/config-secrets-v0.md#settings) ·
+  [Optional-builtin fixture](../../crates/cli/tests/optional_builtins.rs)
 - **RD-10, RD-11, and RD-12.** Narrow panes retain the connection and send hints
   when completions open. Model shorthand ranks base IDs ahead of tied
   variants, and a single adjacent-letter swap can recover an otherwise

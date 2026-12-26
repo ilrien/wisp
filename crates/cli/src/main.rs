@@ -21,6 +21,7 @@ mod cmd;
 mod command_contrib;
 mod complete;
 mod context;
+mod diagnostics;
 mod doctor;
 mod events;
 mod export_html;

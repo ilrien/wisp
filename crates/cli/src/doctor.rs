@@ -159,6 +159,7 @@ fn check_config(rows: &mut Vec<Check>) {
         if let Err(error) = config
             .denied_tools()
             .and_then(|_| config.hooks())
+            .and_then(|_| config.builtin_tools().map(|_| ()))
             .and_then(|_| config.user_plugin_settings())
         {
             let path = match &error {

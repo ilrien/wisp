@@ -468,7 +468,11 @@ core is hardened (workspace lints, O_EXCL placement, bounded reads,
   hard denials and explicit `/policy ask`.
   [Shipping approval policy](design/safety-yolo-v0.md)
 - **EVE-86: LSP/DAP tools.** Backlog item only — needs design +
-  conformance before any implementation.
+  conformance before any implementation. RD-38 shipped a separate,
+  opt-in, bounded in-process diagnostics/code-navigation built-in
+  (`tools.builtins = diagnostics`) that is explicitly not compiler or
+  language-server parity and adds no LSP/DAP protocol client; LSP/DAP
+  support remains future work.
 - Guardrail (standing): any hosted marketplace, registry/index/upload,
   or network-distribution work stays out of scope and needs separate
   authorization plus a provenance, revocation, licensing, and offline

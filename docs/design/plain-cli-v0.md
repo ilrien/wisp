@@ -444,6 +444,61 @@ walkthrough are specified in
 [`subagent-fanout-v0.md`](subagent-fanout-v0.md#what-a-worker-inherits-as-shipped)
 and [`worktree-v0.md`](worktree-v0.md#where-the-session-comes-in).
 
+## Optional built-ins (RD-38)
+
+Optional built-ins are opt-in host capabilities outside the six-member
+default bundle. The shipped optional built-in is bounded local diagnostics
+and code navigation, enabled only in the user layer:
+
+```text
+tools.builtins = diagnostics
+```
+
+Leaving the key unset (or setting it empty) keeps the capability off: no
+`tool/diagnostics` schema is sent, and a direct call returns Unavailable.
+An unknown, empty-entry, or duplicate value disables optional built-ins
+with one session notice instead of blocking startup; a project-layer
+`tools.builtins` value is ignored with a notice and cannot enable
+anything.
+
+When enabled, the host contributes one in-process, read-only tool,
+`tool/diagnostics`, to the session's merged catalog:
+
+- `status` reports the resolved setting, honest authority wording, and the
+  per-call index summary.
+- `outline` with a relative `path` lists top-level symbols for a supported
+  file (`.rs`, `.py`, `.js`/`.mjs`/`.cjs`/`.jsx`, `.ts`/`.tsx`, `.go`,
+  `.json`).
+- `find` with a `query` returns matching definitions before references,
+  with bounded excerpts.
+- `check` (alias `diagnostics`) performs bounded structural checks
+  (delimiter balance, JSON syntax, Git conflict markers) and says plainly
+  that it is not a compiler or language server.
+
+Initialization and restart are stateless: each call walks the project from
+disk and builds one bounded index in-process (no daemon, background scan,
+or persistent cache), so a new process sees edits and no stale symbols
+survive a restart. The walk skips `.git`, `.wisp-chat` and
+`.wisp-chat-*`, `target/`, `node_modules/`, symlinks, and secret-shaped
+file names; reads are capped
+at 2048 files, 16 MiB total indexed bytes, 256 KiB per file, 6 KiB result,
+100 outline symbols, 80 find hits, and 80 findings (8 per file). Paths are
+root-confined, and secret-shaped or symlinked paths are refused before a
+read.
+
+The capability is not a sandbox and not an LSP/DAP client. It runs inside
+the Wisp process with the user's ambient authority and passes through the
+same catalog, exact hard-denial, Ask/Allow approval, hook, executor, and
+journal path as every host tool. When enabled it adds one compact tool
+descriptor to each request (bounded under 640 wire bytes, pinned by unit
+and shipped-binary tests); disabled costs zero and leaves the default
+loadout unchanged. Unsupported projects degrade gracefully: `check`
+returns an unavailable fallback pointing at `tool/search` or `tool/shell`,
+and missing, unsupported, or out-of-index outlines explain the fallback
+instead of failing the session. LSP/DAP tools and additional provider
+integrations remain deferred (EVE-86); this built-in does not claim
+compiler or language-server parity.
+
 ## Resumed context and capability state
 
 The `/resume` picker reports each saved session's id, display name,

@@ -109,6 +109,11 @@ load, exactly as `connect_timeout_ms` behaves),
 `plugins.allow` (default empty;
 comma-separated plugin names), `plugins.dir` (default empty;
 absolute directory holding plugin binaries),
+`tools.builtins` (default empty = all optional built-ins disabled;
+comma-separated optional built-in names from the fixed set, currently
+`diagnostics`; **user layer only** — a project-layer value is retained
+only to report that the suggestion is ignored, never applied; an empty
+value disables optional built-ins),
 `session.quota_bytes` (default 1073741824 = 1 GiB, minimum
 1048576), `policy.deny_tools` (default empty; comma-separated exact
 names that are the CLI's only tool denials — the host ships no
@@ -134,6 +139,14 @@ Validation (`InvalidValue`, naming the key and the constraint):
   minimum inclusive. Pinned by
   `both_timeouts_are_ranged_and_quota_has_an_inclusive_floor`.
 - `plugins.dir`, when set, must be absolute.
+- `tools.builtins` must name only supported optional built-ins
+  (`diagnostics`); empty entries, duplicates, and unknown names are
+  `InvalidValue` naming the user file and line. A project-layer value is
+  ignored with a notice and never enables anything; callers degrade an
+  invalid user value to disabled with a session notice instead of failing
+  startup. Optional built-ins are host capabilities outside the default
+  loadout bundle and follow the same operator-consent rule as user-layer
+  plugin composition.
 - `policy.deny_tools` must contain nonempty, valid exact tool names;
   empty list entries are refused. Names are deduplicated and sorted,
   but wildcard-looking characters remain literal. `policy.allow_tools`

@@ -7,7 +7,7 @@
 //! `/` dispatch to slash commands; anything else submits a turn.
 
 use crate::authority::{
-    chat_catalog, is_destructive_tool_name, provider_tools, workspace_sandbox_verdict, OneShot,
+    chat_catalog_with, is_destructive_tool_name, provider_tools, workspace_sandbox_verdict, OneShot,
 };
 use crate::context::{load_project_docs, ProjectDoc};
 use crate::loadout::{self, ActiveLoadout, LoadoutName, LoadoutStatus, SharedProviders};
@@ -440,6 +440,7 @@ pub(crate) struct ChatExecutor {
     /// Empty is the off state: admission falls through to the
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
+    diagnostics_enabled: bool,
 }
 
 impl looplib::ToolExecutor for ChatExecutor {
@@ -655,8 +656,10 @@ impl ChatExecutor {
                 }
             }
         }
-        if !matches!(name, SHELL_TOOL | EDIT_TOOL | SEARCH_TOOL)
-            && self.loadout_catalog.get(name).is_none()
+        if !matches!(
+            name,
+            SHELL_TOOL | EDIT_TOOL | SEARCH_TOOL | crate::diagnostics::DIAGNOSTICS_TOOL
+        ) && self.loadout_catalog.get(name).is_none()
         {
             return Err(looplib::ToolError::Unavailable(
                 "chat catalogs only the active coding loadout tools",
@@ -743,6 +746,20 @@ impl ChatExecutor {
                 ctx.cancelled()
             };
             crate::repo::search_text(&sandbox.root, query, MAX_TOOL_RESULT_BYTES - 256, &mut stop)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+        } else if name == crate::diagnostics::DIAGNOSTICS_TOOL {
+            if !self.diagnostics_enabled {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in diagnostics is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            let mut stop = || {
+                if live() {
+                    ctx.cancel();
+                }
+                ctx.cancelled()
+            };
+            crate::diagnostics::run(&sandbox.root, args, &mut stop)
                 .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
         } else if name == SHELL_TOOL {
             match decode_command(args) {
@@ -4717,6 +4734,8 @@ pub(crate) struct ChatSession {
     memory: Result<crate::memory::MemoryStore, String>,
     /// Executable coding profile selected at session startup.
     loadout_status: LoadoutStatus,
+    /// Optional built-ins enabled by the user config for this session.
+    diagnostics_enabled: bool,
     /// Display name for the session, set by `/name` (a follow-up
     /// item). Lives on the session object only for now — persistence
     /// ships with `/name` itself, so a fresh process starts with an
@@ -4922,6 +4941,11 @@ impl ChatSession {
         });
         let (completion_rows, completion_rows_notice) = Self::read_completion_rows();
         let (local_plugins, local_plugin_notice) = Self::read_local_plugin_config();
+        let builtin_setting = if cfg!(test) {
+            crate::diagnostics::BuiltinSetting::default()
+        } else {
+            crate::diagnostics::read_setting()
+        };
         // Unit tests read no host files: defaults, like the
         // host-only catalog. Production loads the operator's table;
         // a broken file keeps defaults with one notice, never a
@@ -4950,14 +4974,18 @@ impl ChatSession {
                 .map_err(|error| format!("coding loadout preflight failed: {error}"))?,
             )
         };
-        let tool_catalog = chat_catalog()
-            .merge(
-                &active_loadout
-                    .as_ref()
-                    .map(|active| active.catalog().clone())
-                    .unwrap_or_default(),
-            )
-            .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?;
+        let tool_catalog = if builtin_setting.diagnostics {
+            chat_catalog_with(true)
+        } else {
+            crate::authority::chat_catalog()
+        }
+        .merge(
+            &active_loadout
+                .as_ref()
+                .map(|active| active.catalog().clone())
+                .unwrap_or_default(),
+        )
+        .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?;
         let tool_defs = provider_tools(&tool_catalog, &|name: &str| hard_deny_tools.contains(name));
         let loadout_status = active_loadout
             .as_ref()
@@ -5019,6 +5047,7 @@ impl ChatSession {
             &mcp,
             &share,
             &live_handle,
+            builtin_setting.diagnostics,
         )?;
         let recovery_notice = agent_loop.recovery_notice();
         let goals = Some(open_goal_ledger(root)?);
@@ -5115,6 +5144,7 @@ impl ChatSession {
             draft_image: None,
             memory: Err("project memory has not been opened".to_string()),
             loadout_status,
+            diagnostics_enabled: builtin_setting.diagnostics,
             name: String::new(),
             usage: SessionUsage::default(),
             spend_limit: None,
@@ -5158,6 +5188,9 @@ impl ChatSession {
         }
         if let Some(notice) = local_plugin_notice {
             session.view.push_system(&notice);
+        }
+        for notice in &builtin_setting.notices {
+            session.view.push_system(notice);
         }
         if let Some(notice) = keybindings_notice {
             session.view.push_system(&notice);
@@ -6886,6 +6919,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
+        diagnostics: bool,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         Self::open_loop_direct(
             root,
@@ -6904,6 +6938,7 @@ impl ChatSession {
             mcp,
             share,
             live_handle,
+            diagnostics,
         )
     }
 
@@ -6952,6 +6987,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
+            self.diagnostics_enabled,
         )
     }
 
@@ -6987,6 +7023,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
+            self.diagnostics_enabled,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -7062,6 +7099,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
+        diagnostics: bool,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         let start = std::time::Instant::now();
         loop {
@@ -7101,6 +7139,7 @@ impl ChatSession {
                 mcp,
                 share,
                 live_handle,
+                diagnostics,
             ) {
                 Ok(loop_) => return Ok(loop_),
                 Err(error)
@@ -7141,6 +7180,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
+            self.diagnostics_enabled,
         )
     }
 
@@ -7297,6 +7337,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
+            self.diagnostics_enabled,
         ) {
             Ok(loop_) => Ok((root, loop_, queue)),
             Err(error) => {
@@ -7324,6 +7365,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
+        diagnostics: bool,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         use corelib::segments::AdmissionConfig;
         // The session a root journals into is the one the first
@@ -7379,7 +7421,7 @@ impl ChatSession {
             corelib::quota::QuotaConfig {
                 budget_bytes: 1 << 26,
             },
-            chat_catalog()
+            chat_catalog_with(diagnostics)
                 .merge(&loadout_catalog)
                 .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
                 .merge(&mcp_catalog)
@@ -7414,6 +7456,7 @@ impl ChatSession {
                 mcp: Rc::clone(mcp),
                 share: Rc::clone(share),
                 hooks: hooks.to_vec(),
+                diagnostics_enabled: diagnostics,
             },
             QueueProvider {
                 queue: Rc::clone(queue),
@@ -9961,6 +10004,8 @@ impl ChatSession {
                     .settle_call_fact(row, &arguments, ToolStatus::Failed, "cancelled", None);
                 let reason = if name == SEARCH_TOOL {
                     crate::repo::SEARCH_CANCELLED
+                } else if name == crate::diagnostics::DIAGNOSTICS_TOOL {
+                    crate::diagnostics::CANCELLED
                 } else if report.calls_failed + report.calls_settled + report.calls_unknown > 0 {
                     "tool cancelled; check the working tree for partial effects"
                 } else {
@@ -12374,6 +12419,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
+            self.diagnostics_enabled,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -16193,6 +16239,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
+            self.diagnostics_enabled,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -16480,6 +16527,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
+            self.diagnostics_enabled,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -33611,12 +33659,13 @@ pub(crate) mod tests {
     /// empty list and withheld under a list that names it.
     #[test]
     fn offered_schemas_skip_denied_tools() {
-        let offered: Vec<String> = provider_tools(&chat_catalog(), &|name: &str| {
-            crate::authority::BUILTIN_HARD_DENY_TOOLS.contains(&name)
-        })
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect();
+        let offered: Vec<String> =
+            provider_tools(&crate::authority::chat_catalog(), &|name: &str| {
+                crate::authority::BUILTIN_HARD_DENY_TOOLS.contains(&name)
+            })
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
         assert!(
             offered.iter().any(|name| name == SHELL_TOOL),
             "the shell route is an ordinary catalog entry and is offered: {offered:?}"
@@ -33627,10 +33676,12 @@ pub(crate) mod tests {
         );
 
         let withheld: Vec<String> =
-            provider_tools(&chat_catalog(), &|name: &str| name == SHELL_TOOL)
-                .into_iter()
-                .map(|tool| tool.name)
-                .collect();
+            provider_tools(&crate::authority::chat_catalog(), &|name: &str| {
+                name == SHELL_TOOL
+            })
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
         assert!(
             !withheld.iter().any(|name| name == SHELL_TOOL),
             "a denied tool is not offered: {withheld:?}"
@@ -33649,7 +33700,7 @@ pub(crate) mod tests {
     /// arrive with a contract update rather than as a side effect.
     #[test]
     fn no_session_catalog_offers_a_goal_tool() {
-        for name in chat_catalog().names() {
+        for name in crate::authority::chat_catalog().names() {
             assert!(
                 !name.starts_with("goal/"),
                 "the host catalog must not offer a goal tool: {name}"
@@ -33698,6 +33749,7 @@ pub(crate) mod tests {
             mcp: Rc::new(RefCell::new(BTreeMap::new())),
             share: Rc::new(RefCell::new(BTreeMap::new())),
             hooks: Vec::new(),
+            diagnostics_enabled: false,
         };
         let ctx = looplib::ExecutorCtx::for_tests();
         for method in goals::METHODS {

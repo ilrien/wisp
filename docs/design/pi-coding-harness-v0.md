@@ -105,6 +105,15 @@ search of Git project files. It uses the same search as
 It is available through the coding session's normal tool policy and
 journal.
 
+One optional host built-in sits outside the six-member `coding` bundle:
+setting `tools.builtins = diagnostics` in the user layer adds the
+in-process, read-only `tool/diagnostics` entry (bounded outline, token
+find, and structural/JSON/conflict-marker checks — explicitly not a
+compiler or language server) to the same tool policy and journal path.
+It is disabled by default, ignored from the project layer, and does not
+change the frozen protocol; see
+[optional built-ins](plain-cli-v0.md#optional-built-ins-rd-38).
+
 A deliberately unresolved follow-up model turn is outside this first
 slice: provider response text and usage are journaled before dispatch,
 and each admitted call is represented by the existing durable call

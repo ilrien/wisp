@@ -1465,3 +1465,70 @@ fn hooks_ignore_the_project_layer() {
         "only the user layer subscribes"
     );
 }
+
+#[test]
+fn optional_builtins_are_user_layer_only_and_validated() {
+    let root = scratch("builtins");
+    let user = root.join("user");
+    let project = root.join("project");
+    write(&user, "tools.builtins = diagnostics\n");
+    write(&project, "tools.builtins = diagnostics, unknown\n");
+    let mut config = Config::default();
+    config.load(&user, LayerKind::User).expect("user loads");
+    config
+        .load(&project, LayerKind::Project)
+        .expect("project key is known");
+    assert_eq!(
+        config.builtin_tools().expect("valid names"),
+        vec!["diagnostics".to_string()],
+        "only the user layer enables optional built-ins"
+    );
+    assert_eq!(
+        config.project_builtin_suggestion(),
+        Some("diagnostics, unknown"),
+        "project suggestion is retained for an ignored notice"
+    );
+
+    // A project-only value never enables anything.
+    let project_only = root.join("project-only");
+    write(&project_only, "tools.builtins = diagnostics\n");
+    let mut config = Config::default();
+    config
+        .load(&project_only, LayerKind::Project)
+        .expect("project loads");
+    assert!(config
+        .builtin_tools()
+        .expect("empty when user unset")
+        .is_empty());
+    assert_eq!(config.project_builtin_suggestion(), Some("diagnostics"));
+
+    // An empty value disables optional built-ins explicitly.
+    let empty = root.join("empty");
+    write(&empty, "tools.builtins =\n");
+    let mut config = Config::default();
+    config.load(&empty, LayerKind::User).expect("empty loads");
+    assert!(config.builtin_tools().expect("empty disables").is_empty());
+
+    // Unknown, empty-entry, and duplicate values are user-layer errors
+    // naming the key and the line.
+    for (case, value) in [
+        ("unknown", "tools.builtins = telepathy\n"),
+        ("empty-entry", "tools.builtins = diagnostics,,diagnostics\n"),
+        ("duplicate", "tools.builtins = diagnostics, diagnostics\n"),
+    ] {
+        let path = root.join(format!("bad-{case}"));
+        write(&path, value);
+        let mut config = Config::default();
+        config.load(&path, LayerKind::User).expect("key is known");
+        let error = config
+            .builtin_tools()
+            .expect_err("invalid optional built-in value is refused");
+        assert!(
+            matches!(error, ConfigError::InvalidValue { line: Some(1), .. }),
+            "{case}: {error:?}"
+        );
+        let rendered = error.to_string();
+        assert!(rendered.contains("tools.builtins"), "{rendered}");
+        assert!(rendered.contains(&path.display().to_string()), "{rendered}");
+    }
+}

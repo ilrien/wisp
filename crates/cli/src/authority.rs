@@ -127,7 +127,15 @@ impl pluginapi::approval::Approver for OneShot {
 }
 
 /// Builds the host tool catalog used alongside the coding loadout.
-pub(crate) fn chat_catalog() -> pluginapi::approval::ToolCatalog {
+pub(crate) fn chat_catalog() -> ToolCatalog {
+    chat_catalog_with(false)
+}
+
+/// Builds the host tool catalog, optionally adding the bounded
+/// diagnostics/code-navigation built-in. The default catalog never carries
+/// the optional tool; only a session whose user config enabled
+/// `tools.builtins = diagnostics` offers it.
+pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
     use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
     use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
     #[derive(Debug)]
@@ -140,8 +148,11 @@ pub(crate) fn chat_catalog() -> pluginapi::approval::ToolCatalog {
             Ok(())
         }
     }
-    let names = [SHELL_TOOL, EDIT_TOOL, SEARCH_TOOL];
-    let activate = |_| -> Activator {
+    let mut names = vec![SHELL_TOOL, EDIT_TOOL, SEARCH_TOOL];
+    if diagnostics {
+        names.push(crate::diagnostics::DIAGNOSTICS_TOOL);
+    }
+    let activate = || -> Activator {
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
     };
     let mut registry = Registry::new();
@@ -150,67 +161,86 @@ pub(crate) fn chat_catalog() -> pluginapi::approval::ToolCatalog {
         .stage(
             id,
             names
-                .into_iter()
+                .iter()
                 .map(|name| Contribution {
                     models: Vec::new(),
                     kind: ContributionKind::Tool,
-                    name: name.to_string(),
+                    name: (*name).to_string(),
                 })
                 .collect(),
         )
         .expect("host tools stage");
     registry
-        .activate(staged, names.into_iter().map(activate).collect())
+        .activate(staged, names.iter().map(|_| activate()).collect())
         .expect("host tools activate");
-    pluginapi::approval::ToolCatalog::build(
-        &registry,
-        vec![
-            ToolDescriptor {
-                name: SHELL_TOOL.to_string(),
-                description: "run a shell command with timeout and output caps".to_string(),
-                params: ParamSchema {
-                    required: vec![ParamField {
-                        name: "command".to_string(),
-                        kind: ParamKind::String,
-                    }],
-                    optional: Vec::new(),
-                },
+    let mut descriptors = vec![
+        ToolDescriptor {
+            name: SHELL_TOOL.to_string(),
+            description: "run a shell command with timeout and output caps".to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "command".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: Vec::new(),
             },
-            ToolDescriptor {
-                name: SEARCH_TOOL.to_string(),
-                description: "search project Git files for literal text; returns paths, line numbers and excerpts".to_string(),
-                params: ParamSchema {
-                    required: vec![ParamField {
+        },
+        ToolDescriptor {
+            name: SEARCH_TOOL.to_string(),
+            description: "search project Git files for literal text; returns paths, line numbers and excerpts".to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "query".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: Vec::new(),
+            },
+        },
+        ToolDescriptor {
+            name: EDIT_TOOL.to_string(),
+            description: "replace one unique anchor in a file".to_string(),
+            params: ParamSchema {
+                required: vec![
+                    ParamField {
+                        name: "path".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
+                        name: "old".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
+                        name: "new".to_string(),
+                        kind: ParamKind::String,
+                    },
+                ],
+                optional: Vec::new(),
+            },
+        },
+    ];
+    if diagnostics {
+        descriptors.push(ToolDescriptor {
+            name: crate::diagnostics::DIAGNOSTICS_TOOL.to_string(),
+            description: crate::diagnostics::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "action".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: vec![
+                    ParamField {
+                        name: "path".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
                         name: "query".to_string(),
                         kind: ParamKind::String,
-                    }],
-                    optional: Vec::new(),
-                },
+                    },
+                ],
             },
-            ToolDescriptor {
-                name: EDIT_TOOL.to_string(),
-                description: "replace one unique anchor in a file".to_string(),
-                params: ParamSchema {
-                    required: vec![
-                        ParamField {
-                            name: "path".to_string(),
-                            kind: ParamKind::String,
-                        },
-                        ParamField {
-                            name: "old".to_string(),
-                            kind: ParamKind::String,
-                        },
-                        ParamField {
-                            name: "new".to_string(),
-                            kind: ParamKind::String,
-                        },
-                    ],
-                    optional: Vec::new(),
-                },
-            },
-        ],
-    )
-    .expect("host catalog builds")
+        });
+    }
+    pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("host catalog builds")
 }
 
 /// Read the host hard-deny names plus additive exact restrictions from
@@ -567,6 +597,40 @@ mod tests {
         assert!(edit
             .parameters_json
             .contains("\"old\":{\"type\":\"string\"}"));
+    }
+
+    #[test]
+    fn optional_diagnostics_catalog_adds_one_bounded_host_tool() {
+        let plain = chat_catalog();
+        assert!(plain.get(crate::diagnostics::DIAGNOSTICS_TOOL).is_none());
+        let enabled = chat_catalog_with(true);
+        assert!(enabled.get(crate::diagnostics::DIAGNOSTICS_TOOL).is_some());
+        let offered = provider_tools(&enabled, &|name| BUILTIN_HARD_DENY_TOOLS.contains(&name));
+        let tool = offered
+            .iter()
+            .find(|tool| tool.name == crate::diagnostics::DIAGNOSTICS_TOOL)
+            .expect("diagnostics offered when enabled");
+        assert!(tool.parameters_json.contains("\"required\":[\"action\"]"));
+        assert!(tool
+            .parameters_json
+            .contains("\"path\":{\"type\":\"string\"}"));
+        assert!(tool
+            .parameters_json
+            .contains("\"query\":{\"type\":\"string\"}"));
+        let wire_bytes = provider::esc(&tool.name).len()
+            + provider::esc(&tool.description).len()
+            + provider::esc(&tool.parameters_json).len();
+        assert!(
+            wire_bytes < 640,
+            "optional diagnostics schema adds {wire_bytes} bytes per request; keep it bounded"
+        );
+        // The same catalog gate withholds a denied optional tool.
+        let denied = provider_tools(&enabled, &|name| {
+            name == crate::diagnostics::DIAGNOSTICS_TOOL
+        });
+        assert!(!denied
+            .iter()
+            .any(|tool| tool.name == crate::diagnostics::DIAGNOSTICS_TOOL));
     }
 
     #[test]

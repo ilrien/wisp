@@ -810,7 +810,7 @@ fn isolated_review_fan_out_inherits_the_profile_and_hands_off_bounded_results() 
     );
     assert!(
         text.contains(&format!(
-            "remembered #1: PARENT-MEMORY-MARKER parent-only-project-fact (stored in {facts_text})"
+            "remembered #1: turns from now on carry it (stored in {facts_text})"
         )),
         "{text}"
     );

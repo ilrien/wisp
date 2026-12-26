@@ -424,7 +424,12 @@ A fresh checkout has working defaults without extra setup:
 - `/init` scaffolds `AGENTS.md` and the reviewer agent once and reloads
   project resources so `/agents` sees them immediately; `/memory` and
   `/remember` name the resolved facts log and `/memory forget`
-  tombstones without rewriting earlier records.
+  tombstones without rewriting earlier records. The default
+  `.wisp-chat` session root shares its directory with the project's
+  `agents/`, `memory/`, and `skills/` resources; session-root accounting
+  skips those three top-level directories only when the root is named
+  `.wisp-chat`, so the defaults do not make the next open refuse a
+  foreign file.
 - A fan-out worker inherits the parent's environment, credentials,
   active profile selection, and loadout tools, gets a fresh brief in its
   own session root, and never inherits the parent transcript, selected

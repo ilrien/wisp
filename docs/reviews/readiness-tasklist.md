@@ -191,7 +191,12 @@ resume context checks, and cancellation coverage from installed binaries.
   resources so `/agents` sees the reviewer in the same session.
   `/remember`, `/memory`, and `/memory forget` name the resolved facts
   log; forgetting tombstones the fact so later turns stop receiving it
-  while earlier add records remain. A fresh project's `wisp skills list`
+  while earlier add records remain. The default `.wisp-chat` session
+  root coexists with `agents/`, `memory/`, and `skills/` project
+  resources: both the quota and observe session-root walks skip those
+  three top-level directories only when the root is named `.wisp-chat`,
+  while any other root name and any other foreign file still refuse. A
+  fresh project's `wisp skills list`
   with no explicit root prints the default-root hint and exits 0 without
   creating `.wisp-chat/skills`, while an explicit missing root still
   refuses. A two-worker isolated review fan-out drives the shipped

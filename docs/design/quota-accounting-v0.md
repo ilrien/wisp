@@ -42,6 +42,18 @@ The accounted set is everything under the session root:
 - per-file metadata and allocation overhead (below);
 - outstanding reservations for admitted-but-unsettled work.
 
+The one carve-out is the default project layout: when the quota root
+itself is named `.wisp-chat` (the default session root shares that
+directory with the project's own resources), the walk leaves the
+top-level `agents/`, `memory/`, and `skills/` directories to their own
+stores — `MAX_AGENT_BRIEF_BYTES`, the memory log caps, and the skill
+install caps — instead of refusing their files as foreign. Every other
+root name still treats those names as foreign, and foreign files
+outside the three directories still refuse the open. The observe
+storage walk mirrors the same carve-out
+(`default_wisp_chat_project_resources_share_the_root_without_refusing_the_scan`,
+`session_storage_skips_project_resources_inside_the_default_wisp_chat_root`).
+
 The classifier is an **ordered** chain and the first matching arm wins, so
 two of these names are decided by ordering rather than by their suffix.
 `snap-000009.tmp` matches both the `snap-` prefix and the `.tmp` suffix,
@@ -119,11 +131,14 @@ constant offset in the delta, and it is left alone deliberately. The scan
 **recurses** into subdirectories, and both of its edges are refusals rather
 than clamps (`the_session_root_scan_refuses_what_it_cannot_account_for`):
 
-- A **symlink anywhere in the root refuses the open** as a foreign file. A
-  symlink is a name whose bytes live somewhere the scan cannot see, so
-  classifying it would charge the session for content it does not own — and
-  a symlink named like a segment is the worst case, because the classifier
-  would charge it to `segments` as though it were real.
+- A **symlink anywhere the walk visits refuses the open** as a foreign
+  file. A symlink is a name whose bytes live somewhere the scan cannot
+  see, so classifying it would charge the session for content it does
+  not own — and a symlink named like a segment is the worst case, because
+  the classifier would charge it to `segments` as though it were real.
+  The three skipped `.wisp-chat` project resource directories are
+  checked for symlinks on their own entry before being left to their
+  loaders.
 - The walk **refuses past a fixed depth**, so a runaway directory tree is a
   denial of service rather than a larger bill: the session cannot be opened
   at all until the tree is tidied. The depth is private, so the fixture finds

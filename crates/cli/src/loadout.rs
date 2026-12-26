@@ -339,6 +339,24 @@ pub(crate) struct LoadoutStatus {
     pub(crate) active: bool,
     pub(crate) detail: String,
     pub(crate) explanations: Vec<String>,
+    pub(crate) profile_label: String,
+    pub(crate) profile_source: String,
+    pub(crate) profile_active: bool,
+    pub(crate) excluded: Vec<String>,
+}
+
+impl LoadoutStatus {
+    /// The active composition's name: the local profile's label when one is
+    /// active, otherwise the selected bundled name. The status strip,
+    /// `/loadout`, `/doctor`, `/session`, and the capability state all read
+    /// this so every surface names the same composition.
+    pub(crate) fn effective_profile_label(&self) -> &str {
+        if self.profile_active {
+            &self.profile_label
+        } else {
+            &self.name
+        }
+    }
 }
 
 /// One preflighted subprocess member.
@@ -1329,6 +1347,19 @@ fn profile_label(path: Option<&Path>, profile: Option<&LocalProfile>) -> String 
     }
 }
 
+/// What a linked library member contributes to the session. Linked crates
+/// are compiled into `wisp` rather than spawned, so their capability line
+/// names the role instead of ABI tools.
+fn library_capabilities(crate_name: &str) -> String {
+    let role = match crate_name {
+        "corelib" => "journal, turn loop, context budget, and approval primitives",
+        "provider" => "provider adapters, model catalog, and wire shapes",
+        "skills" => "local SKILL.md catalog and script runner (`wisp skills`)",
+        _ => return format!("linked library crate {crate_name}"),
+    };
+    format!("linked library crate {crate_name} ({role})")
+}
+
 fn resolve_composition(
     root: &Path,
     loadout: &Loadout,
@@ -1414,7 +1445,7 @@ fn resolve_composition(
                     trust: format!(
                         "linked first-party crate {crate_name} (built into wisp; not replaceable through the protocol)"
                     ),
-                    capabilities: format!("linked library crate {crate_name}"),
+                    capabilities: library_capabilities(crate_name),
                     compatibility: format!(
                         "ABI v0; version pin {version} matches workspace {workspace_version}"
                     ),
@@ -1981,6 +2012,10 @@ pub(crate) fn activate_with_local_plugins(
             "bundle default (abi v0); {profile_note}; {local_count} local plugin(s) active; subprocess members run with ambient user authority"
         ),
         explanations,
+        profile_label: composition.profile_label.clone(),
+        profile_source: composition.profile_source.clone(),
+        profile_active: composition.profile_active,
+        excluded: composition.excluded.clone(),
     };
     Ok(ActiveLoadout {
         registry,
@@ -2795,6 +2830,26 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("has no descriptor")),
             "{conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn linked_library_capabilities_name_what_they_contribute() {
+        for (crate_name, role) in [
+            ("corelib", "journal, turn loop"),
+            ("provider", "provider adapters"),
+            ("skills", "local SKILL.md catalog"),
+        ] {
+            let line = library_capabilities(crate_name);
+            assert!(
+                line.starts_with(&format!("linked library crate {crate_name} (")),
+                "{line}"
+            );
+            assert!(line.contains(role), "{crate_name}: {line}");
+        }
+        assert_eq!(
+            library_capabilities("unknown"),
+            "linked library crate unknown"
         );
     }
 }

@@ -1295,10 +1295,11 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
     };
     match action.as_str() {
         "list" => {
-            let root = args
+            let explicit = args
                 .next()
-                .map(|root| argv_path(root, "skills list", "wisp skills list [skill-root]"))
-                .unwrap_or_else(|| PathBuf::from(".wisp-chat/skills"));
+                .map(|root| argv_path(root, "skills list", "wisp skills list [skill-root]"));
+            let default_root = explicit.is_none();
+            let root = explicit.unwrap_or_else(|| PathBuf::from(".wisp-chat/skills"));
             if args.next().is_some() {
                 usage();
             }
@@ -1307,6 +1308,12 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                 std::process::exit(1);
             }
             recover_skills_root(&root);
+            if default_root && !root.exists() {
+                eprintln!(
+                    "skills: no skills installed yet; the default root .wisp-chat/skills is missing (wisp skills install <local-dir> adds one)"
+                );
+                std::process::exit(0);
+            }
             let report =
                 skills::SkillCatalog::discover(&[Path::new(&root)]).unwrap_or_else(|error| {
                     eprintln!("skill discovery failed: {error}");

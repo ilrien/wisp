@@ -154,6 +154,12 @@ impl MemoryStore {
             .collect()
     }
 
+    /// The resolved project log path, so reports can name where the facts
+    /// were read from (including when `WISP_CHAT_MEMORY_DIR` moves it).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn lock(&self) -> Result<MemoryLock, String> {
         let path = self.path.with_extension("lock");
         fs::create_dir_all(path.parent().expect("memory path has a parent"))
@@ -236,6 +242,7 @@ mod tests {
         let scratch = testsupport::scratch::scratch("wisp-memory-roundtrip");
         let dir = scratch.as_path();
         let mut store = MemoryStore::open(dir).expect("opens");
+        assert!(store.path().ends_with("facts.log"), "{:?}", store.path());
         assert!(store.facts().is_empty(), "a fresh store is empty");
         let first = store
             .remember("the build needs Java 21")

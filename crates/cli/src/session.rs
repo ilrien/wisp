@@ -4313,7 +4313,7 @@ impl ChatSession {
         self.view.set_status(StatusSnapshot {
             loadout: format!(
                 "{}{}",
-                self.loadout_status.name,
+                self.loadout_status.effective_profile_label(),
                 if self.loadout_status.active {
                     ""
                 } else {
@@ -5195,6 +5195,10 @@ impl ChatSession {
                     "test host catalog; subprocess activation is exercised by the production gate"
                         .to_string(),
                 explanations: Vec::new(),
+                profile_label: "default".to_string(),
+                profile_source: "built-in default bundle (no local profile active)".to_string(),
+                profile_active: false,
+                excluded: Vec::new(),
             });
         // No servers are connected at open; the map starts empty and
         // `/mcp connect` fills it, with every later loop open merging
@@ -8983,9 +8987,12 @@ impl ChatSession {
             .map(|agent| agent.name.as_str())
             .unwrap_or("none");
         let loadout = if self.loadout_status.active {
-            self.loadout_status.name.clone()
+            self.loadout_status.effective_profile_label().to_string()
         } else {
-            format!("{} (inactive)", self.loadout_status.name)
+            format!(
+                "{} (inactive)",
+                self.loadout_status.effective_profile_label()
+            )
         };
         format!("instructions=[{instructions}]; memory={memory}; agent={agent}; loadout={loadout}")
     }
@@ -11566,25 +11573,31 @@ impl ChatSession {
 
     fn cmd_loadout(&mut self, requested: Option<&str>) {
         let name = requested.unwrap_or("coding");
-        let requested = match loadout::LoadoutName::parse(name) {
-            Ok(requested) => requested,
-            Err(error) => {
-                self.view.show_error(&error);
-                return;
-            }
-        };
+        if let Err(error) = loadout::LoadoutName::parse(name) {
+            self.view.show_error(&error);
+            return;
+        }
         let status = self.loadout_status.clone();
-        self.view.push_system(&format!(
+        let mut lines = vec![format!(
             "loadout {}: ABI {}; members={}; tools={}; {}",
-            requested.as_str(),
+            status.effective_profile_label(),
             status.abi,
             status.members.join(","),
             status.tools.join(","),
             status.detail
+        )];
+        lines.push(format!(
+            "  profile: {} (source: {})",
+            status.profile_label, status.profile_source
         ));
-        for line in &status.explanations {
-            self.view.push_system(&format!("  {line}"));
+        for line in &status.excluded {
+            lines.push(format!("  excluded: {line}"));
         }
+        for line in &status.explanations {
+            lines.push(format!("  {line}"));
+        }
+        self.view
+            .push_system(&crate::plain::printable(&lines.join("\n")));
     }
 
     /// Take the pending driver command and clear it, so each fires once.
@@ -11862,6 +11875,9 @@ impl ChatSession {
         for row in rows {
             self.view.push_system(&row);
         }
+        // The scaffold is immediately usable: reload the project resources so
+        // `/agents` lists the reviewer this call just wrote without reopening.
+        self.refresh_project_resources();
     }
 
     /// `/remember <fact...>`: stores one cross-session fact for
@@ -11882,9 +11898,12 @@ impl ChatSession {
             return;
         };
         match memory.remember(&fact) {
-            Ok(seq) => self
-                .view
-                .push_system(&format!("remembered #{seq}: turns from now on carry it")),
+            Ok(seq) => {
+                let source = memory.path().display().to_string();
+                self.view.push_system(&format!(
+                    "remembered #{seq}: turns from now on carry it (stored in {source})"
+                ));
+            }
             Err(error) => self.view.show_error(&error),
         }
     }
@@ -11911,9 +11930,11 @@ impl ChatSession {
                     return;
                 }
                 let facts = memory.facts();
+                let source = memory.path().display().to_string();
                 if facts.is_empty() {
-                    self.view
-                        .push_system("memory: no facts yet — /remember <fact> stores one");
+                    self.view.push_system(&format!(
+                        "memory: no facts yet — /remember <fact> stores one (source: {source})"
+                    ));
                     return;
                 }
                 self.view.push_system(&format!(
@@ -11925,6 +11946,7 @@ impl ChatSession {
                     self.view
                         .push_system(&format!("#{}: {}", fact.seq, fact.text));
                 }
+                self.view.push_system(&format!("source: {source}"));
             }
             ["forget", seq] => {
                 let Ok(seq) = seq.parse::<u64>() else {
@@ -11933,7 +11955,12 @@ impl ChatSession {
                     return;
                 };
                 match memory.forget(seq) {
-                    Ok(fact) => self.view.push_system(&format!("forgot #{seq}: {fact}")),
+                    Ok(fact) => {
+                        let source = memory.path().display().to_string();
+                        self.view.push_system(&format!(
+                            "forgot #{seq}: {fact} — tombstoned in {source}; later turns no longer receive it (earlier add records stay in the log)"
+                        ));
+                    }
                     Err(error) => self.view.show_error(&error),
                 }
             }
@@ -11976,7 +12003,7 @@ impl ChatSession {
         rows.push(format!("  trust: {trust}; policy: {policy}"));
         rows.push(format!(
             "  loadout: {}{}",
-            self.loadout_status.name,
+            self.loadout_status.effective_profile_label(),
             if self.loadout_status.active {
                 ""
             } else {
@@ -13535,7 +13562,7 @@ impl ChatSession {
             .as_ref()
             .map(|live| live.model.clone())
             .unwrap_or_else(|| "(none — `wisp login <provider>` first)".to_string());
-        let loadout = self.loadout_status.name.clone();
+        let loadout = self.loadout_status.effective_profile_label().to_string();
         let messages = self.view.lines().len();
         let turns = self.agent_loop.next_turn() as usize;
         self.view.push_system(&format!(
@@ -24199,6 +24226,140 @@ pub(crate) mod tests {
             let mut noop = |_: &ChatView| {};
             session.run_slash("/remember MEMORY-FACT-MARKER: journal is truth", &mut noop);
         }
+    }
+
+    /// An active local profile is named consistently wherever a session
+    /// reports its composition: the capability state uses the profile label
+    /// and `/loadout` prints the profile's source and excluded members.
+    #[test]
+    fn active_local_profile_is_named_in_loadout_report_and_capability_state() {
+        let dir = scratch();
+        let mut chat = session(&dir, None);
+        chat.loadout_status.active = true;
+        chat.loadout_status.profile_active = true;
+        chat.loadout_status.profile_label = "coding-lite".to_string();
+        chat.loadout_status.profile_source = "/tmp/loadout.json".to_string();
+        chat.loadout_status.excluded =
+            vec!["bash: bundled member not selected by local profile".to_string()];
+        let sources = chat.active_context_sources();
+        assert!(sources.contains("loadout=coding-lite"), "{sources}");
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/loadout");
+        let report = system_lines(&chat)[mark..].join("\n");
+        assert!(
+            report.contains("profile: coding-lite (source: /tmp/loadout.json)"),
+            "{report}"
+        );
+        assert!(
+            report.contains("excluded: bash: bundled member not selected by local profile"),
+            "{report}"
+        );
+        assert!(
+            report.starts_with("loadout coding-lite:"),
+            "the report names the active composition: {report}"
+        );
+    }
+
+    /// `/memory` names the resolved log its facts came from and `/memory
+    /// forget` tombstones the fact so later turns stop receiving it while the
+    /// log keeps the add and tombstone records.
+    #[test]
+    fn memory_report_names_source_and_forget_removes_future_offers() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        let mut chat = session(&dir, None);
+        attach_project(&mut chat, &project, true);
+        let source = project.join(".wisp-chat").join("memory").join("facts.log");
+        let source_text = source.display().to_string();
+        assert!(
+            chat.memory_prefix().contains("MEMORY-FACT-MARKER"),
+            "a remembered fact rides the provider context"
+        );
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/memory");
+        let listed = system_lines(&chat)[mark..].join("\n");
+        assert!(listed.contains("MEMORY-FACT-MARKER"), "{listed}");
+        assert!(
+            listed.contains(&format!("source: {source_text}")),
+            "the listing names its source: {listed}"
+        );
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/memory forget 1");
+        let forgotten = system_lines(&chat)[mark..].join("\n");
+        assert!(
+            forgotten.contains("forgot #1: MEMORY-FACT-MARKER"),
+            "{forgotten}"
+        );
+        assert!(forgotten.contains("tombstoned in"), "{forgotten}");
+        assert!(forgotten.contains(&source_text), "{forgotten}");
+        assert!(
+            chat.memory_prefix().is_empty(),
+            "a forgotten fact is not offered on later turns"
+        );
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/memory");
+        let after = system_lines(&chat)[mark..].join("\n");
+        assert!(after.contains("no facts yet"), "{after}");
+        let log = std::fs::read_to_string(&source).expect("facts log reads");
+        assert_eq!(log.lines().count(), 2, "{log}");
+        assert!(
+            log.contains("\"op\":\"add\"") && log.contains("\"op\":\"forget\""),
+            "the add record remains and the tombstone is appended: {log}"
+        );
+    }
+
+    /// `/init` writes the AGENTS.md stub and reviewer agent once, keeps an
+    /// existing copy byte-identical, and reloads the agent index so the
+    /// reviewer is selectable immediately in the same session.
+    #[test]
+    fn init_scaffolds_agent_defaults_and_agents_sees_the_reviewer_immediately() {
+        let dir = scratch();
+        let mut chat = session(&dir, None);
+        let project = scratch().into_path();
+        chat.project_dir = project.clone();
+        chat.refresh_project_docs();
+        chat.refresh_project_resources();
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/init");
+        let first = system_lines(&chat)[mark..].join("\n");
+        let agents_file = project.join("AGENTS.md");
+        let reviewer_file = project
+            .join(".wisp-chat")
+            .join("agents")
+            .join("reviewer.md");
+        assert!(agents_file.is_file(), "/init writes AGENTS.md: {first}");
+        assert!(
+            reviewer_file.is_file(),
+            "/init writes the reviewer agent: {first}"
+        );
+        assert!(first.contains("wrote"), "{first}");
+        let written = std::fs::read(&agents_file).expect("AGENTS.md reads");
+        let reviewer = std::fs::read(&reviewer_file).expect("reviewer.md reads");
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/agents");
+        let listed = system_lines(&chat)[mark..].join("\n");
+        assert!(listed.contains("reviewer"), "{listed}");
+        type_line(&mut chat, "/agents reviewer");
+        assert!(
+            chat.current_agent
+                .as_ref()
+                .is_some_and(|agent| agent.name == "reviewer"),
+            "the scaffolded reviewer is selectable without reopening"
+        );
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/init");
+        let second = system_lines(&chat)[mark..].join("\n");
+        assert!(second.contains("kept"), "{second}");
+        assert_eq!(
+            std::fs::read(&agents_file).expect("AGENTS.md reads"),
+            written,
+            "/init keeps an existing AGENTS.md byte-identical"
+        );
+        assert_eq!(
+            std::fs::read(&reviewer_file).expect("reviewer.md reads"),
+            reviewer,
+            "/init keeps an existing reviewer agent byte-identical"
+        );
     }
 
     /// After a restart, the next request carries a fresh capability

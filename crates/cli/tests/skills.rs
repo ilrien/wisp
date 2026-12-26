@@ -241,6 +241,82 @@ fn configured_deny_refuses_skills_run_before_the_script() {
     );
 }
 
+/// A fresh project with no skills installed yet: `wisp skills list` names
+/// its default root and exits 0 (the hint says how to add one), while an
+/// explicit missing root stays a typo refusal. Installing into the default
+/// root makes the same command list the skill with no extra arguments.
+#[test]
+fn default_skills_list_is_usable_on_a_fresh_project_and_explicit_missing_refuses() {
+    let dir = scratch();
+    let project = dir.join("fresh-project");
+    std::fs::create_dir_all(&project).expect("project");
+    let trust = dir.join("missing-trust");
+    let empty = run_env(&project, &trust, &["skills", "list"]);
+    assert!(
+        empty.status.success(),
+        "a fresh project lists zero skills: {}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+    let hint = String::from_utf8_lossy(&empty.stderr);
+    assert!(hint.contains(".wisp-chat/skills"), "{hint}");
+    assert!(hint.contains("wisp skills install"), "{hint}");
+    assert!(
+        empty.stdout.is_empty(),
+        "nothing is listed before an install"
+    );
+    assert!(
+        !project.join(".wisp-chat").join("skills").exists(),
+        "listing never creates the root as a side effect"
+    );
+
+    let explicit = run_env(&project, &trust, &["skills", "list", "typo-root"]);
+    assert_eq!(explicit.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&explicit.stderr).contains("skill discovery failed"),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+
+    let source = dir.join("hello-source");
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: hello\ndescription: Local hello skill\ntools:\n  - greet\n---\nSay hello.\n",
+    )
+    .expect("manifest");
+    let installed = run_env(
+        &project,
+        &trust,
+        &["skills", "install", source.to_str().expect("src")],
+    );
+    assert!(
+        installed.status.success(),
+        "install defaults to .wisp-chat/skills: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&installed.stdout).contains("installed skill hello"),
+        "{}",
+        String::from_utf8_lossy(&installed.stdout)
+    );
+    let listed = run_env(&project, &trust, &["skills", "list"]);
+    assert!(listed.status.success());
+    assert!(
+        String::from_utf8_lossy(&listed.stdout).contains("hello\tskill/hello/greet"),
+        "{}",
+        String::from_utf8_lossy(&listed.stdout)
+    );
+    assert!(
+        project
+            .join(".wisp-chat")
+            .join("skills")
+            .join("hello")
+            .join("SKILL.md")
+            .is_file(),
+        "the default install root is the project's .wisp-chat/skills"
+    );
+}
+
 fn run_env(dir: &Path, trust: &Path, args: &[&str]) -> std::process::Output {
     std::fs::create_dir_all(dir.join("home")).ok();
     let mut command = Command::new(env!("CARGO_BIN_EXE_wisp"));

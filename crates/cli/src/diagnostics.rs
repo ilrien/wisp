@@ -1157,8 +1157,8 @@ fn is_rust_char_literal(bytes: &[u8], index: usize) -> bool {
         return true;
     }
     let limit = (index + 7).min(bytes.len());
-    for offset in index + 2..limit {
-        match bytes[offset] {
+    for &byte in bytes.iter().take(limit).skip(index + 2) {
+        match byte {
             b'\'' => return true,
             b'\n' => return false,
             _ => {}

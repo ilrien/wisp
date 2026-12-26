@@ -14,11 +14,13 @@
 mod agents;
 mod answer;
 mod argv_spec;
+mod authority;
 mod branch;
 mod callargs;
 mod cmd;
 mod command_contrib;
 mod complete;
+mod context;
 mod doctor;
 mod events;
 mod export_html;
@@ -29,6 +31,7 @@ mod fanout;
 mod find;
 mod fleet;
 mod goals;
+mod headless;
 mod history;
 mod keybindings;
 mod loadout;
@@ -40,6 +43,8 @@ mod plain;
 mod plugin;
 mod plugin_lifecycle;
 mod plugin_provider;
+mod projection;
+mod provider_selection;
 mod queue;
 mod recall;
 mod recovery;
@@ -63,7 +68,9 @@ mod worktree;
 use cli::command_registry::{
     CommandError, CommandId, CommandRegistry, InvocationSource, EXEC_USAGE,
 };
+use headless::RunUsage;
 use plugin_lifecycle::{diagnostic, install_error_stage, recovery_member, LifecycleStage};
+use provider_selection::{discover_explicit_live, discover_live, resolve_live};
 use std::path::{Path, PathBuf};
 
 /// Resolve one path-position token: a leading dash is a flag, never
@@ -1437,15 +1444,14 @@ fn run_skills(mut args: impl Iterator<Item = String>) -> ! {
                 eprintln!("unknown skill {skill_name:?} in {root}");
                 std::process::exit(1);
             };
-            let (hard_denies, legacy_notice) =
-                crate::session::ChatSession::hard_deny_tools_from_files(
-                    &config::default_config_path(),
-                    &config::default_project_config_path(),
-                )
-                .unwrap_or_else(|error| {
-                    eprintln!("skills run refused: policy config: {error}");
-                    std::process::exit(1);
-                });
+            let (hard_denies, legacy_notice) = crate::authority::hard_deny_tools_from_files(
+                &config::default_config_path(),
+                &config::default_project_config_path(),
+            )
+            .unwrap_or_else(|error| {
+                eprintln!("skills run refused: policy config: {error}");
+                std::process::exit(1);
+            });
             if let Some(notice) = legacy_notice {
                 eprintln!("{notice}");
             }
@@ -2819,241 +2825,6 @@ fn replay(dir: &Path, session: &str) {
     );
 }
 
-/// Selects exactly one ready provider without silently choosing an
-/// arbitrary credential. An empty discovery is the intentional local
-/// echo mode. The operator's saved choice (`/model save`) always
-/// wins — with one ready provider it is the model that gets used,
-/// with several it breaks the tie. When it does not match, several
-/// ready providers are ambiguous, and any named failure alongside
-/// a ready provider is surfaced rather than hidden.
-fn select_live_provider(
-    mut ready: Vec<session::LiveProvider>,
-    failures: &[String],
-    preferred: Option<(&str, &str)>,
-) -> Result<Option<session::LiveProvider>, String> {
-    // The saved default applies at any provider count: reporting
-    // "default saved" while running the first catalog model
-    // anyway is the bug this branch order exists to avoid.
-    if let Some((index, model)) = preferred.and_then(|(name, model)| {
-        ready
-            .iter()
-            .position(|entry| entry.name == name)
-            .map(|index| (index, model))
-    }) {
-        let mut chosen = ready.remove(index);
-        chosen.model = model.to_string();
-        if !failures.is_empty() {
-            return Err(format!(
-                "live provider configuration is partially unavailable; chosen provider: {}; failed provider(s): {}; fix or remove the failed configuration before starting",
-                chosen.name,
-                failures.join("; ")
-            ));
-        }
-        return Ok(Some(chosen));
-    }
-    if ready.len() > 1 {
-        ready.sort_by(|left, right| left.name.cmp(&right.name));
-        let names = ready
-            .iter()
-            .map(|provider| provider.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "live provider selection is ambiguous: {names}; configure exactly one provider as the session default (`wisp default <provider> <model>`, or `wisp logout <provider>` to remove one)"
-        ));
-    }
-    if let Some(provider) = ready.pop() {
-        if !failures.is_empty() {
-            return Err(format!(
-                "live provider configuration is partially unavailable; ready provider: {}; failed provider(s): {}; fix or remove the failed configuration before starting",
-                provider.name,
-                failures.join("; ")
-            ));
-        }
-        return Ok(Some(provider));
-    }
-    if !failures.is_empty() {
-        return Err(format!(
-            "live provider selected but unavailable: {}",
-            failures.join("; ")
-        ));
-    }
-    Ok(None)
-}
-
-fn discover_explicit_live(
-    provider: &str,
-    model: Option<&str>,
-    remember_root: Option<&Path>,
-) -> Result<session::LiveProvider, String> {
-    let path = config::credentials::default_path()
-        .map_err(|error| format!("live provider configuration unavailable: {error}"))?;
-    let entries = config::credentials::load_file(&path)
-        .map_err(|error| format!("live provider configuration unavailable: {error}"))?;
-    let creds = resolve_live(&path, &entries, provider)
-        .map_err(|error| format!("provider {provider} unavailable: {error}"))?;
-    let url = if creds.base_url.trim().is_empty() {
-        provider::default_base_url(provider)
-            .ok_or_else(|| format!("{provider}: no base URL configured"))?
-    } else {
-        creds.base_url.trim()
-    };
-    let adapter = provider::OpenAiAdapter::with_shape(
-        &provider::ProviderConfig::new(url, &creds.api_key, provider::UNSET_MODEL),
-        provider::shape_for_provider(provider),
-    )
-    .map_err(|error| format!("{provider}: {error}"))?
-    .with_credential(spend::credential_kind(creds.auth));
-    let chosen_model = match model {
-        Some(explicit) => explicit.to_string(),
-        None => session::read_catalog(provider)
-            .into_iter()
-            .next()
-            .or_else(|| {
-                external_auth::pi_catalog_models(provider)
-                    .into_iter()
-                    .next()
-                    .map(|m| m.id)
-            })
-            .or_else(|| (provider == "subq").then(|| "subq-savant-latest".to_string()))
-            .or_else(|| {
-                remember_root
-                    .and_then(session::recall_model)
-                    .filter(|(saved_provider, _)| saved_provider == provider)
-                    .map(|(_, saved_model)| saved_model)
-            })
-            .ok_or_else(|| {
-                format!(
-                    "{provider}: credentials selected but no cached model; pass `--model <id>` or run `wisp models {provider}`"
-                )
-            })?,
-    };
-    Ok(session::LiveProvider {
-        name: creds.provider,
-        model: chosen_model,
-        source: session::LiveSource::Http(adapter),
-    })
-}
-
-/// Discover the single configured live provider for one-shot CLI execution
-/// (and, before `docs/design/web-retirement.md`, the web workbench).
-/// The session runtime remains owned by `ChatSession`.
-/// `remember_root` (the interactive session root, if any) lets a
-/// remembered project model rescue a provider whose catalog cache is
-/// missing — applied unverified, like `/model` without a cache.
-fn discover_live(remember_root: Option<&Path>) -> Result<Option<session::LiveProvider>, String> {
-    let path = config::credentials::default_path()
-        .map_err(|error| format!("live provider configuration unavailable: {error}"))?;
-    let entries = config::credentials::load_file(&path)
-        .map_err(|error| format!("live provider configuration unavailable: {error}"))?;
-    let mut names = config::credentials::list_providers(&entries);
-    names.extend(config::credentials::env_providers());
-    // A bridged provider is only a candidate once its catalog is
-    // cached (either in Wisp's catalog file or Pi's models files, or
-    // SubQ Savant's built-in presets). Ambient credential discovery must
-    // not break a session on a machine that merely has another harness
-    // installed without usable models.
-    names.extend(external_auth::providers().into_iter().filter(|name| {
-        !session::read_catalog(name).is_empty()
-            || !external_auth::pi_catalog_models(name).is_empty()
-            || name == "subq"
-    }));
-    // Keyless endpoints are discoverable too, but only for the
-    // providers that connect without a key: a bare base URL for a
-    // keyed provider authenticates nothing and stays invisible.
-    names.extend(
-        config::credentials::keyless_providers(&entries)
-            .into_iter()
-            .filter(|name| provider::key_optional(name)),
-    );
-    names.sort();
-    names.dedup();
-    let mut ready = Vec::new();
-    let mut failures = Vec::new();
-    for name in names {
-        // Expired OAuth grants refresh here (one attempt, written
-        // back), so a rebooted session resumes live instead of silently
-        // dropping to echo.
-        let creds = match resolve_live(&path, &entries, &name) {
-            Ok(creds) => creds,
-            Err(error) => {
-                failures.push(format!("{name}: {error}"));
-                continue;
-            }
-        };
-        let url = if creds.base_url.trim().is_empty() {
-            match provider::default_base_url(&name) {
-                Some(url) => url,
-                None => {
-                    failures.push(format!("{name}: no base URL configured"));
-                    continue;
-                }
-            }
-        } else {
-            creds.base_url.trim()
-        };
-        // The config's model slot is the FALLBACK for a request that
-        // names no model; the discovery below resolves the model from
-        // the catalogue and names it on the request. "chat" was a
-        // placeholder that looked like a real model id — a provider
-        // that ever received it answered for a model called "chat".
-        let adapter = match provider::OpenAiAdapter::with_shape(
-            &provider::ProviderConfig::new(url, &creds.api_key, provider::UNSET_MODEL),
-            provider::shape_for_provider(&name),
-        ) {
-            Ok(adapter) => adapter.with_credential(spend::credential_kind(creds.auth)),
-            Err(error) => {
-                failures.push(format!("{name}: {error}"));
-                continue;
-            }
-        };
-        let Some(model) = session::read_catalog(&name)
-            .into_iter()
-            .next()
-            .or_else(|| {
-                external_auth::pi_catalog_models(&name)
-                    .into_iter()
-                    .next()
-                    .map(|m| m.id)
-            })
-            .or_else(|| (name == "subq").then(|| "subq-savant-latest".to_string()))
-        else {
-            // No cached catalog: a remembered project model still
-            // applies (unverified) when this discovery runs for an
-            // interactive session root; otherwise today's error stands.
-            let rescued = remember_root
-                .and_then(session::recall_model)
-                .filter(|(provider, _)| provider == &name)
-                .map(|(_, model)| model);
-            let Some(model) = rescued else {
-                failures.push(format!(
-                    "{name}: credentials selected but no cached model; run `wisp models {name}`"
-                ));
-                continue;
-            };
-            ready.push(session::LiveProvider {
-                name,
-                model,
-                source: session::LiveSource::Http(adapter),
-            });
-            continue;
-        };
-        ready.push(session::LiveProvider {
-            name,
-            model,
-            source: session::LiveSource::Http(adapter),
-        });
-    }
-    let remembered = remember_root.and_then(session::recall_model);
-    select_live_provider(
-        ready,
-        &failures,
-        remembered
-            .as_ref()
-            .map(|(name, model)| (name.as_str(), model.as_str())),
-    )
-}
-
 /// Open the fullscreen terminal surface over `root`.
 ///
 /// The keyboard comes from stdin and the frame goes to stdout, so both
@@ -3643,22 +3414,18 @@ fn run_exec(
     // contends with the open writer.
     let session_id = chat.session_id().as_str().to_string();
     let through = chat.high_water_mark();
-    let partial = final_json && result.is_ok() && chat.exec_output_limited();
     let cancelled = chat.exec_was_cancelled();
     let provider_model = chat
         .exec_provider()
         .map(|(provider, model)| (provider.to_string(), model.to_string()));
-    let mut failed = result.is_err() || partial;
-    let mut outcome = if result.is_err() && cancelled {
-        "cancelled"
-    } else if partial {
-        "partial"
-    } else if failed {
-        "failed"
-    } else {
-        "completed"
-    }
-    .to_string();
+    let mut outcome = headless::resolve_outcome(headless::TurnOutcomeFacts {
+        turn_failed: result.is_err(),
+        cancelled,
+        output_limited: chat.exec_output_limited(),
+        final_json,
+    });
+    let partial = outcome == headless::ExecOutcome::Partial;
+    let mut failed = outcome.failed();
     let reply_value = result.as_ref().ok().cloned();
     let mut error_value = result.as_ref().err().cloned();
     if let Err(reason) = &result {
@@ -3669,36 +3436,26 @@ fn run_exec(
     }
     drop(chat);
     let mut result_json: Option<provider::JVal> = None;
-    if outcome == "completed" {
+    if outcome == headless::ExecOutcome::Completed {
         if let Some(schema) = schema {
-            let validation = match reply_value.as_deref() {
-                None => Err("completed run has no reply".to_string()),
-                Some(reply) => match provider::parse_json_floats(reply.as_bytes()) {
-                    Ok(value) => match schema.validate(&value) {
-                        Ok(()) => {
-                            result_json = Some(value);
-                            Ok(())
-                        }
-                        Err(errors) => Err(errors.join("; ")),
-                    },
-                    Err(error) => Err(format!("reply is not a JSON value ({error})")),
-                },
-            };
-            if let Err(detail) = validation {
-                let message = format!("output schema validation failed: {detail}");
-                eprintln!("wisp exec: {message}");
-                outcome = "failed".to_string();
-                error_value = Some(message);
-                failed = true;
+            match headless::validate_output_schema(schema, reply_value.as_deref()) {
+                Ok(value) => result_json = Some(value),
+                Err(detail) => {
+                    let message = format!("output schema validation failed: {detail}");
+                    eprintln!("wisp exec: {message}");
+                    outcome = headless::ExecOutcome::Failed;
+                    error_value = Some(message);
+                    failed = true;
+                }
             }
         }
     }
     if final_json {
-        let usage = summarize_run_usage(root, &session_id, start, through);
+        let usage = headless::summarize_run_usage(root, &session_id, start, through);
         print_final_result(
             Some(&session_id),
             demo,
-            &outcome,
+            outcome.as_str(),
             (start, through),
             provider_model
                 .as_ref()
@@ -3727,29 +3484,6 @@ fn run_exec(
     }
 }
 
-fn jval_json(value: &provider::JVal) -> String {
-    use provider::JVal;
-    match value {
-        JVal::Null => "null".to_string(),
-        JVal::Bool(flag) => flag.to_string(),
-        JVal::Int(number) => number.to_string(),
-        JVal::Float(number) if number.is_finite() => format!("{number}"),
-        JVal::Float(_) => "null".to_string(),
-        JVal::Str(text) => provider::esc(text),
-        JVal::Arr(items) => {
-            let joined: Vec<String> = items.iter().map(jval_json).collect();
-            format!("[{}]", joined.join(","))
-        }
-        JVal::Obj(pairs) => {
-            let joined: Vec<String> = pairs
-                .iter()
-                .map(|(key, item)| format!("{}:{}", provider::esc(key), jval_json(item)))
-                .collect();
-            format!("{{{}}}", joined.join(","))
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn print_final_result(
     session_id: Option<&str>,
@@ -3762,29 +3496,21 @@ fn print_final_result(
     usage: &RunUsage,
     result_json: Option<&provider::JVal>,
 ) {
-    let value =
-        |value: Option<u64>| value.map_or_else(|| "null".to_string(), |value| value.to_string());
-    let json_text = |text: Option<&str>| text.map_or_else(|| "null".to_string(), provider::esc);
-    let run_id = event_end
-        .filter(|end| *end > event_start.unwrap_or(0))
-        .zip(session_id)
-        .map(|(_, session)| format!("{session}:{}", event_start.unwrap_or(0) + 1));
-    let result_json = result_json.map_or_else(|| "null".to_string(), jval_json);
-    println!(
-        "{{\"schema\":\"eve/final-result-v0\",\"session_id\":{},\"run_id\":{},\"provider\":{},\"model\":{},\"demo\":{},\"outcome\":{},\"event_start\":{},\"event_end\":{},\"reply\":{},\"error\":{},\"result\":{},\"usage\":{}}}",
-        json_text(session_id),
-        json_text(run_id.as_deref()),
-        json_text(provider_model.map(|(provider, _)| provider)),
-        json_text(provider_model.map(|(_, model)| model)),
+    let usage_json = usage.json();
+    let result = headless::FinalResult {
+        session_id,
         demo,
-        provider::esc(outcome),
-        value(event_start),
-        value(event_end),
-        json_text(reply),
-        json_text(error),
+        outcome,
+        event_start,
+        event_end,
+        provider: provider_model.map(|(provider, _)| provider),
+        model: provider_model.map(|(_, model)| model),
+        reply,
+        error,
+        usage_json: &usage_json,
         result_json,
-        usage.json()
-    );
+    };
+    println!("{}", result.render());
 }
 
 /// What `wisp login` does with the pasted line: keyless providers
@@ -4155,52 +3881,6 @@ fn run_oauth_login(rest: &[String]) {
             eprintln!("oauth login failed: {error}");
             std::process::exit(1);
         }
-    }
-}
-
-/// Resolves one provider for a live call: normal resolution,
-/// plus one OAuth refresh attempt when the access token expired
-/// and a refresh grant is stored. The refreshed grant is written
-/// back before retrying, so the next command finds it fresh.
-fn resolve_live(
-    path: &Path,
-    entries: &config::credentials::CredentialEntries,
-    name: &str,
-) -> Result<config::credentials::ProviderCredentials, String> {
-    match external_auth::resolve(entries, name) {
-        Err(config::credentials::CredentialsError::TokenExpired { .. }) => {
-            let fresh = config::credentials::load_file(path).map_err(|error| error.to_string())?;
-            let Some(grant) = config::credentials::oauth_grant(&fresh, name) else {
-                return Err(format!(
-                    "oauth token expired and no refresh grant stored — `wisp login --oauth {name} ...` again"
-                ));
-            };
-            oauth::refresh_grant(&grant, path)?;
-            let fresh = config::credentials::load_file(path).map_err(|error| error.to_string())?;
-            config::credentials::resolve(&fresh, name).map_err(|error| error.to_string())
-        }
-        // No key and no grant, but a keyless endpoint: local
-        // servers connect with nothing but the URL. Keyed
-        // providers never land here — `key_optional` gates the
-        // fallback, so a base URL alone cannot authenticate them.
-        Err(error @ config::credentials::CredentialsError::UnknownProvider { .. })
-            if provider::key_optional(name) =>
-        {
-            match (
-                config::credentials::normalize_provider(name),
-                config::credentials::keyless_base_url(entries, name),
-            ) {
-                (Some(provider), Some(base_url)) => Ok(config::credentials::ProviderCredentials {
-                    provider,
-                    api_key: String::new(),
-                    base_url,
-                    from_env: false,
-                    auth: config::credentials::AuthSource::Keyless,
-                }),
-                _ => Err(error.to_string()),
-            }
-        }
-        other => other.map_err(|error| error.to_string()),
     }
 }
 
@@ -4829,140 +4509,6 @@ pub(crate) fn summarize_usage(root: &Path) -> Result<UsageLedger, String> {
     Ok(ledger)
 }
 
-/// Usage recorded inside one exec run's event range, as data for the
-/// typed final result. Complete counters are facts; incomplete or
-/// corrupt records make `complete` false and the total cost null.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RunUsage {
-    rounds: u64,
-    reported_rounds: u64,
-    incomplete_rounds: u64,
-    skipped_corrupt: u64,
-    prompt_tokens: u64,
-    completion_tokens: u64,
-    total_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-    unpriced_rounds: u64,
-    priced_cost_usd_micro: u64,
-}
-
-impl RunUsage {
-    fn empty() -> Self {
-        Self {
-            rounds: 0,
-            reported_rounds: 0,
-            incomplete_rounds: 0,
-            skipped_corrupt: 0,
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            total_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            unpriced_rounds: 0,
-            priced_cost_usd_micro: 0,
-        }
-    }
-
-    fn complete(&self) -> bool {
-        self.incomplete_rounds == 0 && self.skipped_corrupt == 0
-    }
-
-    fn cost_usd_micro(&self) -> Option<u64> {
-        (self.complete() && self.unpriced_rounds == 0).then_some(self.priced_cost_usd_micro)
-    }
-
-    fn json(&self) -> String {
-        let cost = match self.cost_usd_micro() {
-            Some(micro) => micro.to_string(),
-            None => "null".to_string(),
-        };
-        format!(
-            "{{\"complete\":{},\"rounds\":{},\"reported_rounds\":{},\"incomplete_rounds\":{},\"skipped_corrupt\":{},\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{},\"cache_read_tokens\":{},\"cache_write_tokens\":{},\"unpriced_rounds\":{},\"cost_usd_micro\":{cost}}}",
-            self.complete(),
-            self.rounds,
-            self.reported_rounds,
-            self.incomplete_rounds,
-            self.skipped_corrupt,
-            self.prompt_tokens,
-            self.completion_tokens,
-            self.total_tokens,
-            self.cache_read_tokens,
-            self.cache_write_tokens,
-            self.unpriced_rounds,
-        )
-    }
-}
-
-/// Sums usage frames within `(start, end]` of one session's journal,
-/// behind the same bounded replay `wisp usage` uses. A corrupt frame
-/// counts as incomplete, never as a silent zero.
-fn summarize_run_usage(
-    root: &Path,
-    session: &str,
-    start: Option<u64>,
-    end: Option<u64>,
-) -> RunUsage {
-    let mut usage = RunUsage::empty();
-    let Some(end) = end else {
-        return usage;
-    };
-    let after = start.unwrap_or(0);
-    if end <= after {
-        return usage;
-    }
-    let Ok(session_id) = corelib::SessionId::new(session) else {
-        usage.skipped_corrupt += 1;
-        return usage;
-    };
-    let replay =
-        corelib::segments::replay_session_dir(&root.join("segments"), &session_id, |item| {
-            let corelib::journal::ReplayItem::Record(record) = item else {
-                return true;
-            };
-            let sequence = record.event().sequence.get();
-            if sequence <= after || sequence > end {
-                return true;
-            }
-            if record.event().kind != corelib::EventKind::Usage {
-                return true;
-            }
-            usage.rounds += 1;
-            let payload = String::from_utf8_lossy(record.event().payload.as_slice());
-            let Some(billed) = looplib::CallUsage::parse(&payload) else {
-                usage.skipped_corrupt += 1;
-                return true;
-            };
-            if !billed.reported {
-                usage.incomplete_rounds += 1;
-                return true;
-            }
-            usage.reported_rounds += 1;
-            usage.prompt_tokens = usage.prompt_tokens.saturating_add(billed.prompt_tokens);
-            usage.completion_tokens = usage
-                .completion_tokens
-                .saturating_add(billed.completion_tokens);
-            usage.total_tokens = usage.total_tokens.saturating_add(billed.total_tokens);
-            usage.cache_read_tokens = usage
-                .cache_read_tokens
-                .saturating_add(billed.cache_read_tokens);
-            usage.cache_write_tokens = usage
-                .cache_write_tokens
-                .saturating_add(billed.cache_write_tokens);
-            match billed.cost_usd_micro {
-                Some(micro) => {
-                    usage.priced_cost_usd_micro = usage.priced_cost_usd_micro.saturating_add(micro);
-                }
-                None => usage.unpriced_rounds += 1,
-            }
-            true
-        });
-    if replay.is_err() {
-        usage.skipped_corrupt += 1;
-    }
-    usage
-}
-
 /// `wisp usage [session-root]`: aggregates the EVE-55 ledger.
 fn run_usage(root: &Path) {
     let ledger = summarize_usage(root).unwrap_or_else(|error| {
@@ -5322,8 +4868,8 @@ mod login_tests {
 mod registry_tests {
     use super::{
         deliver_report_text, dollars_per_million_to_micro, extract_overlay_rates,
-        extract_overlay_windows, parse_registry_ids, registry_cache_fresh, registry_url,
-        select_live_provider, session, validate_default,
+        extract_overlay_windows, parse_registry_ids, registry_cache_fresh, registry_url, session,
+        validate_default,
     };
 
     #[test]
@@ -5444,64 +4990,6 @@ mod registry_tests {
         assert!(parse_registry_ids("any", br#"{"nope":[]}"#).is_err());
     }
 
-    fn fake_live(name: &str) -> session::LiveProvider {
-        let adapter = provider::OpenAiAdapter::new(&provider::ProviderConfig::new(
-            "http://127.0.0.1:1",
-            "test-key",
-            "test-model",
-        ))
-        .expect("test adapter config");
-        session::LiveProvider {
-            name: name.to_string(),
-            model: "test-model".to_string(),
-            source: session::LiveSource::Http(adapter),
-        }
-    }
-
-    #[test]
-    fn multiple_ready_live_providers_fail_actionably() {
-        let error =
-            match select_live_provider(vec![fake_live("zeta"), fake_live("alpha")], &[], None) {
-                Ok(_) => panic!("ambiguous selection must not fall back to echo"),
-                Err(error) => error,
-            };
-        assert!(error.contains("ambiguous"), "{error}");
-        assert!(error.contains("alpha, zeta"), "{error}");
-        assert!(error.contains("wisp default"), "{error}");
-    }
-
-    /// The tiebreak every other CLI offers the operator: a saved
-    /// selection wins over an ambiguous ready set, and the
-    /// remembered model comes with it. A default naming a
-    /// provider that is not ready keeps the ambiguity error —
-    /// the startup gate must not resurrect a logged-out key.
-    #[test]
-    fn a_saved_default_breaks_ambiguity() {
-        let selected = select_live_provider(
-            vec![fake_live("zeta"), fake_live("alpha")],
-            &[],
-            Some(("zeta", "mz")),
-        )
-        .expect("a resolvable default selects");
-        let selected = selected.expect("a selection is made");
-        assert_eq!(selected.name, "zeta", "the saved provider wins");
-        assert_eq!(selected.model, "mz", "and so does the saved model");
-    }
-
-    #[test]
-    fn a_saved_default_naming_absent_provider_keeps_ambiguity() {
-        let error = match select_live_provider(
-            vec![fake_live("zeta"), fake_live("alpha")],
-            &[],
-            Some(("ghost", "mg")),
-        ) {
-            Ok(_) => panic!("a dead default must not look like a solution"),
-            Err(error) => error,
-        };
-        assert!(error.contains("ambiguous"), "{error}");
-        assert!(error.contains("alpha, zeta"), "{error}");
-    }
-
     #[test]
     fn default_validation_normalizes_and_bounds_the_pair() {
         assert_eq!(
@@ -5521,13 +5009,6 @@ mod registry_tests {
             validate_default("minimax", &"x".repeat(129)).is_err(),
             "overlong model refused"
         );
-    }
-
-    #[test]
-    fn no_ready_live_provider_keeps_local_echo() {
-        assert!(select_live_provider(Vec::new(), &[], None)
-            .expect("empty discovery is intentional echo")
-            .is_none());
     }
 
     #[test]
@@ -5581,47 +5062,6 @@ mod registry_tests {
             "the first report stands"
         );
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_saved_default_applies_with_exactly_one_ready_provider() {
-        let selected = select_live_provider(vec![fake_live("zeta")], &[], Some(("zeta", "mz")))
-            .expect("a resolvable default selects");
-        let selected = selected.expect("a selection is made");
-        assert_eq!(selected.name, "zeta", "the single ready provider is used");
-        assert_eq!(
-            selected.model, "mz",
-            "the saved model replaces the first catalog model"
-        );
-    }
-
-    #[test]
-    fn a_saved_default_match_does_not_hide_broken_providers() {
-        let error = match select_live_provider(
-            vec![fake_live("zeta"), fake_live("alpha")],
-            &["broken: bad key".to_string()],
-            Some(("zeta", "mz")),
-        ) {
-            Ok(_) => panic!("a broken credential must not be silently skipped"),
-            Err(error) => error,
-        };
-        assert!(error.contains("partially unavailable"), "{error}");
-        assert!(error.contains("broken: bad key"), "{error}");
-    }
-
-    #[test]
-    fn one_ready_provider_with_named_failures_is_not_silent() {
-        let error = match select_live_provider(
-            vec![fake_live("ready")],
-            &["stale: no cached model".to_string()],
-            None,
-        ) {
-            Ok(_) => panic!("partial configuration must be actionable"),
-            Err(error) => error,
-        };
-        assert!(error.contains("partially unavailable"), "{error}");
-        assert!(error.contains("ready provider: ready"), "{error}");
-        assert!(error.contains("stale: no cached model"), "{error}");
     }
 }
 

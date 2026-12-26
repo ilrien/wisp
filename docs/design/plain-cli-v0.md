@@ -529,3 +529,40 @@ restored golden frames and terminal-boundary gate (`tui-return-v0.md`), and
 the existing `frontend` compatibility suite. Run the bounded workspace
 quality gate and negative controls after changes: `bash scripts/verify.sh`
 and `bash scripts/test-gates.sh`.
+
+## Session seams (RD-37)
+
+The session module is split into five focused seams with executable
+tests, without changing journal bytes or CLI surfaces:
+
+- Provider selection — `crates/cli/src/provider_selection.rs` owns
+  discovery (`discover_live`, `discover_explicit_live`), OAuth refresh
+  (`resolve_live`), and the one-provider decision (`select_live_provider`
+  with `PreferredModel`): saved-default tie-break, ambiguity refusal,
+  and surfaced partial failures.
+- Authority — `crates/cli/src/authority.rs` owns project-trust resolution
+  (`resolve_project_trust` / `TrustDecision`), configured exact deny
+  loading, offered-schema filtering (`provider_tools` / `chat_catalog`),
+  the one-shot `Approver`, approval/trust/posture wording, the
+  destructive badge classifier, and the workspace sandbox verdict.
+- Context building — `crates/cli/src/context.rs` owns project doc loading
+  and prefixes, memory prefixes with their byte caps, turn context
+  composition, and the capability preamble (`CapabilityView`,
+  `MemorySource`) plus context prepending order.
+- Terminal projection — `crates/cli/src/projection.rs` owns
+  `rebuild_view_from_journal`, `RebuildStats`, `SessionUsage`, replay
+  admission/settle/usage reconstruction, and echo-envelope stripping into
+  the shared presentation-neutral view used by terminal, line, web, and
+  report surfaces.
+- Headless outcomes — `crates/cli/src/headless.rs` owns `ExecOutcome`,
+  `resolve_outcome`, schema validation for `--output-schema`,
+  `eve/final-result-v0` rendering (`FinalResult`), and `RunUsage` /
+  `summarize_run_usage` for the run's event range.
+
+Each seam has module unit tests pinning its contract; the existing
+binary-level fixtures (`exec.rs`, `authority_matrix.rs`,
+`policy_trust_matrix.rs`, `coding_session.rs`, `pty_surface.rs`,
+`auth.rs`, `provider_failures.rs`) keep pinning journal and CLI
+compatibility end to end. Subprocess plugins still run with ambient user
+authority; these seams are organization and testability boundaries, not a
+sandbox claim.

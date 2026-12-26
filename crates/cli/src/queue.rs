@@ -363,7 +363,7 @@ fn run_queue(plan: &Plan) -> ! {
             std::process::exit(2);
         }
     };
-    let live = crate::discover_live(Some(&plan.root)).unwrap_or_else(|error| {
+    let live = crate::provider_selection::discover_live(Some(&plan.root)).unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(1);
     });

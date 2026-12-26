@@ -135,7 +135,7 @@ pub fn probe(
         // the configured exact denials apply before `tools/call`.
         let catalog = crate::session::mcp_catalog_for_tools(&[(server, listed_tools.as_slice())])
             .map_err(|error| format!("call {mapped}: policy catalog: {error}"))?;
-        let (hard_denies, legacy_notice) = crate::session::ChatSession::hard_deny_tools_from_files(
+        let (hard_denies, legacy_notice) = crate::authority::hard_deny_tools_from_files(
             &config::default_config_path(),
             &config::default_project_config_path(),
         )

@@ -214,6 +214,25 @@ resume context checks, and cancellation coverage from installed binaries.
   [Worker inheritance](../design/subagent-fanout-v0.md#what-a-worker-inherits-as-shipped) ·
   [Usable-defaults fixture](../../crates/cli/tests/usable_defaults.rs) ·
   [Skills fixture](../../crates/cli/tests/skills.rs)
+- **RD-37.** Five session seams now live in focused modules with
+  executable unit tests while journal and CLI bytes stay unchanged:
+  `provider_selection` (discovery, OAuth refresh, saved-default
+  tie-break, ambiguity and partial-failure refusals), `authority`
+  (project-trust resolution, configured exact denies, offered-schema
+  filtering, one-shot approver, posture words, sandbox verdict),
+  `context` (doc and memory prefixes with their caps, turn context
+  composition, capability preamble and prepend order), `projection`
+  (journal-to-view rebuild, replay stats and usage, echo-envelope
+  stripping), and `headless` (`ExecOutcome` resolution, output-schema
+  validation, `eve/final-result-v0` rendering, run usage summary).
+  Existing binary-level fixtures keep pinning end-to-end journal and
+  CLI compatibility; ambient-authority wording is unchanged.
+  [Session seams](../design/plain-cli-v0.md#session-seams-rd-37) ·
+  [Provider selection seam](../../crates/cli/src/provider_selection.rs) ·
+  [Authority seam](../../crates/cli/src/authority.rs) ·
+  [Context seam](../../crates/cli/src/context.rs) ·
+  [Projection seam](../../crates/cli/src/projection.rs) ·
+  [Headless seam](../../crates/cli/src/headless.rs)
 - **RD-10, RD-11, and RD-12.** Narrow panes retain the connection and send hints
   when completions open. Model shorthand ranks base IDs ahead of tied
   variants, and a single adjacent-letter swap can recover an otherwise

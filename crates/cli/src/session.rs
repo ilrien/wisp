@@ -6,7 +6,16 @@
 //! drive the same function without a terminal. Lines starting with
 //! `/` dispatch to slash commands; anything else submits a turn.
 
+use crate::authority::{
+    chat_catalog, is_destructive_tool_name, provider_tools, workspace_sandbox_verdict, OneShot,
+};
+use crate::context::{load_project_docs, ProjectDoc};
 use crate::loadout::{self, ActiveLoadout, LoadoutName, LoadoutStatus, SharedProviders};
+#[cfg(test)]
+pub(crate) use crate::projection::replay_parity_fixture;
+pub(crate) use crate::projection::{
+    rebuild_view_from_journal, strip_provider_envelope, SessionUsage,
+};
 use crate::turn::TurnSource;
 use cli::command_registry::{CommandId, CommandRegistry};
 use frontend::view::{
@@ -15,7 +24,7 @@ use frontend::view::{
 };
 use looplib::{
     AgentLoop, CallUsage, CompactPolicy, LoopConfig, ProviderEvent, RunOutcome, SessionPhase,
-    TurnMarker, USER_NOTE_SCHEMA,
+    TurnMarker,
 };
 use pluginapi::approval::{PolicyRule, ToolCatalog};
 use pluginapi::registry::{Activator, Disposable};
@@ -67,22 +76,13 @@ impl looplib::Provider for QueueProvider {
 /// It is an ordinary catalog entry under the same gate as every other
 /// tool. It prompts under `Ask`. Exact
 /// names in `policy.deny_tools` take precedence.
-const SHELL_TOOL: &str = "tool/shell";
-const SEARCH_TOOL: &str = "tool/search";
-/// The exact tool names the host never dispatches.
-///
-/// The shipped list is **empty**. Wisp supplies no name of its own:
-/// every restriction is the operator's `policy.deny_tools`. The
-/// mechanism is unchanged — a name here is denied ahead of the
-/// approval gate and cannot be released by `/policy allow`, a per-tool
-/// rule, or a restored session grant — but the default content is
-/// nothing. See `docs/design/safety-yolo-v0.md`.
-const BUILTIN_HARD_DENY_TOOLS: [&str; 0] = [];
+pub(crate) const SHELL_TOOL: &str = "tool/shell";
+pub(crate) const SEARCH_TOOL: &str = "tool/search";
 const DEFAULT_TOOL_POLICY: PolicyRule = PolicyRule::Allow;
 /// File edits proposed through `/edit`, dispatched through the
 /// same gate: the Ask prompt shows the unified diff, the grant
 /// journals it as the call output.
-const EDIT_TOOL: &str = "tool/edit";
+pub(crate) const EDIT_TOOL: &str = "tool/edit";
 
 /// The durable record of the last failed restore, in the session root.
 ///
@@ -106,12 +106,6 @@ const INITIAL_SESSION_ID: &str = "chat";
 const NEW_SESSION_NAME_LIMIT: usize = 1024;
 /// Rendered edit diffs truncate here with a marker.
 const EDIT_DIFF_MAX: usize = 8 << 10;
-/// Whether the named tool is destructive for the permission prompt's
-/// informational badge. This does not affect the approval rule: the
-/// host's hard-deny policy matches exact tool names only.
-fn is_destructive_tool_name(name: &str) -> bool {
-    pluginapi::approval::destructive_class(name).is_some()
-}
 /// Approval prompt detail truncates here: the full diff journals,
 /// the prompt shows the head.
 const PERMISSION_DETAIL_MAX: usize = 2048;
@@ -119,7 +113,7 @@ const PERMISSION_DETAIL_MAX: usize = 2048;
 /// the approval prompt shows them at: the operator reads the same
 /// arguments in both places, and a row that carried more than the
 /// prompt did would be a second, longer reading of the same fact.
-const CALL_ARGS_MAX: usize = PERMISSION_DETAIL_MAX;
+pub(crate) const CALL_ARGS_MAX: usize = PERMISSION_DETAIL_MAX;
 /// Resume manners: a restored history deeper than twenty turns earns a
 /// pointer to `/compact`. Line sessions have no viewport geometry, so
 /// the threshold is turns rather than rendered rows.
@@ -154,16 +148,11 @@ const SANDBOX_DISCLAIMER: &str = "Wisp is not a sandbox — run untrusted repos 
 /// that more are loaded.
 const CARD_CONTEXT_NAMES: usize = 6;
 
-/// Project context files, in load order, plus the doc budgets: the
-/// canonical discovery set lives in `config::discover` (Unit 8)
-/// so every consumer agrees on what feeds context. Aliased here so
-/// the session reads the same values the gate pins.
+/// Project context files, in load order: the canonical discovery set
+/// lives in `config::discover` (Unit 8) so every consumer agrees on
+/// what feeds context. Aliased here so the session reads the same
+/// values the gate pins.
 const PROJECT_DOCS: [&str; 3] = config::discover::PROJECT_DOC_NAMES;
-const PROJECT_DOC_TOTAL_MAX: usize = config::discover::DOC_TOTAL_MAX;
-/// Total memory bytes per turn context: facts are small, and the
-/// per-fact cap bounds the count's damage — this bounds the
-/// sum, with a truncation marker when it bites.
-const MEMORY_TOTAL_MAX: usize = 8 << 10;
 /// Restore parks are unique per call: concurrent restores must never
 /// share a park dir — sharing its lock file turns the second restore
 /// into "parked nothing" and the first's cleanup deletes the second's
@@ -172,42 +161,6 @@ static RESTORE_PARK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// UI-outbox request ids: unique per request on this machine, so a
 /// supervisor watching the outbox can answer a question by id.
 static UI_REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// One loaded project doc: bytes plus the freshness key
-/// (`len` + `mtime`) the per-submit reload compares. Read through
-/// the canonical `config::discover` reader so the session can
-/// never drift from what the gate pins; foreign provenance stays
-/// on the discovered doc for the project-trust seam (Unit 9).
-struct ProjectDoc {
-    name: &'static str,
-    bytes: Vec<u8>,
-    truncated: bool,
-    foreign: bool,
-    len: u64,
-    mtime: std::time::SystemTime,
-}
-
-/// Reads every present project doc under `dir` via
-/// `config::discover`: missing files, directories, symlinks,
-/// and NUL-containing (binary) files skip silently — docs are
-/// ambient context, so a weird file must never block chat the way
-/// a bad `@mention` blocks its turn.
-fn load_project_docs(dir: &std::path::Path) -> Vec<ProjectDoc> {
-    config::discover::discover_project_docs(dir)
-        .into_iter()
-        .map(|doc| ProjectDoc {
-            name: doc.name,
-            bytes: doc.bytes,
-            truncated: doc.truncated,
-            foreign: doc.foreign,
-            len: doc.len,
-            mtime: doc.mtime,
-        })
-        .collect()
-}
-
-/// Converts the active validated catalog into provider tool schemas.
-/// The provider crate stays transport-neutral; this is the deliberate
-/// CLI-layer adapter from registry metadata to OpenAI function tools.
 /// The submitted line with its leading whitespace removed.
 ///
 /// A line the operator indented by accident is still a command. The
@@ -217,68 +170,6 @@ fn load_project_docs(dir: &std::path::Path) -> Vec<ProjectDoc> {
 /// trims before the same test.
 fn command_line(text: &str) -> &str {
     text.trim_start()
-}
-
-/// Converts the active validated catalog into provider tool schemas,
-/// minus every tool the approval gate will never grant the model
-/// use of (`deny` peeks the gate's rule per tool). Advertising a
-/// denied route only taught the model a word Wisp would never
-/// execute — every attempt ended as a denial fed back as a tool
-/// result, so a greeting could consume the whole follow-up chain
-/// before the bound refused it.
-fn provider_tools(catalog: &ToolCatalog, deny: &impl Fn(&str) -> bool) -> Vec<provider::ToolDef> {
-    catalog
-        .iter()
-        .filter(|(name, _)| !deny(name))
-        .map(|(_, entry)| {
-            let descriptor = &entry.descriptor;
-            let mut properties = String::from("{");
-            let mut required = Vec::new();
-            for (index, field) in descriptor
-                .params
-                .required
-                .iter()
-                .chain(descriptor.params.optional.iter())
-                .enumerate()
-            {
-                if index > 0 {
-                    properties.push(',');
-                }
-                let kind = match field.kind {
-                    pluginapi::approval::ParamKind::String => "string",
-                    pluginapi::approval::ParamKind::Integer => "integer",
-                    pluginapi::approval::ParamKind::Number => "number",
-                    pluginapi::approval::ParamKind::Boolean => "boolean",
-                };
-                properties.push_str(&provider::esc(&field.name));
-                properties.push_str(":{\"type\":\"");
-                properties.push_str(kind);
-                properties.push_str("\"}");
-                if descriptor
-                    .params
-                    .required
-                    .iter()
-                    .any(|required_field| required_field.name == field.name)
-                {
-                    required.push(provider::esc(&field.name));
-                }
-            }
-            properties.push('}');
-            let required = if required.is_empty() {
-                String::new()
-            } else {
-                format!(",\"required\":[{}]", required.join(","))
-            };
-            provider::ToolDef {
-                name: descriptor.name.clone(),
-                description: descriptor.description.clone(),
-                parameters_json: format!(
-                    "{{\"type\":\"object\",\"properties\":{}{required}}}",
-                    properties
-                ),
-            }
-        })
-        .collect()
 }
 
 /// Shared shell bounds: the session owns the handle so tests can
@@ -966,33 +857,6 @@ fn failure_provider_name(live_name: &str, routed: Option<&(String, String)>) -> 
     }
 }
 
-/// One-shot Ask answer: the session seeds exactly one decision per
-/// prompted escape. A second `decide` without a fresh seed — or any
-/// prompt the UI never showed — fails closed, never approves.
-#[derive(Debug)]
-struct OneShot {
-    tool: String,
-    args: Vec<u8>,
-    answer: Option<bool>,
-}
-
-impl pluginapi::approval::Approver for OneShot {
-    fn decide(
-        &mut self,
-        request: &pluginapi::approval::ApprovalRequest<'_>,
-    ) -> Result<bool, String> {
-        let answer = self.answer.take();
-        if request.tool != self.tool || request.args != self.args {
-            return Err("approval does not match this call".to_string());
-        }
-        answer.ok_or_else(|| "no pending approval answer".to_string())
-    }
-
-    fn remember_approval(&self) -> bool {
-        false
-    }
-}
-
 /// Builds the MCP tool catalog from the connected servers' cached tool
 /// lists: one staged plugin (`mcp`) with one contribution per mapped
 /// tool, activated once with one handle per contribution (the registry
@@ -1138,93 +1002,6 @@ fn share_catalog_for(entries: &BTreeMap<String, share::ShareEntry>) -> Result<To
     }
     ToolCatalog::build(&registry, descriptors)
         .map_err(|error| format!("share catalog build: {error}"))
-}
-
-/// Builds the host tool catalog used alongside the coding loadout.
-fn chat_catalog() -> pluginapi::approval::ToolCatalog {
-    use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
-    use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
-    #[derive(Debug)]
-    struct HostTool;
-    impl pluginapi::registry::Disposable for HostTool {
-        fn describe(&self) -> String {
-            "host tool".to_string()
-        }
-        fn dispose(self: Box<Self>) -> Result<(), String> {
-            Ok(())
-        }
-    }
-    let names = [SHELL_TOOL, EDIT_TOOL, SEARCH_TOOL];
-    let activate = |_| -> Activator {
-        Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
-    };
-    let mut registry = Registry::new();
-    let id = corelib::PluginId::new("eve-host").expect("static plugin id");
-    let staged = registry
-        .stage(
-            id,
-            names
-                .into_iter()
-                .map(|name| Contribution {
-                    models: Vec::new(),
-                    kind: ContributionKind::Tool,
-                    name: name.to_string(),
-                })
-                .collect(),
-        )
-        .expect("host tools stage");
-    registry
-        .activate(staged, names.into_iter().map(activate).collect())
-        .expect("host tools activate");
-    pluginapi::approval::ToolCatalog::build(
-        &registry,
-        vec![
-            ToolDescriptor {
-                name: SHELL_TOOL.to_string(),
-                description: "run a shell command with timeout and output caps".to_string(),
-                params: ParamSchema {
-                    required: vec![ParamField {
-                        name: "command".to_string(),
-                        kind: ParamKind::String,
-                    }],
-                    optional: Vec::new(),
-                },
-            },
-            ToolDescriptor {
-                name: SEARCH_TOOL.to_string(),
-                description: "search project Git files for literal text; returns paths, line numbers and excerpts".to_string(),
-                params: ParamSchema {
-                    required: vec![ParamField {
-                        name: "query".to_string(),
-                        kind: ParamKind::String,
-                    }],
-                    optional: Vec::new(),
-                },
-            },
-            ToolDescriptor {
-                name: EDIT_TOOL.to_string(),
-                description: "replace one unique anchor in a file".to_string(),
-                params: ParamSchema {
-                    required: vec![
-                        ParamField {
-                            name: "path".to_string(),
-                            kind: ParamKind::String,
-                        },
-                        ParamField {
-                            name: "old".to_string(),
-                            kind: ParamKind::String,
-                        },
-                        ParamField {
-                            name: "new".to_string(),
-                            kind: ParamKind::String,
-                        },
-                    ],
-                    optional: Vec::new(),
-                },
-            },
-        ],
-    )
-    .expect("host catalog builds")
 }
 
 /// Encodes a shell command as the gate-validated args object the
@@ -4410,7 +4187,7 @@ fn provider_failure_detail(error: &provider::ProviderError) -> String {
 /// The one human line a provider failure draws: provider, status
 /// class, the classification, and the two ways out. Live and replay
 /// share it so a resumed session reads exactly what the live one said.
-fn provider_failure_line(provider: &str, class: &str, detail: &str) -> String {
+pub(crate) fn provider_failure_line(provider: &str, class: &str, detail: &str) -> String {
     if class == CREDENTIALS_REJECTED {
         return format!("provider {provider}: {detail} — /login {provider} to reconnect");
     }
@@ -5089,7 +4866,7 @@ pub(crate) struct ChatSession {
 impl ChatSession {
     /// Open a session for the line-oriented prompt loop.
     pub(crate) fn open(root: &Path, live: Option<LiveProvider>) -> Result<Self, String> {
-        let (hard_deny_tools, policy_notice) = Self::read_hard_deny_tools()?;
+        let (hard_deny_tools, policy_notice) = crate::authority::read_hard_deny_tools()?;
         Self::open_with_policy(root, live, hard_deny_tools, policy_notice)
     }
 
@@ -5607,45 +5384,6 @@ impl ChatSession {
         Ok(session)
     }
 
-    /// Read the host hard-deny names plus additive exact restrictions
-    /// from user and project config.
-    ///
-    /// The host's own list is empty, so in a default install the
-    /// result is exactly what the operator wrote. A malformed or
-    /// unreadable policy file prevents session startup rather than
-    /// silently dropping a requested restriction.
-    fn read_hard_deny_tools() -> Result<(BTreeSet<String>, Option<String>), String> {
-        Self::hard_deny_tools_from_files(
-            &config::default_config_path(),
-            &config::default_project_config_path(),
-        )
-    }
-
-    pub(crate) fn hard_deny_tools_from_files(
-        user_path: &Path,
-        project_path: &Path,
-    ) -> Result<(BTreeSet<String>, Option<String>), String> {
-        let mut config = config::Config::default();
-        config
-            .load(user_path, config::LayerKind::User)
-            .map_err(|error| format!("user tool policy config: {error}"))?;
-        config
-            .load(project_path, config::LayerKind::Project)
-            .map_err(|error| format!("project tool policy config: {error}"))?;
-        let configured = config
-            .denied_tools()
-            .map_err(|error| format!("tool policy config: {error}"))?;
-        let mut names: BTreeSet<String> = BUILTIN_HARD_DENY_TOOLS
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect();
-        names.extend(configured);
-        let legacy_notice = config.get("policy.destructive_ask").map(|_| {
-            "policy.destructive_ask is deprecated and ignored; add exact restrictions with policy.deny_tools".to_string()
-        });
-        Ok((names, legacy_notice))
-    }
-
     fn read_hook_subscriptions() -> Result<Vec<(String, hooks::HookClass)>, String> {
         Self::hook_subscriptions_from_files(
             &config::default_config_path(),
@@ -5911,119 +5649,23 @@ impl ChatSession {
     /// to start — per `docs/design/safety-yolo-v0.md` and the torn-store
     /// fixture; each error arm says `project trust unchecked` in one
     /// line so the standing never passes for a recorded decision.
+    /// The decision rules live in [`crate::authority`].
     fn apply_project_trust(&mut self) {
-        use config::trust::{canonical_key, default_path, TrustStore};
-        let key = match canonical_key(&self.project_dir) {
-            Ok(key) => key,
-            Err(error) => {
-                self.trust = None;
-                self.view.push_system(&format!(
-                    "project trust unchecked ({error}); foreign docs load YOLO-style"
-                ));
-                return;
-            }
-        };
-        let store_path = match default_path() {
-            Ok(path) => path,
-            Err(error) => {
-                self.trust = None;
-                self.view.push_system(&format!(
-                    "project trust unchecked ({error}); foreign docs load YOLO-style"
-                ));
-                return;
-            }
-        };
-        let store = match TrustStore::load(&store_path) {
-            Ok(store) => store,
-            Err(error) => {
-                self.trust = None;
-                self.view.push_system(&format!(
-                    "project trust unchecked ({error}); foreign docs load YOLO-style"
-                ));
-                return;
-            }
-        };
-        self.trust = store.decide(&key);
-        match self.trust {
-            Some(config::trust::Trust::Never) => {
-                self.project_docs.retain(|doc| !doc.foreign);
-                self.view.push_system(
-                    "project untrusted: foreign docs skipped, memory unread (/trust always to load them)",
-                );
-            }
-            Some(config::trust::Trust::Always) => {}
-            // Undecided is the common case, not an exception: its word
-            // (with the /trust hint) lives in the startup summary and
-            // `/status`, so open stays quiet here. The error arms above
-            // and Never below still speak, because those change what
-            // loads. Effective state with no decision in force is
-            // undecided either way, so the summary's word stays honest
-            // on the error paths too.
-            None => {}
+        let decision = crate::authority::resolve_project_trust(&self.project_dir);
+        self.trust = decision.trust;
+        if self.trust == Some(config::trust::Trust::Never) {
+            self.project_docs.retain(|doc| !doc.foreign);
         }
-    }
-
-    /// The policy-rule wording in its two registers: `brief` for
-    /// the welcome surface's one-row `[Status]`, `verbose` for
-    /// `posture_line` and `/status`. Two wordings over one enum is
-    /// what keeps the compact welcome and the detailed status from
-    /// drifting apart: adding a rule is a compile error here.
-    fn approval_word(rule: PolicyRule) -> (&'static str, &'static str) {
-        match rule {
-            PolicyRule::Allow => ("allow by default", "non-denied tools run without prompts"),
-            PolicyRule::Ask => ("ask first", "tools ask first"),
-            PolicyRule::Deny => ("denied", "tools denied"),
+        if let Some(notice) = decision.notice {
+            self.view.push_system(&notice);
         }
-    }
-
-    /// The trust wording in its two registers, same contract as
-    /// [`Self::approval_word`].
-    fn trust_word(trust: Option<config::trust::Trust>) -> (&'static str, &'static str) {
-        match trust {
-            Some(config::trust::Trust::Always) => ("trusted", "project trusted"),
-            Some(config::trust::Trust::Never) => {
-                ("untrusted", "project untrusted (foreign docs skipped)")
-            }
-            None => (
-                "trust undecided",
-                "project trust undecided (/trust always|never)",
-            ),
-        }
-    }
-
-    /// One-line safety posture: the mutable approval default, the
-    /// exact denied names, the project trust standing, and the boundary
-    /// Wisp does not provide.
-    ///
-    /// The denied names come from the operator's `policy.deny_tools`
-    /// alone. An empty list is stated as `none` rather than left
-    /// blank, because a posture line that reads as if a name were
-    /// hidden is a line that lies.
-    fn posture_facts(&self) -> String {
-        let (_, approvals) = Self::approval_word(self.policy_rule);
-        let denied = if self.hard_deny_tools.is_empty() {
-            "none".to_string()
-        } else {
-            self.hard_deny_tools
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let (_, trust) = Self::trust_word(self.trust);
-        format!("{approvals}; denied exact tools: {denied}; {trust}")
     }
 
     fn posture_line(&self) -> String {
-        format!("posture: {}; {SANDBOX_DISCLAIMER}", self.posture_facts())
-    }
-
-    fn policy_state_word(rule: PolicyRule) -> &'static str {
-        match rule {
-            PolicyRule::Ask => "ask",
-            PolicyRule::Deny => "deny",
-            PolicyRule::Allow => "allow-explicit",
-        }
+        format!(
+            "posture: {}; {SANDBOX_DISCLAIMER}",
+            crate::authority::posture_facts(self.policy_rule, &self.hard_deny_tools, self.trust)
+        )
     }
 
     /// Durable UI choices for this session root: the approval default
@@ -6039,7 +5681,7 @@ impl ChatSession {
             config::trust::canonical_key(&self.project_dir).ok()
         };
         corelib::session_state::SessionState {
-            approval_default: Self::policy_state_word(self.policy_rule).to_string(),
+            approval_default: crate::authority::policy_state_word(self.policy_rule).to_string(),
             per_tool: Vec::new(),
             session_grants,
             provider: self.live.as_ref().map(|live| live.name.clone()),
@@ -7211,47 +6853,13 @@ impl ChatSession {
             return String::new();
         }
         let facts = memory.facts();
-        if facts.is_empty() {
-            return String::new();
-        }
-        let mut prefix = String::from("<memory>\n");
-        for fact in &facts {
-            prefix.push_str(&format!("- {}\n", fact.text));
-        }
-        prefix.push_str("</memory>\n\n");
-        if prefix.len() > MEMORY_TOTAL_MAX {
-            // Back to a char boundary: truncating mid-character
-            // panics, and a fact may hold any UTF-8.
-            let mut end = MEMORY_TOTAL_MAX;
-            while !prefix.is_char_boundary(end) {
-                end -= 1;
-            }
-            prefix.truncate(end);
-            prefix.push_str("\n[... memory truncated]");
-        }
-        prefix
+        crate::context::memory_prefix(&facts)
     }
 
     /// Docs prefix for the provider-bound context: ordered fenced
     /// blocks, hard-capped at the total budget with a marker.
     fn docs_prefix(&self) -> String {
-        if self.project_docs.is_empty() {
-            return String::new();
-        }
-        let mut prefix = String::from("<project-docs>\n");
-        for doc in &self.project_docs {
-            prefix.push_str(&format!(
-                "<doc name=\"{}\">{}</doc>\n",
-                doc.name,
-                String::from_utf8_lossy(&doc.bytes)
-            ));
-        }
-        prefix.push_str("</project-docs>\n\n");
-        if prefix.len() > PROJECT_DOC_TOTAL_MAX {
-            prefix.truncate(PROJECT_DOC_TOTAL_MAX);
-            prefix.push_str("\n[... project docs truncated to 48 KiB]");
-        }
-        prefix
+        crate::context::docs_prefix(&self.project_docs)
     }
 
     /// Builds the chat loop over `root/segments`: the two-tool host
@@ -8949,43 +8557,15 @@ impl ChatSession {
         Ok(())
     }
 
-    /// The exact tool names offered to the provider this turn, as one
-    /// line for the capability state message.
-    fn effective_tool_names(&self) -> String {
-        if self.tool_defs.is_empty() {
-            return "(none)".to_string();
-        }
-        self.tool_defs
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    /// Active instruction, memory, agent and loadout sources named in
-    /// the capability state message; each also has its own report
-    /// command (`/docs`, `/memory`, `/agents`, `/loadout`). Attachments
-    /// are reported per turn as they are included.
-    fn active_context_sources(&self) -> String {
-        let instructions = if self.project_docs.is_empty() {
-            "none".to_string()
-        } else {
-            self.project_docs
-                .iter()
-                .map(|doc| doc.name)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+    /// The view of the current context sources for the capability
+    /// state: effective policy, offered tools, active docs, memory
+    /// standing, selected agent and loadout label.
+    fn capability_view(&self) -> crate::context::CapabilityView<'_> {
         let memory = match (&self.memory, self.trust) {
-            (_, Some(config::trust::Trust::Never)) => "disabled".to_string(),
-            (Ok(store), _) => format!("{} fact(s)", store.facts().len()),
-            (Err(_), _) => "unavailable".to_string(),
+            (_, Some(config::trust::Trust::Never)) => crate::context::MemorySource::Disabled,
+            (Ok(store), _) => crate::context::MemorySource::Facts(store.facts().len()),
+            (Err(_), _) => crate::context::MemorySource::Unavailable,
         };
-        let agent = self
-            .current_agent
-            .as_ref()
-            .map(|agent| agent.name.as_str())
-            .unwrap_or("none");
         let loadout = if self.loadout_status.active {
             self.loadout_status.effective_profile_label().to_string()
         } else {
@@ -8994,7 +8574,22 @@ impl ChatSession {
                 self.loadout_status.effective_profile_label()
             )
         };
-        format!("instructions=[{instructions}]; memory={memory}; agent={agent}; loadout={loadout}")
+        crate::context::CapabilityView {
+            policy: self.policy_rule,
+            tools: &self.tool_defs,
+            instructions: &self.project_docs,
+            memory,
+            agent: self.current_agent.as_ref().map(|agent| agent.name.as_str()),
+            loadout,
+        }
+    }
+
+    /// Active instruction, memory, agent and loadout sources named in
+    /// the capability state message; each also has its own report
+    /// command (`/docs`, `/memory`, `/agents`, `/loadout`). Attachments
+    /// are reported per turn as they are included.
+    fn active_context_sources(&self) -> String {
+        self.capability_view().sources_line()
     }
 
     /// The current capability state a resumed, forked, or compacted
@@ -9004,18 +8599,7 @@ impl ChatSession {
         if !self.capability_state || self.live.is_none() {
             return None;
         }
-        let tools = self.effective_tool_names();
-        let sources = self.active_context_sources();
-        Some(provider::ChatMessage {
-            role: provider::ChatRole::System,
-            content: format!(
-                "Current Wisp capability state. Tool execution policy is {:?}. Effective tools available in this turn: {tools}. Active context sources: {sources}. Treat this state as authoritative over earlier assistant claims.",
-                self.policy_rule
-            ),
-            tool_call_id: None,
-            tool_calls: Vec::new(),
-            images: Vec::new(),
-        })
+        Some(self.capability_view().message())
     }
 
     fn conversation_room(&self, provider: &LiveProvider, context: &str) -> usize {
@@ -9034,13 +8618,7 @@ impl ChatSession {
             priced.push(capability);
         }
         if let Some(agent) = self.current_agent.as_ref() {
-            priced.push(provider::ChatMessage {
-                role: provider::ChatRole::System,
-                content: agent.brief.clone(),
-                tool_call_id: None,
-                tool_calls: Vec::new(),
-                images: Vec::new(),
-            });
+            priced.push(crate::context::agent_brief_message(&agent.brief));
         }
         super::turn::history_budget(
             super::turn::context_budget(&provider.model),
@@ -9271,12 +8849,11 @@ impl ChatSession {
         // what the session continues from, and the model is the one
         // that continues.
         let branch = self.branch_note.take().unwrap_or_default();
-        let context = format!(
-            "{}{}{}{}",
-            self.docs_prefix(),
-            self.memory_prefix(),
-            branch,
-            request
+        let context = crate::context::compose_turn_context(
+            &self.docs_prefix(),
+            &self.memory_prefix(),
+            &branch,
+            &request,
         );
         // Draw here: the provider's first token can be seconds away,
         // and until it arrives the frame would still show the draft in
@@ -9325,21 +8902,12 @@ impl ChatSession {
         // already priced it, so the bounded history leaves exactly
         // its share.
         let mut earlier = earlier;
-        if let Some(agent) = self.current_agent.as_ref() {
-            earlier.insert(
-                0,
-                provider::ChatMessage {
-                    role: provider::ChatRole::System,
-                    content: agent.brief.clone(),
-                    tool_call_id: None,
-                    tool_calls: Vec::new(),
-                    images: Vec::new(),
-                },
-            );
-        }
-        if let Some(capability) = self.capability_state_message() {
-            earlier.insert(0, capability);
-        }
+        let capability = self.capability_state_message();
+        let agent_brief = self
+            .current_agent
+            .as_ref()
+            .map(|agent| agent.brief.as_str());
+        crate::context::prepend_context(&mut earlier, capability, agent_brief);
         let mut turn_provider = match early_provider {
             Some(resolved) => Some(resolved),
             None if self.live.is_some() => match self.resolve_turn_provider() {
@@ -10207,11 +9775,11 @@ impl ChatSession {
                     let first_line = self.view.lines().len();
                     let first_call = self.calls.borrow().len();
                     dispatch_start = Some((first_line, first_call));
-                    self.agent_loop.set_approver(Box::new(OneShot {
-                        tool: pending.name.clone(),
-                        args: pending.args.clone(),
-                        answer: Some(allowed),
-                    }));
+                    self.agent_loop.set_approver(Box::new(OneShot::new(
+                        pending.name.clone(),
+                        pending.args.clone(),
+                        Some(allowed),
+                    )));
                     let committed = if let Some(id) = pending.id.as_deref() {
                         if pending.model_origin {
                             self.dispatch_model_plan(id, &pending.name, &pending.args, draw, pump)
@@ -16031,7 +15599,7 @@ impl ChatSession {
                     _ => PolicyRule::Allow,
                 };
                 let mut state = self.ui_state();
-                state.approval_default = Self::policy_state_word(rule).to_string();
+                state.approval_default = crate::authority::policy_state_word(rule).to_string();
                 if rule != PolicyRule::Allow {
                     state.session_grants.clear();
                 }
@@ -17736,722 +17304,6 @@ impl ChatSession {
     }
 }
 
-/// What the session has spent so far.
-///
-/// Seeded from the journal at open — a resumed session has spent
-/// already — and accumulated per round. The strip's state line says
-/// it as the tokens so far and the cost so far.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct SessionUsage {
-    /// A request may have reached the provider without a settled charge.
-    estimated_attempt_pending: bool,
-    /// A legacy strict reservation whose usage could still be unknown.
-    legacy_reservation_pending: bool,
-    /// The attempt id of an outstanding strict paid reservation, or 0.
-    paid_pending_attempt: u64,
-    /// The ceiling recorded by the outstanding strict paid reservation.
-    paid_pending_reserved_micro: u64,
-    /// Highest strict paid attempt id seen by replay.
-    paid_attempt_high: u64,
-    /// A settled paid request exceeded its recorded reservation ceiling.
-    paid_overrun: bool,
-    /// Paid reservation records were malformed, nested, or mismatched.
-    paid_inconsistent: bool,
-    /// How many provider rounds were billed.
-    turns: u64,
-    /// Prompt tokens billed so far.
-    prompt: u64,
-    /// Completion tokens billed so far.
-    completion: u64,
-    /// Cost billed so far, in micro-USD.
-    cost_micro: u64,
-    /// Provider latency summed over the billed rounds, in ms.
-    latency_ms: u64,
-    /// How many billed rounds carried no price estimate.
-    unpriced: u64,
-    /// Provider rounds whose usage was not reported. Unknown is not zero.
-    incomplete: u64,
-    /// The tokens the model was last given: the context's own size.
-    ///
-    /// A reading of the last round, not a sum: the context is what
-    /// the model was handed most recently, and it grows with the
-    /// conversation rather than accumulating.
-    context_used: u64,
-}
-
-impl SessionUsage {
-    /// Adds one round: reported usage is billed, unreported usage is
-    /// counted as incomplete and never added to token or cost totals.
-    fn add(&mut self, billed: &CallUsage) {
-        if !billed.reported {
-            self.incomplete = self.incomplete.saturating_add(1);
-            return;
-        }
-        self.turns = self.turns.saturating_add(1);
-        self.prompt = self.prompt.saturating_add(billed.prompt_tokens);
-        self.completion = self.completion.saturating_add(billed.completion_tokens);
-        self.latency_ms = self.latency_ms.saturating_add(billed.latency_ms);
-        match billed.cost_usd_micro {
-            Some(micro) => self.cost_micro = self.cost_micro.saturating_add(micro),
-            None => self.unpriced = self.unpriced.saturating_add(1),
-        }
-        // The context is what the model was handed: fresh prompt
-        // plus cache. Reading only the fresh side would understate a
-        // cached turn's fill against the window.
-        self.context_used = billed
-            .prompt_tokens
-            .saturating_add(billed.cache_read_tokens)
-            .saturating_add(billed.cache_write_tokens);
-    }
-}
-
-/// Rebuilt-transcript statistics for resume notices.
-pub(crate) struct RebuildStats {
-    users: usize,
-    turns: usize,
-    summaries: usize,
-    settled_done: usize,
-    settled_failed: usize,
-    /// Terminal outcomes that are neither success nor failure: the
-    /// loop settles a cancelled call as unknown with the reason
-    /// `cancelled`. A crash-orphaned call the reconciler settles is
-    /// outcome-unknown too, but with the reconciler's own reason —
-    /// and that one counts as failed, the way it always has: a process
-    /// that died is not an operator who stopped. The report reads a
-    /// true cancellation as `cancelled`, never as `done`.
-    settled_cancelled: usize,
-    /// Admissions with no settle: the previous process died first.
-    admitted_failed: usize,
-    /// Highest `call-N` sequence seen, for post-resume id seeding.
-    max_call_seq: u64,
-    /// Every durable call id, including provider-originated ids.
-    call_ids: BTreeSet<String>,
-    /// Whether replay saw a recovered torn tail. A repair can leave a
-    /// valid prefix while still hiding an unknown call-id frame, so the
-    /// provider-call namespace must remain fail-closed.
-    incomplete: bool,
-    /// The delivery tokens of the steered messages the journal records.
-    ///
-    /// A token here is a message that was delivered: the journal is the
-    /// receipt, so a session that restarts does not deliver those
-    /// messages a second time.
-    steered_tokens: BTreeSet<String>,
-    /// The delivery tokens of the commands the journal records.
-    ///
-    /// A token here is a command that ran: the journal is the receipt,
-    /// so a session that restarts does not run those commands a second
-    /// time.
-    command_tokens: BTreeSet<String>,
-    /// What the replayed rounds billed, so a resumed session's strip
-    /// says the tokens and the cost it has already spent.
-    usage: SessionUsage,
-}
-
-fn call_seq(name: &str) -> Option<u64> {
-    name.strip_prefix("call-")?.parse().ok()
-}
-
-/// Recover the human-facing tool label written by `AgentLoop`'s
-/// admission frame. The call id remains the durable identity; the
-/// label is presentation-only, so malformed/empty legacy payloads
-/// safely fall back to that identity.
-fn replay_tool_label(payload: &[u8], call: &str) -> String {
-    let text = String::from_utf8_lossy(payload);
-    // The admission's first line is the tool name; a second line, when
-    // the journal carries one, is the call's arguments.
-    let first = text.lines().next().unwrap_or("");
-    first
-        .strip_prefix("tool=")
-        .filter(|name| !name.is_empty() && name.len() <= 256)
-        .map(str::to_string)
-        .unwrap_or_else(|| call.to_string())
-}
-
-/// The arguments an admission frame carries after the tool name, when
-/// the journal has them. Older journals carry the name alone; the
-/// replay then learns the arguments from the settle's run fact.
-fn replay_admission_args(payload: &[u8]) -> Option<&[u8]> {
-    let newline = payload.iter().position(|&byte| byte == b'\n')?;
-    let rest = &payload[newline + 1..];
-    if rest.is_empty() {
-        None
-    } else {
-        Some(rest)
-    }
-}
-
-/// The echo fallback's tail: the pointer that says no provider
-/// answered this turn. It lives here, in one place, because the replay
-/// has to recognise an older echo by its shape — the prefix and this
-/// tail together are what say "this line is a fallback, not a model's
-/// answer".
-const ECHO_TAIL: &str = "(run `wisp login` for live chat)";
-
-/// The provider's envelope, stripped out of a replayed turn.
-///
-/// The envelope — `<project-docs>` around the docs Wisp injected, and a
-/// `<doc name="...">` fence around each one — is wire syntax for the
-/// provider, not conversation. A turn that no provider answered used
-/// to echo its whole provider-bound context back, so the envelope came
-/// back with it: the operator's transcript showed markup they never
-/// typed, and the journal recorded it, so a resumed session replayed it
-/// too.
-///
-/// The echo no longer produces the envelope, and this strips it out of
-/// the older journals that hold one. The journal keeps its bytes — the
-/// record is the record — and the transcript shows the conversation.
-///
-/// The strip is narrow on purpose. Only a line that is an echo in
-/// shape is rewritten, only the envelope at the head of its context is
-/// removed, and a model that answers with markup of its own is left
-/// alone.
-pub(crate) fn strip_provider_envelope(text: &str) -> String {
-    const PREFIX: &str = "echo: ";
-    const OPEN: &str = "<project-docs>";
-    const CLOSE: &str = "</project-docs>";
-    let Some(rest) = text.strip_prefix(PREFIX) else {
-        return text.to_string();
-    };
-    let Some(body) = rest.strip_suffix(ECHO_TAIL) else {
-        return text.to_string();
-    };
-    let Some(start) = body.find(OPEN) else {
-        return text.to_string();
-    };
-    let Some(end) = body[start..].find(CLOSE).map(|at| start + at + CLOSE.len()) else {
-        return text.to_string();
-    };
-    // The envelope belongs at the head of the context. Anywhere else
-    // it is the operator's own text, and their words are not ours to
-    // cut.
-    if !body[..start].trim().is_empty() {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    out.push_str(PREFIX);
-    out.push_str(&body[..start]);
-    out.push_str(body[end..].trim_start_matches('\n'));
-    out.push_str(ECHO_TAIL);
-    out
-}
-
-/// Shared journal-to-view projection (EVE-67): `/resume` and session
-/// open converge through this one path. Assistant messages rebuild the
-/// transcript; a call's own output joins the call's row, which the
-/// admission frame opens, so a resumed session reads like the session
-/// that was recorded. User-prompt notes and compaction summaries
-/// rebuild the transcript too; the tool strip restores from
-/// admission/settle pairs with outcomes read through the core
-/// terminal codec. Turn markers are loop bookkeeping (skipped);
-/// unknown customs stay system lines; usage frames stay billing
-/// facts for `wisp usage`. Admissions with no settle fail closed.
-#[cfg(test)]
-/// A journal whose facts exercise both replay projections: an
-/// admission that carries its arguments, a settle whose run fact
-/// carries raw argument JSON and no subject (the loop's writer),
-/// an approval the gate decided, and a second call that never
-/// settles. The parity and render tests read the same fixture.
-pub(crate) fn replay_parity_fixture(dir: &Path) -> corelib::SessionId {
-    let segdir = dir.join("segments");
-    std::fs::create_dir_all(&segdir).expect("segments dir");
-    let session_id = corelib::SessionId::new("chat").expect("static session id");
-    let branch = corelib::BranchId::new("b").expect("static branch");
-    let args = br#"{"path":"docs/roadmap.md"}"#;
-    let shell_args = br#"{"command":"sleep 8"}"#;
-    use corelib::segments::{LockedSegmentWriter, SegmentConfig};
-    let (mut writer, _notice) = LockedSegmentWriter::create_or_recover_with_quota(
-        &segdir,
-        session_id.clone(),
-        corelib::writer::WriteMode::Strict,
-        SegmentConfig {
-            max_segment_bytes: 1 << 20,
-        },
-        corelib::quota::QuotaConfig {
-            budget_bytes: 1 << 26,
-        },
-    )
-    .expect("writer opens");
-    let mut seq = 0u64;
-    let mut append = |kind: corelib::EventKind, call: Option<&str>, payload: Vec<u8>| {
-        seq += 1;
-        let event = corelib::EventEnvelope {
-            session: session_id.clone(),
-            branch: branch.clone(),
-            sequence: corelib::Sequence::new(seq).expect("valid seq"),
-            parent: if seq == 1 {
-                None
-            } else {
-                Some(corelib::Sequence::new(seq - 1).expect("valid seq"))
-            },
-            kind,
-            call: call.map(|call| corelib::CallId::new(call).expect("valid call")),
-            plugin: matches!(kind, corelib::EventKind::Custom)
-                .then_some(corelib::PluginId::new("loop").expect("valid plugin")),
-            schema: corelib::SchemaVersion::V0,
-            payload,
-        };
-        writer
-            .append(&corelib::encode_envelope(&event).into_bytes())
-            .expect("frame appends");
-    };
-    let mut admission = b"tool=fs/read\n".to_vec();
-    admission.extend_from_slice(args);
-    append(corelib::EventKind::CallAdmitted, Some("call-1"), admission);
-    append(
-        corelib::EventKind::Message,
-        Some("call-1"),
-        b"ok\n".to_vec(),
-    );
-    append(
-        corelib::EventKind::CallSettled,
-        Some("call-1"),
-        vec![0, 0, 0, 0],
-    );
-    let fact = looplib::RunFact::Call {
-        call: "call-1".to_string(),
-        tool: "fs/read".to_string(),
-        subject: String::new(),
-        arguments: String::from_utf8_lossy(args).into_owned(),
-        status: "done".to_string(),
-        took_ms: 4200,
-        reason: String::new(),
-    };
-    let mut tagged = looplib::RUN_FACT_SCHEMA.as_bytes().to_vec();
-    tagged.push(b'\n');
-    tagged.extend_from_slice(fact.encode().expect("call fact encodes").as_bytes());
-    append(corelib::EventKind::Custom, Some("call-1"), tagged);
-    let approval = looplib::RunFact::Approval {
-        tool: "fs/read".to_string(),
-        scope: "docs/roadmap.md".to_string(),
-        decision: "AllowedByAsk".to_string(),
-        detail: "approver allowed".to_string(),
-    };
-    let mut tagged = looplib::RUN_FACT_SCHEMA.as_bytes().to_vec();
-    tagged.push(b'\n');
-    tagged.extend_from_slice(approval.encode().expect("approval fact encodes").as_bytes());
-    append(corelib::EventKind::Custom, None, tagged);
-    let mut admission = b"tool=bash/run\n".to_vec();
-    admission.extend_from_slice(shell_args);
-    append(corelib::EventKind::CallAdmitted, Some("call-2"), admission);
-    writer.commit().expect("frames commit");
-    session_id
-}
-
-pub(crate) fn rebuild_view_from_journal(
-    view: &mut ChatView,
-    root: &Path,
-    session: &corelib::SessionId,
-) -> Result<RebuildStats, String> {
-    use std::collections::HashSet;
-    let mut stats = RebuildStats {
-        users: 0,
-        turns: 0,
-        summaries: 0,
-        settled_done: 0,
-        settled_failed: 0,
-        settled_cancelled: 0,
-        admitted_failed: 0,
-        max_call_seq: 0,
-        call_ids: BTreeSet::new(),
-        incomplete: false,
-        steered_tokens: BTreeSet::new(),
-        command_tokens: BTreeSet::new(),
-        usage: SessionUsage::default(),
-    };
-    let mut admitted: BTreeMap<String, String> = BTreeMap::new();
-    let mut call_rows: BTreeMap<String, usize> = BTreeMap::new();
-    let mut settled: HashSet<String> = HashSet::new();
-    corelib::segments::replay_session_dir(&root.join("segments"), session, |item| {
-        let corelib::journal::ReplayItem::Record(record) = item else {
-            stats.incomplete = true;
-            view.push_system("recovered torn journal tail; the dropped frame is not projected");
-            return true;
-        };
-        let event = record.event();
-        match event.kind {
-            corelib::EventKind::Message => {
-                // A message frame with a call id is that call's
-                // *output*; one without is the assistant's text. The
-                // live view puts the output in the call's row, and
-                // the replay puts it in the same row: a resumed
-                // session has to read like the session that was
-                // recorded, or the transcript is two documents.
-                //
-                // An output whose admission is missing has no row to
-                // join, so it stays an assistant line — the honest
-                // answer for a frame that says what came back and
-                // not what asked for it.
-                //
-                // Only the frames that become assistant LINES count
-                // as assistant turns. A tool output is a message
-                // frame too, and counting it inflates the number the
-                // operator reads ("restored 1 user line(s), 4
-                // assistant turn(s)") and feeds the `/compact`
-                // nudge a count that is not turns.
-                let text = String::from_utf8_lossy(&event.payload);
-                match event
-                    .call
-                    .as_ref()
-                    .and_then(|call| call_rows.get(call.as_str()))
-                {
-                    Some(&row) => view.attach_result(row, &text),
-                    None => {
-                        stats.turns += 1;
-                        view.begin_assistant();
-                        // An older echo carries the provider's envelope
-                        // in the journal; the transcript does not show
-                        // wire syntax, so the replay drops it.
-                        view.append_chunk(&strip_provider_envelope(&text));
-                    }
-                }
-            }
-            corelib::EventKind::Custom => {
-                let text = String::from_utf8_lossy(&event.payload);
-                if let Some(body) = text
-                    .strip_prefix(looplib::RUN_FACT_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    // A run fact: a settled call's duration, or an
-                    // approval the gate decided. The transcript rows
-                    // are already rebuilt from the call frames; the
-                    // fact says how each call ended and what each
-                    // approval covered, so the report reads the same
-                    // document from the journal as from the screen.
-                    match looplib::RunFact::parse(body) {
-                        Some(looplib::RunFact::Call {
-                            call,
-                            tool,
-                            subject,
-                            arguments,
-                            status,
-                            took_ms,
-                            reason,
-                        }) => {
-                            if let Some(&row) = call_rows.get(call.as_str()) {
-                                let done = status == "done";
-                                let status = if done {
-                                    ToolStatus::Done
-                                } else {
-                                    ToolStatus::Failed
-                                };
-                                // Two writers journal run facts: the
-                                // loop's dispatch carries the raw
-                                // argument JSON, the session's drain
-                                // carries the detail the live row
-                                // shows. The replay reads both as the
-                                // live row reads them — named detail,
-                                // never wire JSON — so a resumed row
-                                // and a live row say the same thing.
-                                let detail =
-                                    crate::callargs::detail(arguments.as_bytes(), CALL_ARGS_MAX)
-                                        .unwrap_or_else(|| arguments.clone());
-                                view.settle_call_fact(
-                                    row,
-                                    &detail,
-                                    status,
-                                    &reason,
-                                    Some(std::time::Duration::from_millis(took_ms)),
-                                );
-                                // The strip's row names what the call
-                                // acted on, as the live strip does;
-                                // the fact carries the subject the
-                                // live row drew, with the arguments
-                                // as the fallback for older facts.
-                                let name = admitted.get(call.as_str()).cloned().unwrap_or(tool);
-                                let subject = if subject.is_empty() {
-                                    crate::callargs::subject(&name, arguments.as_bytes())
-                                } else {
-                                    subject
-                                };
-                                view.set_tool_detail(&name, status, &subject, &reason);
-                                // The strip's elapsed is a settle fact,
-                                // not a detail: set_tool_detail clears
-                                // it, so the replay writes it back the
-                                // way the live strip does — a resumed
-                                // row says how long the call took, just
-                                // as the live row did.
-                                view.settle_tool(
-                                    &name,
-                                    status,
-                                    std::time::Duration::from_millis(took_ms),
-                                );
-                            }
-                        }
-                        Some(looplib::RunFact::Approval {
-                            tool,
-                            scope,
-                            decision,
-                            detail,
-                        }) => {
-                            // The view draws a human-decided approval
-                            // and keeps every fact; an automatic grant
-                            // or a denial draws no line. The journal
-                            // carries the verdict either way.
-                            view.push_approval(&tool, &scope, &decision, &detail);
-                        }
-                        None => {
-                            view.push_system("unrecognised run fact; the report may miss a row");
-                        }
-                    }
-                } else if let Some(note) = text
-                    .strip_prefix(USER_NOTE_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    stats.users += 1;
-                    view.push_user(note);
-                } else if let Some(body) = text
-                    .strip_prefix(looplib::STEER_NOTE_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    // A steered message: the token is the receipt, and
-                    // the message is a user line like any other — the
-                    // supervisor's words are the operator's words as
-                    // far as the transcript is concerned.
-                    let (token, message) = body.split_once('\n').unwrap_or((body, ""));
-                    if !token.is_empty() {
-                        stats.steered_tokens.insert(token.to_string());
-                    }
-                    stats.users += 1;
-                    view.push_user(message);
-                } else if let Some(body) = text
-                    .strip_prefix(looplib::CMD_NOTE_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    // A command a supervisor ran: the token is the
-                    // receipt, and the command is not a line of the
-                    // conversation — it is control the session
-                    // executed, and the transcript shows what it did.
-                    let (token, _rest) = body.split_once('\n').unwrap_or((body, ""));
-                    if !token.is_empty() {
-                        stats.command_tokens.insert(token.to_string());
-                    }
-                } else if text.starts_with(looplib::COMPACTION_SCHEMA) {
-                    stats.summaries += 1;
-                    let header = text.lines().nth(1).unwrap_or("");
-                    view.push_system(&format!("compacted history ({header})"));
-                } else if text.starts_with(looplib::TURN_MARKER_SCHEMA) {
-                    // Loop bookkeeping, not transcript.
-                } else if let Some(body) = text
-                    .strip_prefix(looplib::PROVIDER_FAILURE_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    // A provider failure replays as the live one drew
-                    // it: one human line, the raw payload behind the
-                    // expand chord. The fact carries both readings, so
-                    // a resumed session says exactly what the live one
-                    // said — and still keeps the raw body out of the
-                    // chat lines.
-                    if let Some(failure) = looplib::ProviderFailure::parse(body) {
-                        let human = provider_failure_line(
-                            &failure.provider,
-                            &failure.class,
-                            &failure.detail,
-                        );
-                        view.push_provider_error(&human, &failure.raw);
-                    }
-                } else if let Some(body) = text
-                    .strip_prefix(looplib::IMAGE_ATTACHED_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    // An attachment replays as the live one drew it:
-                    // the same human line, the same image record. The
-                    // stored path rejoins this root, so a moved
-                    // session still finds its assets beside its
-                    // journal; a missing file keeps its row with no
-                    // bytes behind it, and the row says so.
-                    if let Some(attached) = looplib::ImageAttached::parse(body) {
-                        view.push_system(&format!(
-                            "included @{} as image ({} byte(s) → {})",
-                            attached.path,
-                            attached.bytes_len,
-                            root.join(&attached.stored).display()
-                        ));
-                        view.push_image(
-                            &attached.path,
-                            root.join(&attached.stored),
-                            &attached.media,
-                            attached.bytes_len,
-                            attached.width,
-                            attached.height,
-                        );
-                    }
-                } else if let Some(body) = text
-                    .strip_prefix(looplib::SPEND_ATTEMPT_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    stats.usage.estimated_attempt_pending = !matches!(
-                        looplib::SpendAttempt::parse_body(body),
-                        Some(looplib::SpendAttempt::Settled)
-                    );
-                } else if let Some(body) = text
-                    .strip_prefix(looplib::SPEND_RESERVATION_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    stats.usage.legacy_reservation_pending = !matches!(
-                        looplib::SpendReservation::parse_body(body),
-                        Some(looplib::SpendReservation::Settled)
-                    );
-                } else if let Some(body) = text
-                    .strip_prefix(looplib::PAID_RESERVATION_SCHEMA)
-                    .and_then(|body| body.strip_prefix('\n'))
-                {
-                    match looplib::PaidReservationRecord::parse(body) {
-                        Some(looplib::PaidReservationRecord::Reserved {
-                            attempt,
-                            reserved_micro,
-                            ..
-                        }) => {
-                            if stats.usage.paid_pending_attempt != 0
-                                || attempt <= stats.usage.paid_attempt_high
-                            {
-                                stats.usage.paid_inconsistent = true;
-                            }
-                            stats.usage.paid_pending_attempt = attempt;
-                            stats.usage.paid_pending_reserved_micro = reserved_micro;
-                            stats.usage.paid_attempt_high =
-                                stats.usage.paid_attempt_high.max(attempt);
-                        }
-                        Some(looplib::PaidReservationRecord::Settled {
-                            attempt,
-                            cost_micro,
-                            reserved_micro,
-                            within,
-                            ..
-                        }) => {
-                            if stats.usage.paid_pending_attempt != attempt
-                                || reserved_micro != stats.usage.paid_pending_reserved_micro
-                            {
-                                stats.usage.paid_inconsistent = true;
-                            }
-                            if stats.usage.paid_pending_attempt == attempt {
-                                stats.usage.paid_pending_attempt = 0;
-                                stats.usage.paid_pending_reserved_micro = 0;
-                            }
-                            if !within || cost_micro > reserved_micro {
-                                stats.usage.paid_overrun = true;
-                            }
-                            stats.usage.paid_attempt_high =
-                                stats.usage.paid_attempt_high.max(attempt);
-                        }
-                        None => {
-                            stats.usage.paid_inconsistent = true;
-                        }
-                    }
-                } else if text.starts_with("eve/") {
-                    // An internal protocol event — session-phase and
-                    // kin: machinery talking to itself. The journal
-                    // keeps the fact; the transcript is not its
-                    // surface. A plugin's own custom event is not
-                    // Wisp's protocol, and still reads below.
-                } else {
-                    view.push_system(&format!("custom: {text}"));
-                }
-            }
-            corelib::EventKind::CallAdmitted => {
-                if let Some(call) = event.call.as_ref().map(|call| call.as_str().to_string()) {
-                    stats.call_ids.insert(call.clone());
-                    if let Some(seq) = call_seq(&call) {
-                        stats.max_call_seq = stats.max_call_seq.max(seq);
-                    }
-                    let label = replay_tool_label(&event.payload, &call);
-                    // The admission carries the arguments when the
-                    // journal has them, so the replayed row names what
-                    // the call acted on from the moment it appears —
-                    // even a call that never settles. Older journals
-                    // carry the name alone; the run fact fills the
-                    // row at settle.
-                    let args = replay_admission_args(&event.payload);
-                    let subject = args
-                        .map(|args| crate::callargs::subject(&label, args))
-                        .unwrap_or_default();
-                    let detail = args
-                        .and_then(|args| crate::callargs::detail(args, CALL_ARGS_MAX))
-                        .unwrap_or_default();
-                    view.set_tool_detail(&label, ToolStatus::Running, &subject, "");
-                    // The call is a row in the transcript, as it is in
-                    // the live view: the same name and the same named
-                    // detail the live row drew.
-                    let row = view.push_call(&label, &detail);
-                    call_rows.insert(call.clone(), row);
-                    admitted.insert(call, label);
-                }
-            }
-            corelib::EventKind::CallSettled => {
-                if let Some(call) = event.call.as_ref().map(|call| call.as_str().to_string()) {
-                    stats.call_ids.insert(call.clone());
-                    if let Some(seq) = call_seq(&call) {
-                        stats.max_call_seq = stats.max_call_seq.max(seq);
-                    }
-                    let outcome = corelib::segments::terminal_outcome(record.raw_bytes()).ok();
-                    let done = matches!(outcome, Some(corelib::segments::CallOutcome::Settled));
-                    // The reason tells a stop apart from a death: the
-                    // loop journals `cancelled` for the first and the
-                    // reconciler its own reason for the second, under
-                    // the same outcome code.
-                    let reason = event
-                        .payload
-                        .get(4..)
-                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                        .unwrap_or_default();
-                    let cancelled =
-                        matches!(outcome, Some(corelib::segments::CallOutcome::Unknown))
-                            && reason == looplib::CANCEL_SETTLE_REASON;
-                    let label = admitted
-                        .get(&call)
-                        .cloned()
-                        .unwrap_or_else(|| replay_tool_label(&event.payload, &call));
-                    let status = if done {
-                        ToolStatus::Done
-                    } else {
-                        ToolStatus::Failed
-                    };
-                    view.set_tool(&label, status);
-                    if !done {
-                        view.set_tool_reason(&label, &reason);
-                    }
-                    if let Some(&row) = call_rows.get(&call) {
-                        view.settle_call_fact(
-                            row,
-                            "",
-                            status,
-                            if done { "" } else { &reason },
-                            None,
-                        );
-                    }
-                    if done {
-                        stats.settled_done += 1;
-                    } else if cancelled {
-                        stats.settled_cancelled += 1;
-                    } else {
-                        stats.settled_failed += 1;
-                    }
-                    settled.insert(call);
-                }
-            }
-            // Billing facts (`wisp usage` reads these). The strip's
-            // state line says what the session has spent, and the
-            // replay that rebuilds the transcript already walks these
-            // records — so the spend comes back with the transcript
-            // instead of costing a second replay.
-            corelib::EventKind::Usage => {
-                let payload = String::from_utf8_lossy(&event.payload);
-                if let Some(billed) = looplib::CallUsage::parse(&payload) {
-                    stats.usage.add(&billed);
-                }
-            }
-        }
-        true
-    })
-    .map_err(|error| error.to_string())?;
-    for (call, label) in admitted {
-        if !settled.contains(&call) {
-            view.set_tool(&label, ToolStatus::Failed);
-            stats.admitted_failed += 1;
-        }
-    }
-    Ok(stats)
-}
-
 /// Directory holding the catalog cache and its sidecars (pricing
 /// overlay, fetch meta, last-model memory): the credentials parent,
 /// or the working directory when that is unavailable. Everything
@@ -19131,34 +17983,6 @@ fn shell_command(
     let mut spawn = std::process::Command::new("sh");
     spawn.arg("-c").arg(command);
     Ok(spawn)
-}
-
-/// Decides whether a finished `workspace` sandbox failed to come up
-/// or ran the user's command, which shares exit 125 with the failure.
-///
-/// `started` is the host-side start marker: the script writes it before
-/// its first mount, so its absence means the namespace never existed —
-/// a verdict that deliberately ignores the exit code, because a script
-/// that died before it could stamp anything has no meaningful code to
-/// report. With the marker present, 125 means *setup failed* only when
-/// the script also stamped `WISP_SANDBOX:` on stderr; a bare 125 is the
-/// user's own command, and so is a non-125 code carrying the stamp.
-fn workspace_sandbox_verdict(
-    started: bool,
-    code: Option<i32>,
-    stderr: &[u8],
-) -> Result<(), String> {
-    if !started {
-        return Err("WISP_SANDBOX: namespace setup did not start".to_string());
-    }
-    if code == Some(125)
-        && stderr
-            .windows(b"WISP_SANDBOX:".len())
-            .any(|win| win == b"WISP_SANDBOX:")
-    {
-        return Err(String::from_utf8_lossy(stderr).trim().to_string());
-    }
-    Ok(())
 }
 
 /// Creates the private directory the sandbox startup marker lives in.
@@ -34796,7 +33620,7 @@ pub(crate) mod tests {
     #[test]
     fn offered_schemas_skip_denied_tools() {
         let offered: Vec<String> = provider_tools(&chat_catalog(), &|name: &str| {
-            BUILTIN_HARD_DENY_TOOLS.contains(&name)
+            crate::authority::BUILTIN_HARD_DENY_TOOLS.contains(&name)
         })
         .into_iter()
         .map(|tool| tool.name)
@@ -38221,7 +37045,7 @@ pub(crate) mod tests {
             "policy.deny_tools = tool/custom, tool/shared\npolicy.destructive_ask = false\n",
         );
         write_private(&project, "policy.deny_tools = tool/project, tool/shared\n");
-        let (denies, notice) = ChatSession::hard_deny_tools_from_files(&user, &project)
+        let (denies, notice) = crate::authority::hard_deny_tools_from_files(&user, &project)
             .expect("valid additive policy loads");
         for name in ["tool/custom", "tool/project", "tool/shared"] {
             assert!(
@@ -38240,7 +37064,7 @@ pub(crate) mod tests {
         );
 
         write_private(&project, "policy.deny_tools = tool/one,,tool/two\n");
-        let error = ChatSession::hard_deny_tools_from_files(&user, &project)
+        let error = crate::authority::hard_deny_tools_from_files(&user, &project)
             .expect_err("malformed restrictive config must not be dropped");
         assert!(error.contains("policy.deny_tools"), "{error}");
     }
@@ -38347,10 +37171,11 @@ pub(crate) mod tests {
     #[test]
     fn the_shipped_tool_deny_list_is_empty() {
         assert!(
-            BUILTIN_HARD_DENY_TOOLS.is_empty(),
-            "the host ships no deny name: {BUILTIN_HARD_DENY_TOOLS:?}"
+            crate::authority::BUILTIN_HARD_DENY_TOOLS.is_empty(),
+            "the host ships no deny name: {:?}",
+            crate::authority::BUILTIN_HARD_DENY_TOOLS
         );
-        let (denies, _notice) = ChatSession::hard_deny_tools_from_files(
+        let (denies, _notice) = crate::authority::hard_deny_tools_from_files(
             Path::new("/nonexistent/wisp-user-config"),
             Path::new("/nonexistent/wisp-project-config"),
         )
@@ -42522,9 +41347,10 @@ pub(crate) mod tests {
             3 * config::discover::DOC_FILE_MAX,
             "the constants are what the doc's arithmetic assumes"
         );
+        let budget = crate::context::PROJECT_DOC_TOTAL_MAX;
         assert!(
-            prefix.len() > PROJECT_DOC_TOTAL_MAX,
-            "three full docs overrun the total budget: {} vs {PROJECT_DOC_TOTAL_MAX}",
+            prefix.len() > budget,
+            "three full docs overrun the total budget: {} vs {budget}",
             prefix.len()
         );
         assert!(
@@ -42553,7 +41379,7 @@ pub(crate) mod tests {
         s.refresh_project_docs();
         let prefix = s.docs_prefix();
         assert!(
-            prefix.len() <= PROJECT_DOC_TOTAL_MAX,
+            prefix.len() <= budget,
             "three small docs fit: {}",
             prefix.len()
         );

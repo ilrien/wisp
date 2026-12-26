@@ -1,0 +1,615 @@
+//! Authority seam: project trust, tool policy, offered-schema gating,
+//! one-shot approval, posture wording, and sandbox verdicts (RD-37).
+//!
+//! Every entry point that decides whether a project resource loads, a
+//! tool is offered or dispatched, or a sandbox setup failed reads this
+//! module. The journal format and CLI wording are unchanged; the
+//! authority contract stays ambient-user-authority, not a sandbox.
+
+use crate::session::{EDIT_TOOL, SEARCH_TOOL, SHELL_TOOL};
+use config::trust::{Trust, TrustStore};
+use pluginapi::approval::{PolicyRule, ToolCatalog};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// The exact tool names the host never dispatches.
+///
+/// The shipped list is **empty**. Wisp supplies no name of its own:
+/// every restriction is the operator's `policy.deny_tools`. The
+/// mechanism is unchanged — a name here is denied ahead of the
+/// approval gate and cannot be released by `/policy allow`, a per-tool
+/// rule, or a restored session grant — but the default content is
+/// nothing. See `docs/design/safety-yolo-v0.md`.
+pub(crate) const BUILTIN_HARD_DENY_TOOLS: [&str; 0] = [];
+
+/// Whether the named tool is destructive for the permission prompt's
+/// informational badge. This does not affect the approval rule: the
+/// host's hard-deny policy matches exact tool names only.
+pub(crate) fn is_destructive_tool_name(name: &str) -> bool {
+    pluginapi::approval::destructive_class(name).is_some()
+}
+
+/// Converts the active validated catalog into provider tool schemas,
+/// minus every tool the approval gate will never grant the model use of
+/// (`deny` peeks the gate's rule per tool). Advertising a denied route
+/// only taught the model a word Wisp would never execute — every
+/// attempt ended as a denial fed back as a tool result, so a greeting
+/// could consume the whole follow-up chain before the bound refused it.
+pub(crate) fn provider_tools(
+    catalog: &ToolCatalog,
+    deny: &impl Fn(&str) -> bool,
+) -> Vec<provider::ToolDef> {
+    catalog
+        .iter()
+        .filter(|(name, _)| !deny(name))
+        .map(|(_, entry)| {
+            let descriptor = &entry.descriptor;
+            let mut properties = String::from("{");
+            let mut required = Vec::new();
+            for (index, field) in descriptor
+                .params
+                .required
+                .iter()
+                .chain(descriptor.params.optional.iter())
+                .enumerate()
+            {
+                if index > 0 {
+                    properties.push(',');
+                }
+                let kind = match field.kind {
+                    pluginapi::approval::ParamKind::String => "string",
+                    pluginapi::approval::ParamKind::Integer => "integer",
+                    pluginapi::approval::ParamKind::Number => "number",
+                    pluginapi::approval::ParamKind::Boolean => "boolean",
+                };
+                properties.push_str(&provider::esc(&field.name));
+                properties.push_str(":{\"type\":\"");
+                properties.push_str(kind);
+                properties.push_str("\"}");
+                if descriptor
+                    .params
+                    .required
+                    .iter()
+                    .any(|required_field| required_field.name == field.name)
+                {
+                    required.push(provider::esc(&field.name));
+                }
+            }
+            properties.push('}');
+            let required = if required.is_empty() {
+                String::new()
+            } else {
+                format!(",\"required\":[{}]", required.join(","))
+            };
+            provider::ToolDef {
+                name: descriptor.name.clone(),
+                description: descriptor.description.clone(),
+                parameters_json: format!(
+                    "{{\"type\":\"object\",\"properties\":{}{required}}}",
+                    properties
+                ),
+            }
+        })
+        .collect()
+}
+
+/// One-shot Ask answer: the session seeds exactly one decision per
+/// prompted escape. A second `decide` without a fresh seed — or any
+/// prompt the UI never showed — fails closed, never approves.
+#[derive(Debug)]
+pub(crate) struct OneShot {
+    tool: String,
+    args: Vec<u8>,
+    answer: Option<bool>,
+}
+
+impl OneShot {
+    pub(crate) fn new(tool: String, args: Vec<u8>, answer: Option<bool>) -> Self {
+        Self { tool, args, answer }
+    }
+}
+
+impl pluginapi::approval::Approver for OneShot {
+    fn decide(
+        &mut self,
+        request: &pluginapi::approval::ApprovalRequest<'_>,
+    ) -> Result<bool, String> {
+        let answer = self.answer.take();
+        if request.tool != self.tool || request.args != self.args {
+            return Err("approval does not match this call".to_string());
+        }
+        answer.ok_or_else(|| "no pending approval answer".to_string())
+    }
+
+    fn remember_approval(&self) -> bool {
+        false
+    }
+}
+
+/// Builds the host tool catalog used alongside the coding loadout.
+pub(crate) fn chat_catalog() -> pluginapi::approval::ToolCatalog {
+    use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
+    use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
+    #[derive(Debug)]
+    struct HostTool;
+    impl pluginapi::registry::Disposable for HostTool {
+        fn describe(&self) -> String {
+            "host tool".to_string()
+        }
+        fn dispose(self: Box<Self>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let names = [SHELL_TOOL, EDIT_TOOL, SEARCH_TOOL];
+    let activate = |_| -> Activator {
+        Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
+    };
+    let mut registry = Registry::new();
+    let id = corelib::PluginId::new("eve-host").expect("static plugin id");
+    let staged = registry
+        .stage(
+            id,
+            names
+                .into_iter()
+                .map(|name| Contribution {
+                    models: Vec::new(),
+                    kind: ContributionKind::Tool,
+                    name: name.to_string(),
+                })
+                .collect(),
+        )
+        .expect("host tools stage");
+    registry
+        .activate(staged, names.into_iter().map(activate).collect())
+        .expect("host tools activate");
+    pluginapi::approval::ToolCatalog::build(
+        &registry,
+        vec![
+            ToolDescriptor {
+                name: SHELL_TOOL.to_string(),
+                description: "run a shell command with timeout and output caps".to_string(),
+                params: ParamSchema {
+                    required: vec![ParamField {
+                        name: "command".to_string(),
+                        kind: ParamKind::String,
+                    }],
+                    optional: Vec::new(),
+                },
+            },
+            ToolDescriptor {
+                name: SEARCH_TOOL.to_string(),
+                description: "search project Git files for literal text; returns paths, line numbers and excerpts".to_string(),
+                params: ParamSchema {
+                    required: vec![ParamField {
+                        name: "query".to_string(),
+                        kind: ParamKind::String,
+                    }],
+                    optional: Vec::new(),
+                },
+            },
+            ToolDescriptor {
+                name: EDIT_TOOL.to_string(),
+                description: "replace one unique anchor in a file".to_string(),
+                params: ParamSchema {
+                    required: vec![
+                        ParamField {
+                            name: "path".to_string(),
+                            kind: ParamKind::String,
+                        },
+                        ParamField {
+                            name: "old".to_string(),
+                            kind: ParamKind::String,
+                        },
+                        ParamField {
+                            name: "new".to_string(),
+                            kind: ParamKind::String,
+                        },
+                    ],
+                    optional: Vec::new(),
+                },
+            },
+        ],
+    )
+    .expect("host catalog builds")
+}
+
+/// Read the host hard-deny names plus additive exact restrictions from
+/// user and project config.
+///
+/// The host's own list is empty, so in a default install the result is
+/// exactly what the operator wrote. A malformed or unreadable policy
+/// file prevents session startup rather than silently dropping a
+/// requested restriction.
+pub(crate) fn read_hard_deny_tools() -> Result<(BTreeSet<String>, Option<String>), String> {
+    hard_deny_tools_from_files(
+        &config::default_config_path(),
+        &config::default_project_config_path(),
+    )
+}
+
+pub(crate) fn hard_deny_tools_from_files(
+    user_path: &Path,
+    project_path: &Path,
+) -> Result<(BTreeSet<String>, Option<String>), String> {
+    let mut config = config::Config::default();
+    config
+        .load(user_path, config::LayerKind::User)
+        .map_err(|error| format!("user tool policy config: {error}"))?;
+    config
+        .load(project_path, config::LayerKind::Project)
+        .map_err(|error| format!("project tool policy config: {error}"))?;
+    let configured = config
+        .denied_tools()
+        .map_err(|error| format!("tool policy config: {error}"))?;
+    let mut names: BTreeSet<String> = BUILTIN_HARD_DENY_TOOLS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    names.extend(configured);
+    let legacy_notice = config.get("policy.destructive_ask").map(|_| {
+        "policy.destructive_ask is deprecated and ignored; add exact restrictions with policy.deny_tools".to_string()
+    });
+    Ok((names, legacy_notice))
+}
+
+/// Resolved project-trust decision plus the one user-visible notice it
+/// produced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct TrustDecision {
+    pub(crate) trust: Option<Trust>,
+    pub(crate) notice: Option<String>,
+}
+
+/// Resolves the stored project-trust decision for `project_dir` from
+/// the default store.
+pub(crate) fn resolve_project_trust(project_dir: &Path) -> TrustDecision {
+    resolve_project_trust_with(project_dir, config::trust::default_path())
+}
+
+/// Resolves project trust against an explicit store path result, so
+/// the decision rules can be exercised without environment mutation.
+/// A store that cannot be read resolves to undecided — never a silent
+/// grant, never a refusal to start — and each error arm says
+/// `project trust unchecked` in one line so the standing never passes
+/// for a recorded decision.
+pub(crate) fn resolve_project_trust_with(
+    project_dir: &Path,
+    store_path: Result<PathBuf, config::trust::TrustError>,
+) -> TrustDecision {
+    let key = match config::trust::canonical_key(project_dir) {
+        Ok(key) => key,
+        Err(error) => return trust_unchecked(error),
+    };
+    let store_path = match store_path {
+        Ok(path) => path,
+        Err(error) => return trust_unchecked(error),
+    };
+    let store = match TrustStore::load(&store_path) {
+        Ok(store) => store,
+        Err(error) => return trust_unchecked(error),
+    };
+    let trust = store.decide(&key);
+    match trust {
+        Some(Trust::Never) => TrustDecision {
+            trust,
+            notice: Some(
+                "project untrusted: foreign docs skipped, memory unread (/trust always to load them)"
+                    .to_string(),
+            ),
+        },
+        // Undecided is the common case, not an exception: its word
+        // (with the /trust hint) lives in the startup summary and
+        // `/status`, so open stays quiet here. The error arms above
+        // and Never below still speak, because those change what
+        // loads. Effective state with no decision in force is
+        // undecided either way, so the summary's word stays honest
+        // on the error paths too.
+        Some(Trust::Always) | None => TrustDecision {
+            trust,
+            notice: None,
+        },
+    }
+}
+
+fn trust_unchecked(error: impl std::fmt::Display) -> TrustDecision {
+    TrustDecision {
+        trust: None,
+        notice: Some(format!(
+            "project trust unchecked ({error}); foreign docs load YOLO-style"
+        )),
+    }
+}
+
+/// The policy-rule wording in its two registers: `brief` for the
+/// welcome surface's one-row `[Status]`, `verbose` for `posture_line`
+/// and `/status`. Two wordings over one enum is what keeps the compact
+/// welcome and the detailed status from drifting apart: adding a rule
+/// is a compile error here.
+pub(crate) fn approval_word(rule: PolicyRule) -> (&'static str, &'static str) {
+    match rule {
+        PolicyRule::Allow => ("allow by default", "non-denied tools run without prompts"),
+        PolicyRule::Ask => ("ask first", "tools ask first"),
+        PolicyRule::Deny => ("denied", "tools denied"),
+    }
+}
+
+/// The trust wording in its two registers, same contract as
+/// [`approval_word`].
+pub(crate) fn trust_word(trust: Option<Trust>) -> (&'static str, &'static str) {
+    match trust {
+        Some(Trust::Always) => ("trusted", "project trusted"),
+        Some(Trust::Never) => ("untrusted", "project untrusted (foreign docs skipped)"),
+        None => (
+            "trust undecided",
+            "project trust undecided (/trust always|never)",
+        ),
+    }
+}
+
+/// One-line safety posture: the mutable approval default, the exact
+/// denied names, the project trust standing, and the boundary Wisp does
+/// not provide.
+///
+/// The denied names come from the operator's `policy.deny_tools` alone.
+/// An empty list is stated as `none` rather than left blank, because a
+/// posture line that reads as if a name were hidden is a line that
+/// lies.
+pub(crate) fn posture_facts(
+    rule: PolicyRule,
+    denied: &BTreeSet<String>,
+    trust: Option<Trust>,
+) -> String {
+    let (_, approvals) = approval_word(rule);
+    let denied = if denied.is_empty() {
+        "none".to_string()
+    } else {
+        denied.iter().cloned().collect::<Vec<_>>().join(", ")
+    };
+    let (_, trust) = trust_word(trust);
+    format!("{approvals}; denied exact tools: {denied}; {trust}")
+}
+
+pub(crate) fn policy_state_word(rule: PolicyRule) -> &'static str {
+    match rule {
+        PolicyRule::Ask => "ask",
+        PolicyRule::Deny => "deny",
+        PolicyRule::Allow => "allow-explicit",
+    }
+}
+
+/// Decides whether a finished `workspace` sandbox failed to come up
+/// or ran the user's command, which shares exit 125 with the failure.
+///
+/// `started` is the host-side start marker: the script writes it before
+/// its first mount, so its absence means the namespace never existed —
+/// a verdict that deliberately ignores the exit code, because a script
+/// that died before it could stamp anything has no meaningful code to
+/// report. With the marker present, 125 means *setup failed* only when
+/// the script also stamped `WISP_SANDBOX:` on stderr; a bare 125 is the
+/// user's own command, and so is a non-125 code carrying the stamp.
+pub(crate) fn workspace_sandbox_verdict(
+    started: bool,
+    code: Option<i32>,
+    stderr: &[u8],
+) -> Result<(), String> {
+    if !started {
+        return Err("WISP_SANDBOX: namespace setup did not start".to_string());
+    }
+    if code == Some(125)
+        && stderr
+            .windows(b"WISP_SANDBOX:".len())
+            .any(|win| win == b"WISP_SANDBOX:")
+    {
+        return Err(String::from_utf8_lossy(stderr).trim().to_string());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pluginapi::approval::{ApprovalRequest, Approver};
+
+    struct Scratch {
+        dir: PathBuf,
+        serial: u64,
+    }
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let serial = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "wisp-authority-{tag}-{}-{serial}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("scratch");
+            Self { dir, serial }
+        }
+        fn path(&self) -> &Path {
+            &self.dir
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = self.serial;
+        }
+    }
+
+    #[test]
+    fn trust_resolution_covers_undecided_always_never_and_unreadable_store() {
+        let scratch = Scratch::new("trust");
+        let project = scratch.path().join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let key = config::trust::canonical_key(&project).expect("canonical key");
+        let store = scratch.path().join("trust");
+
+        // Missing store is undecided, never a silent grant.
+        let decision = resolve_project_trust_with(&project, Ok(store.clone()));
+        assert_eq!(decision.trust, None);
+        assert!(decision.notice.is_none());
+
+        std::fs::write(&store, format!("{key} = always\n")).expect("store writes");
+        let decision = resolve_project_trust_with(&project, Ok(store.clone()));
+        assert_eq!(decision.trust, Some(Trust::Always));
+        assert!(decision.notice.is_none());
+
+        std::fs::write(&store, format!("{key} = never\n")).expect("store writes");
+        let decision = resolve_project_trust_with(&project, Ok(store.clone()));
+        assert_eq!(decision.trust, Some(Trust::Never));
+        assert_eq!(
+            decision.notice.as_deref(),
+            Some("project untrusted: foreign docs skipped, memory unread (/trust always to load them)")
+        );
+
+        std::fs::write(&store, "not a trust line\n").expect("store writes");
+        let decision = resolve_project_trust_with(&project, Ok(store));
+        assert_eq!(decision.trust, None);
+        let notice = decision.notice.expect("unreadable store speaks");
+        assert!(notice.starts_with("project trust unchecked ("), "{notice}");
+        assert!(
+            notice.ends_with("; foreign docs load YOLO-style"),
+            "{notice}"
+        );
+
+        // A path that cannot canonicalize is also undecided, with one
+        // honest line rather than a fabricated decision.
+        let missing = resolve_project_trust_with(
+            &scratch.path().join("missing"),
+            Ok(scratch.path().join("trust")),
+        );
+        assert_eq!(missing.trust, None);
+        assert!(missing
+            .notice
+            .is_some_and(|line| line.starts_with("project trust unchecked (")));
+
+        // A path-resolution failure (HOME unset) takes the same arm.
+        let no_home = resolve_project_trust_with(
+            &project,
+            Err(config::trust::TrustError::Io {
+                path: PathBuf::from("trust"),
+                message: "HOME unset".to_string(),
+            }),
+        );
+        assert_eq!(no_home.trust, None);
+        assert!(no_home
+            .notice
+            .is_some_and(|line| line.contains("HOME unset")));
+    }
+
+    #[test]
+    fn posture_words_name_policy_trust_and_denied_tools() {
+        assert_eq!(approval_word(PolicyRule::Allow).0, "allow by default");
+        assert_eq!(
+            approval_word(PolicyRule::Allow).1,
+            "non-denied tools run without prompts"
+        );
+        assert_eq!(
+            approval_word(PolicyRule::Ask),
+            ("ask first", "tools ask first")
+        );
+        assert_eq!(approval_word(PolicyRule::Deny), ("denied", "tools denied"));
+        assert_eq!(
+            trust_word(Some(Trust::Always)),
+            ("trusted", "project trusted")
+        );
+        assert_eq!(
+            trust_word(Some(Trust::Never)),
+            ("untrusted", "project untrusted (foreign docs skipped)")
+        );
+        assert_eq!(
+            trust_word(None),
+            (
+                "trust undecided",
+                "project trust undecided (/trust always|never)"
+            )
+        );
+        assert_eq!(policy_state_word(PolicyRule::Ask), "ask");
+        assert_eq!(policy_state_word(PolicyRule::Deny), "deny");
+        assert_eq!(policy_state_word(PolicyRule::Allow), "allow-explicit");
+
+        let none = BTreeSet::new();
+        assert_eq!(
+            posture_facts(PolicyRule::Allow, &none, None),
+            "non-denied tools run without prompts; denied exact tools: none; project trust undecided (/trust always|never)"
+        );
+        let denied: BTreeSet<String> = ["bash/run".to_string(), "tool/shell".to_string()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            posture_facts(PolicyRule::Ask, &denied, Some(Trust::Always)),
+            "tools ask first; denied exact tools: bash/run, tool/shell; project trusted"
+        );
+    }
+
+    #[test]
+    fn offered_schemas_skip_denied_tools_and_keep_required_fields() {
+        let catalog = chat_catalog();
+        let offered = provider_tools(&catalog, &|name| BUILTIN_HARD_DENY_TOOLS.contains(&name));
+        let names: Vec<&str> = offered.iter().map(|tool| tool.name.as_str()).collect();
+        assert!(names.contains(&SHELL_TOOL));
+        assert!(names.contains(&EDIT_TOOL));
+        assert!(names.contains(&SEARCH_TOOL));
+
+        let withheld = provider_tools(&catalog, &|name| name == SHELL_TOOL);
+        assert!(!withheld.iter().any(|tool| tool.name == SHELL_TOOL));
+        let edit = withheld
+            .iter()
+            .find(|tool| tool.name == EDIT_TOOL)
+            .expect("edit stays offered");
+        assert_eq!(edit.description, "replace one unique anchor in a file");
+        assert!(edit
+            .parameters_json
+            .contains("\"required\":[\"path\",\"old\",\"new\"]"));
+        assert!(edit
+            .parameters_json
+            .contains("\"old\":{\"type\":\"string\"}"));
+    }
+
+    #[test]
+    fn one_shot_approver_matches_exact_call_and_consumes_answer() {
+        let plugin = corelib::PluginId::new("eve-host").expect("plugin id");
+        let args = br#"{"command":"true"}"#;
+        let request = ApprovalRequest {
+            tool: SHELL_TOOL,
+            plugin: &plugin,
+            args,
+        };
+        let mut approver = OneShot::new(SHELL_TOOL.to_string(), args.to_vec(), Some(true));
+        assert_eq!(approver.decide(&request), Ok(true));
+        assert_eq!(
+            approver.decide(&request),
+            Err("no pending approval answer".to_string())
+        );
+        assert!(!approver.remember_approval());
+
+        let mut mismatch = OneShot::new(EDIT_TOOL.to_string(), args.to_vec(), Some(true));
+        assert_eq!(
+            mismatch.decide(&request),
+            Err("approval does not match this call".to_string())
+        );
+    }
+
+    #[test]
+    fn sandbox_verdict_keeps_user_125_and_flags_stamped_setup_failure() {
+        let stamp = b"WISP_SANDBOX: workspace read-only remount failed\n";
+        assert_eq!(
+            workspace_sandbox_verdict(true, Some(125), stamp),
+            Err("WISP_SANDBOX: workspace read-only remount failed".to_string())
+        );
+        assert_eq!(
+            workspace_sandbox_verdict(true, Some(125), b"sh: fatal\n"),
+            Ok(())
+        );
+        assert_eq!(
+            workspace_sandbox_verdict(false, Some(0), b""),
+            Err("WISP_SANDBOX: namespace setup did not start".to_string())
+        );
+        assert_eq!(workspace_sandbox_verdict(true, Some(7), stamp), Ok(()));
+        assert!(is_destructive_tool_name(SHELL_TOOL));
+        assert!(!is_destructive_tool_name(EDIT_TOOL));
+    }
+}

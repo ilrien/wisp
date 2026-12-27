@@ -35,6 +35,7 @@ mod fleet;
 mod goals;
 mod headless;
 mod history;
+mod hooks_cli;
 mod keybindings;
 mod loadout;
 mod mcp;
@@ -168,6 +169,7 @@ fn usage() -> ! {
     eprintln!("       wisp schedules check <schedule-file> [--count <n>] [--json]");
     eprintln!("       wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]");
     eprintln!("       wisp schedules status [session-root] [--name <schedules>] [--json]");
+    eprintln!("       wisp hooks list [project-dir] [--json]");
     eprintln!("       wisp answer --dir <session-root> --session <id> <qid> <y|n>");
     eprintln!(
         "       wisp ui --dir <session-root> --session <id> [--follow] [--poll-ms <milliseconds>]"
@@ -490,6 +492,7 @@ fn main() {
         }
         CommandId::Channels => channel_cli::run(args.collect()),
         CommandId::Schedules => schedules_cli::run(args.collect()),
+        CommandId::Hooks => hooks_cli::run(args.collect()),
         CommandId::Serve => {
             let rest: Vec<String> = args.collect();
             let mut root = None;

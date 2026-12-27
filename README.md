@@ -57,6 +57,17 @@ ambient authority: there is no hosted scheduler, no distributed lock, no
 timezone selection, and no isolation claim. The contract is in
 [`docs/design/schedules-v0.md`](docs/design/schedules-v0.md).
 
+`wisp hooks list [project-dir] [--json]` discovers and validates hooks
+declared in `.wisp-chat/hooks/*.md` (frontmatter holds `name`, `class`,
+`events`, and optional `channel`, `description`, `enabled`; the body is
+operator notes and never runs). A hook is bound to its plugin handler by
+name and `class` (`advisory` or `observer`; `permission` is refused),
+subscribes to the closed hookable-fact vocabulary with `*` matching all,
+and may be scoped to one channel conversation. An advisory retirement
+verdict cancels the session's tasks, refuses further facts, and journals
+its cause under `eve/hook-retire-v0`. The contract is in
+[`docs/design/hooks-v1.md`](docs/design/hooks-v1.md).
+
 In the fullscreen interface, type `/` to open the command menu. Search with
 the command name, move with the arrow keys, and press Enter to choose. The
 same menu drives `/settings`, where welcome artwork, themes, approval policy,

@@ -177,6 +177,10 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
         "a schedule runner is a foreground process over the project's journal: run `wisp schedules list` at a shell",
     ),
     (
+        CommandId::Hooks,
+        "hook declarations and their event maps are project files read from a shell: run `wisp hooks list` there",
+    ),
+    (
         CommandId::Skills,
         "skills install and run scripts, and the install is the shell's: run `wisp skills` at a shell",
     ),
@@ -300,6 +304,8 @@ pub enum CommandId {
     Channels,
     /// Cron-declared schedules and their durable fire journal.
     Schedules,
+    /// Declared hook files and their event maps.
+    Hooks,
 }
 
 impl CommandId {
@@ -387,6 +393,7 @@ impl CommandId {
             Self::State => "state",
             Self::Channels => "channels",
             Self::Schedules => "schedules",
+            Self::Hooks => "hooks",
         }
     }
 }
@@ -904,6 +911,14 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandSurface::Argv,
             "list, check, run, and read back the project's cron schedules",
             "wisp schedules list [project-dir] [--json]; wisp schedules check <schedule-file> [--count <n>] [--json]; wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]; wisp schedules status [session-root] [--name <schedules>] [--json]",
+        ),
+        spec(
+            CommandId::Hooks,
+            &[],
+            CommandCategory::Session,
+            CommandSurface::Argv,
+            "list the project's declared hooks and their event maps",
+            "wisp hooks list [project-dir] [--json]",
         ),
         spec(
             CommandId::Tui,
@@ -1639,6 +1654,11 @@ fn spec(
             CommandTrust::Builtin,
             false,
         ),
+        CommandId::Hooks => (
+            "list [project-dir] [--json]",
+            CommandTrust::Builtin,
+            false,
+        ),
         CommandId::Usage | CommandId::List => ("[session-root]", CommandTrust::Builtin, false),
         CommandId::Login => ("<provider> [base-url]", CommandTrust::Builtin, false),
         CommandId::Auth => ("check [provider]", CommandTrust::Builtin, false),
@@ -2144,6 +2164,7 @@ mod tests {
                 "exec",
                 "fleet",
                 "goals",
+                "hooks",
                 "list",
                 "logout",
                 "models",

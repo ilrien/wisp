@@ -11116,6 +11116,7 @@ impl ChatSession {
             // journal; typing `/schedules` inside a session is a
             // category error.
             | CommandId::Schedules
+            | CommandId::Hooks
             | CommandId::Web
             | CommandId::Chat
             | CommandId::Exec
@@ -25483,6 +25484,7 @@ pub(crate) mod tests {
                 "exec",
                 "fleet",
                 "goals",
+                "hooks",
                 "list",
                 "logout",
                 "models",

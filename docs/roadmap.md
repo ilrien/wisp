@@ -414,6 +414,16 @@ under "The adjustment: scale first, not ergonomics".
   answer every tool call pre-dispatch (deny fails the call with the
   hook's verdict text in the settle); `tasks` stays library-only.
   The MCP client now ships (`mcps`, `wisp mcp probe`).
+- Hooks v1 (`docs/design/hooks-v1.md`): declarative event-map hooks
+  under `.wisp-chat/hooks/*.md` with `*` wildcard over the closed
+  hookable-fact vocabulary, channel-scoped binding, and an
+  advisory-only retirement verdict with a journaled cause
+  (`eve/hook-retire-v0`) plus in-flight task cancellation;
+  `wisp hooks list [project-dir] [--json]` discovers and validates the
+  files. Hosts opt in through `HookChain::build_declared` /
+  `SessionRuntime::new_declared`; no hook receipts, no authored-code
+  context inspection, and no isolation claim (subprocess hooks keep
+  the operator's ambient authority).
 - Session persistence + resume across restarts (EVE-67 transcript
   rebuild on reopen), session-owned goal ledger with journal import
   (R3 in `goals`: open/report/complete/block over

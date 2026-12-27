@@ -266,7 +266,7 @@ fn argv_unknown_names_use_the_argv_wording_and_carry_suggestions() {
         .expect_err("bogus is not a command");
     assert_eq!(
         unknown.to_string(),
-        "unknown argv command \"bogus\" (did you mean docs, goals, login)",
+        "unknown argv command \"bogus\" (did you mean docs, goals, hooks)",
         "argv names its own surface rather than reusing the session wording"
     );
 
@@ -277,7 +277,7 @@ fn argv_unknown_names_use_the_argv_wording_and_carry_suggestions() {
         .expect_err("bogus is not a session command");
     assert_eq!(
         session.to_string(),
-        "unknown session command \"bogus\" (did you mean docs, goals, login)",
+        "unknown session command \"bogus\" (did you mean docs, goals, hooks)",
         "the session surface keeps its own wording"
     );
 

@@ -343,6 +343,18 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
         values: &[],
     },
     ArgvCommand {
+        name: "hooks",
+        verbs: &[ArgvVerb {
+            name: "list",
+            flags: &["--json"],
+            positionals: &[],
+            values: &[],
+        }],
+        flags: &[],
+        positionals: &[],
+        values: &[],
+    },
+    ArgvCommand {
         name: "list",
         verbs: &[],
         flags: &[],

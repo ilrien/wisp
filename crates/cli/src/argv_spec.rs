@@ -575,6 +575,38 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
         values: &[],
     },
     ArgvCommand {
+        name: "schedules",
+        verbs: &[
+            ArgvVerb {
+                name: "list",
+                flags: &["--json"],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "check",
+                flags: &["--json", "--count"],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "run",
+                flags: &["--events", "--name", "--session-root"],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "status",
+                flags: &["--json", "--name"],
+                positionals: &[],
+                values: &[],
+            },
+        ],
+        flags: &[],
+        positionals: &[],
+        values: &[],
+    },
+    ArgvCommand {
         name: "serve",
         verbs: &[],
         flags: &["--port", "--demo"],

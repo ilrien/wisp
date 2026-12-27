@@ -53,6 +53,7 @@ mod recovery;
 mod repo;
 mod report;
 mod result_schema;
+mod schedules;
 mod serve;
 mod session;
 mod share;
@@ -163,6 +164,10 @@ fn usage() -> ! {
     eprintln!("       wisp cmd --dir <session-root> --session <id> <command>");
     eprintln!("       wisp worktree <add|list|merge|remove> [--project <dir>] [--name <name>]");
     eprintln!("       wisp queue status [session-root] [--name <queue>] [--json]");
+    eprintln!("       wisp schedules list [project-dir] [--json]");
+    eprintln!("       wisp schedules check <schedule-file> [--count <n>] [--json]");
+    eprintln!("       wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]");
+    eprintln!("       wisp schedules status [session-root] [--name <schedules>] [--json]");
     eprintln!("       wisp answer --dir <session-root> --session <id> <qid> <y|n>");
     eprintln!(
         "       wisp ui --dir <session-root> --session <id> [--follow] [--poll-ms <milliseconds>]"
@@ -484,6 +489,7 @@ fn main() {
             );
         }
         CommandId::Channels => channel_cli::run(args.collect()),
+        CommandId::Schedules => schedules::run(args.collect()),
         CommandId::Serve => {
             let rest: Vec<String> = args.collect();
             let mut root = None;

@@ -53,6 +53,7 @@ goals = { path = "../goals" }
 fanoutlib = { path = "../fanoutlib" }
 fleet = { path = "../fleet" }
 queue = { path = "../queue" }
+schedules = { path = "../schedules" }
 eval = { path = "../eval" }
 subagents = { path = "../subagents" }
 # Tool admission interposition: configured permission hooks answer

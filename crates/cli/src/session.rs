@@ -11112,6 +11112,10 @@ impl ChatSession {
             // silently accepted.
             CommandId::Serve
             | CommandId::Channels
+            // A schedules run is a foreground process over the project
+            // journal; typing `/schedules` inside a session is a
+            // category error.
+            | CommandId::Schedules
             | CommandId::Web
             | CommandId::Chat
             | CommandId::Exec

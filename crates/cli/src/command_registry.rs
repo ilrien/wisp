@@ -173,6 +173,10 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
         "messaging channel adapters are configured from a shell, not inside a session: run `wisp channels list` there",
     ),
     (
+        CommandId::Schedules,
+        "a schedule runner is a foreground process over the project's journal: run `wisp schedules list` at a shell",
+    ),
+    (
         CommandId::Skills,
         "skills install and run scripts, and the install is the shell's: run `wisp skills` at a shell",
     ),
@@ -294,6 +298,8 @@ pub enum CommandId {
     State,
     /// The messaging channel adapters and their env-name configuration.
     Channels,
+    /// Cron-declared schedules and their durable fire journal.
+    Schedules,
 }
 
 impl CommandId {
@@ -380,6 +386,7 @@ impl CommandId {
             Self::Settings => "settings",
             Self::State => "state",
             Self::Channels => "channels",
+            Self::Schedules => "schedules",
         }
     }
 }
@@ -889,6 +896,14 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandSurface::Argv,
             "list the messaging channel adapters and their env-name configuration",
             "wisp channels list",
+        ),
+        spec(
+            CommandId::Schedules,
+            &[],
+            CommandCategory::Session,
+            CommandSurface::Argv,
+            "list, check, run, and read back the project's cron schedules",
+            "wisp schedules list [project-dir] [--json]; wisp schedules check <schedule-file> [--count <n>] [--json]; wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]; wisp schedules status [session-root] [--name <schedules>] [--json]",
         ),
         spec(
             CommandId::Tui,
@@ -1615,6 +1630,15 @@ fn spec(
             false,
         ),
         CommandId::Channels => ("list", CommandTrust::Builtin, false),
+        // Builtin, and not destructive by itself: the schedule files are
+        // the operator's own and every fire runs under the session's
+        // existing approval policy — schedules add cadence and a
+        // journal, not new authority.
+        CommandId::Schedules => (
+            "<list|check|run|status> [project-dir|schedule-file|session-root] [--session-root <dir>] [--name <schedules>] [--events <path>] [--count <n>] [--json]",
+            CommandTrust::Builtin,
+            false,
+        ),
         CommandId::Usage | CommandId::List => ("[session-root]", CommandTrust::Builtin, false),
         CommandId::Login => ("<provider> [base-url]", CommandTrust::Builtin, false),
         CommandId::Auth => ("check [provider]", CommandTrust::Builtin, false),

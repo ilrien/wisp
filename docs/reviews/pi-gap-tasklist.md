@@ -97,7 +97,7 @@ and documents **virtual models** (`docs/virtual-models.md:3`) and four
 |---|---|
 | The composer | **Well behind.** Pi's editor is a text editor — word-wise motion, word and line kills, a kill ring, snapshot undo, bracketed paste, a 100-entry history. Wisp's is a line editor with a handful of chords. |
 | The keys | **Well behind.** Pi has 90 named actions, a `keybindings.json`, a disable convention, conflict detection and `/hotkeys` printing the *resolved* map. Wisp has no binding file and no printable map of its own chords. |
-| The commands | **About level on reach, behind on count.** Wisp's registry has 80 entries in seven groups, compared with Pi's 24 built-ins; **26 are argv-only**, so a third of the registry cannot be typed in a session. `wisp tui` is one of them: the fullscreen surface is a shell command, not a slash command. |
+| The commands | **About level on reach, behind on count.** Wisp's registry has 82 entries in seven groups, compared with Pi's 24 built-ins; **28 are argv-only**, so a third of the registry cannot be typed in a session. `wisp tui` is one of them: the fullscreen surface is a shell command, not a slash command. |
 | The context window | **Behind, and behind in the way that hurts.** Both compact. Pi asks the model to write the summary; Wisp's policy throws the detail away and leaves a byte count. |
 | The turn | **Behind.** Pi steers a running turn and queues a follow-up. Wisp preserves what was typed and replays it after the turn ends — the code says so itself. |
 | The session | **Behind on branching, ahead on durability.** Pi's session is a tree that can fork and clone; Wisp's journal is linear but is replayable, auditable and exportable. |
@@ -392,24 +392,24 @@ echoed, and the transcript carries no trace of it.
 
 ---
 
-### G4. Twenty-seven of eighty-one commands cannot be typed in a session
+### G4. Twenty-eight of eighty-two commands cannot be typed in a session
 
 **What Pi does.** Every built-in is typed in the session: the 24 in
 `BUILTIN_SLASH_COMMANDS` (`src/core/slash-commands.ts:19-44`), plus
 the extension, prompt and skill commands merged into one namespace
 with provenance.
 
-**What Wisp does.** The registry resolves **81 commands** in seven groups.
-As of 2026-12-27, **27 are `surface=argv`,
+**What Wisp does.** The registry resolves **82 commands** in seven groups.
+As of 2026-12-27, **28 are `surface=argv`,
 13 are `surface=argv+session`,
 41 are `surface=session`**. Doctor runs from the shell and within a
 session. Bare Wisp opens fullscreen in a terminal. The legacy `tui`
 spelling still resolves and is omitted from discovery.
-The 27 argv-only commands are `/plugin`, `/skills`, `/auth`,
+The 28 argv-only commands are `/plugin`, `/skills`, `/auth`,
 `/logout`, `/default`, `/models`, `/chat`, `/channels`, `/cmd`, `/eval`,
 `/events`, `/exec`, `/fleet`, `/goals`, `/list`, `/queue`, `/replay`, `/run`,
-`/serve`, `/steer`, `/version`, `/web`, `/worker`, `/worktree`, `/answer`,
-`/ui` and `/tui`.
+`/schedules`, `/serve`, `/steer`, `/version`, `/web`, `/worker`, `/worktree`,
+`/answer`, `/ui` and `/tui`.
 
 **Landed, first slice.** Every argv-only command now carries a
 **recorded decision** — why it cannot be typed in a session and where

@@ -17,7 +17,9 @@ The runner builds debug and release packages and runs `dist/smoke.sh`
 on each. The smoke tests a coding session from the extracted archive
 and from a debug source install. See the matrix for recorded results.
 
-## macOS aarch64 (operator Mac — unvalidated here)
+## macOS aarch64 (validated on `macos-15` arm64 runner)
+
+Recorded native evidence: run `52057678765` (commit `0429d873`, 2026-12-27) passed `dist/runners/macos.sh` with `MACOS RUNNER PASS` plus the targeted provider/credential tests; see `dist/runners/matrix.md` and `docs/design/native-platform-evidence-v0.md`. Local operator instructions follow.
 
 Prerequisites: Xcode CLT (`xcode-select --install`), rust 1.97.1
 (`rustup toolchain install 1.97.1`), GNU coreutils (`sha256sum`,
@@ -46,7 +48,9 @@ numbers from the workflow, not from memory: an operator wrapping the Linux runne
 package/smoke steps in a smaller bound gets a SIGKILL mid-run on a
 cold target and reads it as a product failure.
 
-## Windows x86_64 MSVC (operator Windows — unvalidated here)
+## Windows x86_64 MSVC (validated on `windows-2025` runner for build/install/tests)
+
+Recorded native evidence: run `52057678765` (commit `0429d873`, 2026-12-27) passed `dist/runners/windows.ps1` (`WINDOWS RUNNER PASS`) and the credential/trust/provider/auth/oauth suites. Terminal/PTY smoke remains unvalidated (scripts assume POSIX) and owner-only ACL storage is unverified and not claimed; see `dist/runners/matrix.md`. Local operator instructions follow.
 
 Prerequisites: VS Build Tools (MSVC), rust 1.97.1, PowerShell,
 this checkout on 64-bit Windows.
@@ -85,9 +89,9 @@ provider and credential evidence on Linux arm64
 (`ubuntu-24.04-arm`), macOS arm64 (`macos-15`), and Windows x64
 (`windows-2025`), including the targeted native provider and
 credential test suites. It never runs on push or pull requests and
-is not part of the locked/offline gates. Results and known gaps
-(Windows terminal/PTY smoke and owner-only ACLs; macOS runner
-availability) are recorded in
+is not part of the locked/offline gates. Run `52057678765` (commit
+`0429d873`) passed all three jobs; results and known gaps (Windows
+terminal/PTY smoke and owner-only ACLs) are recorded in
 `docs/design/native-platform-evidence-v0.md`.
 
 ## Recording a result

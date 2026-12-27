@@ -67,9 +67,9 @@ workflow are recorded below and do not change the manifest stamp.
 | Target | Status |
 |---|---|
 | `x86_64-unknown-linux-gnu` | Smoke-tested (`cli/tests/package.rs` + `dist/smoke.sh`) |
-| `aarch64-unknown-linux-gnu` | Native package + smoke + provider/credential tests passed on `ubuntu-24.04-arm` (run 51633207081, commit 025d1287); manifest still stamps `validated: false` under the single-target stance |
-| `x86_64-apple-darwin` / `aarch64-apple-darwin` | Native runner script and targeted tests defined; macOS arm64 run blocked on GitHub `macos-15` runner availability (earlier BSD `stat` failure fixed in `dist/gnu-tools.sh`); not validated |
-| `x86_64-pc-windows-msvc` | Partial native evidence on `windows-2025`: build, `--version`, cargo-install check, and credential/trust/provider/auth/oauth tests passed (run 51633207081); no terminal/PTY smoke path because scripts assume POSIX (`tar`, `sha256sum`); not validated |
+| `aarch64-unknown-linux-gnu` | Native package + smoke (incl. PTY approval/cancel, terminal coding/recovery/resume, provider recovery) + provider/credential/auth/oauth tests passed on `ubuntu-24.04-arm` (run 52057678765, commit 0429d873, job 160963169146); manifest still stamps `validated: false` under the single-target stance |
+| `x86_64-apple-darwin` / `aarch64-apple-darwin` | Native runner script and targeted tests passed on `macos-15` arm64 (run 52057678765, commit 0429d873, job 160963169382): `MACOS RUNNER PASS`, package + smoke from both installed layouts and provider/credential/auth/oauth tests; `x86_64-apple-darwin` has no native run; manifest still stamps `validated: false`; not validated as a release target |
+| `x86_64-pc-windows-msvc` | Native evidence on `windows-2025` (run 52057678765, commit 0429d873, job 160963169400): build, `--version`, cargo-install check, and credential/trust/provider/auth/oauth tests passed (credentials 21/21 with Unix-mode assertions cfg-gated, trust 5/5, provider 126/126, auth 13/13, oauth 4/4); no terminal/PTY smoke path because scripts assume POSIX (`tar`, `sha256sum`), and owner-only ACL is unverified and not claimed; not validated |
 
 `package.sh` records the actual host triple in `manifest.json`
 and refuses to stamp any other triple as validated. Native evidence

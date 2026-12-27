@@ -312,11 +312,14 @@ This is wisp's equivalent of eve's channel `events` configuration: the
 hook's `events` map lists the facts and its `channel` selector scopes
 them to the channel, composed in the hook declaration rather than in
 the adapter. The channel crate's configuration stays env-name-only
-(`docs/design/channels-v0.md`): there is no host `SessionSink` and no
-`wisp channels serve` yet, so a host wires channel facts into the hook
-chain itself when it implements the sink. `HookFact::channel_turn`,
-`channel_decision`, and `channel_reply` are the seam values it turns
-into facts; the scope comes from the adapter's own conversation key.
+(`docs/design/channels-v0.md`), and the host sink and
+`wisp channels serve` now ship in `crates/cli`
+(`docs/design/channels-host-v0.md`); the v0 channel host does not yet
+dispatch its turns, decisions, or replies into a hook chain, so a host
+that wants hook coverage wires channel facts into the chain itself.
+`HookFact::channel_turn`, `channel_decision`, and `channel_reply` are the
+seam values it turns into facts; the scope comes from the adapter's own
+conversation key.
 
 ## Session retirement
 
@@ -503,10 +506,11 @@ wisp hooks list [project-dir] [--json]
   takes user-config subscriptions and `HookChain::build_declared`
   takes declaration files; a host composing both across sources
   refuses a name declared by both before any call.
-- **No channel host sink.** `crates/channels` still ships no
-  `SessionSink` implementation and no `wisp channels serve`; channel
+- **No hook emission from the channel host.** `wisp channels serve` and
+  the host `SessionSink` ship in `docs/design/channels-host-v0.md`, but
+  the v0 host does not yet build channel facts into a `HookChain`; the
   facts are constructible from seam values and dispatch correctly, and
-  the host sink that emits them is the next slice.
+  wiring the shipped host sink to emit them is a later slice.
 - **No permission hooks in declaration files.** Permission admission
   stays in user config and keeps fail-closed pre-dispatch; event maps
   cannot turn a permission hook into a fact observer or a failing

@@ -43,9 +43,16 @@ contract is in
 webhook), the env-var names each reads marked set or unset (never the
 value), and its `describe` string. Both adapters map platform events onto
 one typed channel seam (turns addressed to session ids, owner-gated
-approvals keyed by park id) with offline fixtures; outbound replies go
-through an injected transport and are fixture-only in this slice. The
-contract is in [`docs/design/channels-v0.md`](docs/design/channels-v0.md).
+approvals keyed by park id). `wisp channels serve <discord|slack> --dir
+<channels-dir>` starts one adapter foreground with the host `SessionSink`
+(an idle conversation starts a headless turn child; a busy one appends to
+`steer.inbox`; buttons answer the parked qid through `ui.inbox`) and the
+real outbound HTTP transport (std TCP plus rustls, 10-second deadline, no
+retry) posting settled replies back to the platform. It is foreground-only
+with the operator's ambient authority, no delivery queue or outbound
+streaming, no approval-card posting, and no multi-tenant hosting. The
+contracts are [`docs/design/channels-v0.md`](docs/design/channels-v0.md)
+and [`docs/design/channels-host-v0.md`](docs/design/channels-host-v0.md).
 
 `wisp schedules list|check|run|status` covers cron schedules declared in
 `.wisp-chat/schedules/*.md` (frontmatter holds `name` and `cron`; the

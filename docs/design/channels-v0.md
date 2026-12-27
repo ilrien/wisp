@@ -4,7 +4,10 @@ Status: implemented contract. `crates/channels` holds the first two messaging
 adapters — a Discord gateway channel and a Slack webhook receiver — over one
 typed seam in `looplib::channel`. The seam is the deliverable: both adapters
 produce the *same* address and approval values, so a third adapter is a
-mapping table and a transport, not a new contract.
+mapping table and a transport, not a new contract. The host half — the
+`SessionSink` implementation, the real outbound `HttpTransport`, and
+`wisp channels serve` — lives in `crates/cli` and is specified in
+[`channels-host-v0.md`](channels-host-v0.md).
 
 ## Honesty bounds
 
@@ -62,12 +65,14 @@ pub enum DeliveryState { Started, Queued, Steered }
 ```
 
 `SessionSink` is implemented by the host, not by `crates/channels`. v0's
-host implementation writes the existing supervisor seams — the session's steer
-inbox (`docs/design/steer-inbox-v0.md`) and the UI answer file
-(`wisp answer`) — and a later sink may allocate or attach session roots
-directly. The adapters never learn which implementation they have: a sink
-that returns `DeliveryState::Started` for every turn is as valid as one that
-steers into a running turn, and the adapter reports what it was told.
+host implementation (`crates/cli`, see
+[`channels-host-v0.md`](channels-host-v0.md)) writes the existing
+supervisor seams — the session's steer inbox
+(`docs/design/steer-inbox-v0.md`) and the UI answer file (`wisp answer`) —
+and starts a headless turn child for an idle session. The adapters never
+learn which implementation they have: a sink that returns
+`DeliveryState::Started` for every turn is as valid as one that steers
+into a running turn, and the adapter reports what it was told.
 
 ## Identity mapping
 
@@ -226,11 +231,15 @@ behind injected transports (`tungstenite`-free: the receiver owns its own
 
 ## The outbound transport seam
 
-Outbound is **fixture-only in this slice**: `crates/channels` ships the trait,
-the request/response contract, and a recording sender for tests. No real
-network client is compiled in here, so "the Slack adapter" does not mean "wisp
-posts to Slack today" — the production sender lands in `crates/cli` behind the
-same trait, and the gates prove the contract, not a live round trip.
+`crates/channels` ships the trait, the request/response contract, and a
+recording sender for tests; it compiles no network client itself. The real
+sender lives in `crates/cli` (`RealHttpTransport`, wired into the adapter
+start path) behind the same trait and is specified in
+[`channels-host-v0.md`](channels-host-v0.md): std TCP plus rustls for
+`https://`, the 10-second deadline, the 256 KiB response cap, no retry,
+and the three distinct outcomes below. The gates prove the transport
+contract against loopback receivers and the real sender against a
+loopback HTTP receiver, never a live platform round trip.
 
 ```rust
 pub trait HttpTransport: core::fmt::Debug + Send + Sync {
@@ -323,6 +332,14 @@ string the adapter serves, and each configured variable marked `set` or
 state, it does not require it. Usage errors exit 2 and `--help` prints the
 usage line. It performs no network call and starts no loop.
 
+`wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>]
+[--port <port>] [--demo]` starts one adapter foreground with the host
+`SessionSink` and the real outbound transport. Required variables are checked
+before any listener, gateway, or session directory is touched; a missing or
+empty one exits 2 naming the variable only. See
+[`channels-host-v0.md`](channels-host-v0.md) for the runtime, delivery-state,
+decision, reply, and exit-code contract.
+
 ## What this is not
 
 - **Not a sandbox.** A channel turn runs with the operator's full authority.
@@ -337,7 +354,9 @@ usage line. It performs no network call and starts no loop.
 - **Not a hosted service.** The Slack receiver is loopback-only; exposing it
   is the operator's tunnel or reverse proxy, and phase-1 has no TLS, no
   request logging, and no rate limiting beyond the size and signature bounds
-  above.
+  above. `wisp channels serve` is a foreground process with no daemon or
+  restart, and its host adds no delivery queue, retry, or outbound streaming
+  (`docs/design/channels-host-v0.md`).
 - **Not eve protocol compatible.** Eve's channel adapters share semantics,
   not a wire contract; the approval `custom_id` grammar, receipt tokens, and
   session ids here are wisp's.
@@ -385,9 +404,13 @@ The pre-existing gateway tests (`gateway.rs`, `owner.rs`, `interaction.rs`,
 gateway's edge (`EdgeSink`), and the typed seam is additive beside them.
 `crates/looplib/tests/channel.rs` covers `deliver` on the trait.
 
-The CLI listing is tested in `crates/cli/src/channel_cli.rs` and
+The CLI listing and serve host are tested in `crates/cli/src/channel_cli.rs`,
+`crates/cli/src/channel_host.rs`, `crates/cli/src/channel_http.rs`, and
 `crates/cli/tests/channels.rs` (rendering with an injected variable lookup,
-env-name reuse, distinct exit codes, and no credential value in the output).
+env-name reuse, distinct exit codes, no credential value in the output, the
+host sink's inbox/answer-file round trips and delivery states, the real
+outbound transport against loopback receivers, and `channels serve` refusing
+a missing environment).
 
 ## Open gaps
 
@@ -398,10 +421,16 @@ env-name reuse, distinct exit codes, and no credential value in the output).
   text and is dropped.
 - No outbound streaming: a reply is sent once, when the turn settles, so a
   long turn is silent on the platform side.
-- No host `SessionSink` ships in this slice: the adapters take a sink and
-  the conformance tests supply a recording one. The CLI sink that writes
-  `steer.inbox` and the `ui.inbox` answer file — and a `channels serve`
-  command that starts an adapter — is the next slice; `crates/cli` therefore
-  depends on `channels` only for the `wisp channels list` surface.
-- No real outbound sender is compiled into `crates/cli` yet; a host that
-  wants to send supplies its own `HttpTransport`.
+- No outbound approval cards or buttons: the adapters parse
+  `wisp-approve:<qid>` / `wisp-deny:<qid>` and the host settles a qid present
+  in the session's outbox, but the host posts no message carrying those
+  components in v0; turn output is text only.
+- No host delivery queue, retry, or backoff: a settled reply is queued only
+  in process and delivered once; a send failure is logged, not retried. No
+  cross-restart receipt dedupe for a turn that started a fresh exec child
+  (steered receipts are journal-checkable, started ones are in-process only).
+- `wisp channels serve` is foreground-only with no daemon, supervisor, lock
+  file, or auto-restart; stopping it does not cancel an in-flight turn child.
+- No multi-tenant hosting, no receiver TLS, and no hosted deployment
+  boundary; the receiver stays loopback-only and both adapters keep the one
+  operator gate.

@@ -1024,7 +1024,7 @@ fn session_lifecycle_over_loopback_http_create_stream_resume_compact_clear_end_r
             .unwrap_or("")
             .contains("cleared model history; the journal is intact"),
         "clear body: {}",
-        clear
+        clear.body
     );
     let events = wait_for_event(
         &serve,

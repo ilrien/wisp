@@ -32,10 +32,11 @@ session. The web contract is in
 `wisp serve [project-root] [--port <port>] [--demo]` starts the loopback
 session HTTP API on `127.0.0.1` (an ephemeral port by default): health and
 info, session create, send with steer or queue turns, cancel, compact,
-clear, end/reset, stubs, and a resumable NDJSON event stream projected
-from the session journal, authenticated with a per-process bearer token
-printed at startup. It shares the session runtime and journal with
-`wisp exec` and adds no new authority. The contract is in
+clear, end/reset, installable tool stubs, and a resumable NDJSON event
+stream projected from the session journal, authenticated with a
+per-process bearer token printed at startup. It shares the session
+runtime and journal with `wisp exec` and adds no new authority. The
+contract is in
 [`docs/design/session-http-api-v0.md`](docs/design/session-http-api-v0.md).
 
 `wisp channels list` prints the messaging adapters (Discord gateway, Slack
@@ -67,6 +68,23 @@ and may be scoped to one channel conversation. An advisory retirement
 verdict cancels the session's tasks, refuses further facts, and journals
 its cause under `eve/hook-retire-v0`. The contract is in
 [`docs/design/hooks-v1.md`](docs/design/hooks-v1.md).
+
+`wisp eval run <fixtures-dir>` replays recorded provider fixtures through
+the loop; `wisp eval behavior <cases-dir> --url <url>` runs behavioral
+cases against a running loopback `wisp serve` session API. Cases are
+markdown files under a project's `.wisp-chat/evals/*.md` (frontmatter
+`name`/`send`; body `history:`, `stub <tool>:`, and `check <kind>:`
+directives for exact assistant-text, tool-call, tool-output, outcome, and
+turn-count assertions). The runner replays fixed history into a fresh
+session per attempt, optionally installs per-session tool stubs, waits for
+the terminal session phase, and reports text, `--json`, or `--junit` with
+exit `0` (pass), `1` (assertion failure), or `2` (usage, case-load,
+connection, or stream error). It is loopback-only and judge-free: the
+runner makes no model call itself, and no LLM judge, datasets, external
+reporters, or live provider comparison ship in v0. Tool stubs live in the
+serving process's memory and shadow admitted tool calls only — they are not
+sandboxing and add no isolation claim. The contract is in
+[`docs/design/behavioral-evals-v0.md`](docs/design/behavioral-evals-v0.md).
 
 In the fullscreen interface, type `/` to open the command menu. Search with
 the command name, move with the arrow keys, and press Enter to choose. The

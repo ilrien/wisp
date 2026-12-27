@@ -151,6 +151,10 @@ fn every_command_help_line_matches_the_full_usage() {
         ),
         (&["eval", "run", "--help"], "wisp eval run <fixtures-dir>"),
         (
+            &["eval", "behavior", "--help"],
+            "wisp eval behavior <cases-dir> --url <url>",
+        ),
+        (
             &["fanout", "--help", "1", "task"],
             "wisp fanout <session-root> <workers> <task words...>",
         ),

@@ -439,7 +439,14 @@ under "The adjustment: scale first, not ergonomics".
 - Evals: recorded-fixture regression per provider/model so a
   model swap can't silently regress behavior (EVE-70 loop replay
   plus the R4 committed `*.eval` corpus, corpus gate, and
-  `wisp eval run` operator surface).
+  `wisp eval run` operator surface). Behavioral evals v0
+  (`docs/design/behavioral-evals-v0.md`) add the judge-free loopback
+  layer on top: `wisp eval behavior <cases-dir> --url <url>` drives a real
+  `wisp serve` session over its HTTP API with fixed-history cases,
+  optional process-local tool stubs, and exact byte checks over the NDJSON
+  stream (`--json`, `--junit`, exit `0`/`1`/`2`). No LLM judge, datasets,
+  external reporters, mock model, or live paid calls ship in v0; per-model
+  behavioral comparison stays behind a separate live workflow.
 
 ## Phase 5 — Beta exit (EVE-77–EVE-80)
 

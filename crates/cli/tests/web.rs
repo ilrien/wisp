@@ -45,7 +45,7 @@ impl Drop for ChildGuard {
 }
 
 fn wisp() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_wisp"))
+    testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"))
 }
 
 fn write_creds(path: &Path, base_url: &str) {

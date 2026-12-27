@@ -328,8 +328,9 @@ cargo_offline_bin() {
 }
 
 if [[ $layout_ok -eq 1 ]]; then
-  # Install: both documented channels, artifact checks, terminal capture
-  # and filesystem assertions from the packaged layouts.
+  # Install: both documented channels, artifact checks, the bare `wisp`
+  # browser companion, coding tools and filesystem assertions from the
+  # packaged layouts.
   gate_suite "Install" install-smoke \
     env -u WISP_ACCEPTANCE_BIN bash "$ROOT/dist/smoke.sh" "$WORK/dist"
   gate_suite "Install" install-probes install_probes
@@ -337,6 +338,10 @@ if [[ $layout_ok -eq 1 ]]; then
     cargo_offline_bin "$NATIVE_WISP" -p cli --test default_surface -- --test-threads=1
   gate_suite "Install" install-bare-wisp-source \
     cargo_offline_bin "$SOURCE_WISP" -p cli --test default_surface -- --test-threads=1
+  gate_suite "Install" install-web-native \
+    cargo_offline_bin "$NATIVE_WISP" -p cli --test web -- --test-threads=1
+  gate_suite "Install" install-web-source \
+    cargo_offline_bin "$SOURCE_WISP" -p cli --test web -- --test-threads=1
 
   # Daily use: terminal journeys at 44x16 and 80x24, trust, review,
   # ranked command/file search, clean and dirty repositories, redraw

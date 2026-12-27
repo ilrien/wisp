@@ -434,12 +434,14 @@ effect that already settled.
 
 - Discovery returns files in sorted path order; a declaration's
   frontmatter field order has no effect on dispatch.
-- A host composes the chain in one deterministic order: user-config
-  `hooks.<name>` subscriptions in config file order, then discovered
-  hook files in sorted path order; a name declared by both sources is
-  refused before any call. `HookChain::build` and
-  `HookChain::build_declared` preserve the caller's order; disabled
-  declarations are skipped.
+- A host that composes both sources runs user-config `hooks.<name>`
+  subscriptions in config file order, then discovered hook files in
+  sorted path order, refusing a name declared by both before any call.
+  The shipped builders take one source each: `HookChain::build`
+  preserves config order, and `HookChain::build_declared` preserves
+  declaration order, refuses duplicates inside one set with
+  `BuildError::DuplicateHook`, refuses a permission declaration, and
+  skips disabled declarations.
 - Within a fact dispatch, advisory hooks run in chain order and the
   first retire short-circuits the rest; observers are notified after
   the advisory loop in chain order. `pre_tool` keeps permission hooks
@@ -497,6 +499,10 @@ wisp hooks list [project-dir] [--json]
   and session-journal facts are in the vocabulary and dispatchable
   through `HookChain::fact`; a host projects them. The crate does not
   tail journals on its own.
+- **No combined config+declaration builder.** `HookChain::build`
+  takes user-config subscriptions and `HookChain::build_declared`
+  takes declaration files; a host composing both across sources
+  refuses a name declared by both before any call.
 - **No channel host sink.** `crates/channels` still ships no
   `SessionSink` implementation and no `wisp channels serve`; channel
   facts are constructible from seam values and dispatch correctly, and

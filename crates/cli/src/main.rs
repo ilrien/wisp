@@ -19,6 +19,7 @@ mod branch;
 mod callargs;
 mod channel_cli;
 mod channel_host;
+mod channel_http;
 mod cmd;
 mod command_contrib;
 mod complete;

@@ -41,6 +41,8 @@ fn slack(token_env: &str, post: Arc<RecordingTransport>, api_base: Option<&str>)
         post: Some(post as Arc<dyn HttpTransport>),
         api_base: api_base.map(|base| base.to_string()),
         port: 0,
+        log: None,
+        bound_port: None,
     }
 }
 
@@ -244,6 +246,8 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
         post: None,
         api_base: None,
         port: 0,
+        log: None,
+        bound_port: None,
     };
     let error = slack_channel.start(stop.clone()).expect_err("secret unset");
     assert!(error.contains("refuses unsigned requests"), "{error}");

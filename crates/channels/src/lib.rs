@@ -193,7 +193,6 @@ pub fn discord_send(
 }
 
 /// The Slack webhook adapter as the host holds it.
-#[derive(Debug)]
 pub struct SlackChannel {
     pub signing_secret_env: String,
     pub bot_token_env: String,
@@ -205,6 +204,28 @@ pub struct SlackChannel {
     pub api_base: Option<String>,
     /// The loopback port the receiver binds; `0` is ephemeral.
     pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<slack::LogFn>,
+    /// Filled with the actual bound loopback port by `start`, so a host
+    /// that asked for port `0` can print the port it got.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for SlackChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SlackChannel")
+            .field("signing_secret_env", &self.signing_secret_env)
+            .field("bot_token_env", &self.bot_token_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("bot_id_env", &self.bot_id_env)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("api_base", &self.api_base)
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
 }
 
 impl SlackChannel {
@@ -218,6 +239,8 @@ impl SlackChannel {
             post: None,
             api_base: None,
             port: 0,
+            log: None,
+            bound_port: None,
         }
     }
 }
@@ -256,12 +279,16 @@ impl Channel for SlackChannel {
         };
         let bot_id = std::env::var(&self.bot_id_env).unwrap_or_default();
         let receiver = slack::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
         let config = slack::ReceiverConfig {
             owner_id: owner,
             bot_id,
             secret,
             sink,
-            log: None,
+            log: self.log.clone(),
             now: None,
         };
         std::thread::spawn(move || {

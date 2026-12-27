@@ -240,11 +240,7 @@ fn schedules_run_refuses_an_invalid_file_before_opening_a_session() {
     assert!(stderr.contains("schedule refused"), "{stderr}");
     assert!(stderr.contains("cron"), "{stderr}");
     assert!(
-        !project
-            .join(".wisp-chat")
-            .join("schedules")
-            .join("schedules")
-            .exists(),
+        !project.join("schedules").exists(),
         "a refused run creates no journal"
     );
 }

@@ -981,7 +981,7 @@ fn cancel_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, String), Ap
         if state.busy.contains(sid) {
             return Err(busy());
         }
-        let Some(run) = state.runs.remove(sid) else {
+        let Some(mut run) = state.runs.remove(sid) else {
             return Ok((
                 200,
                 format!(

@@ -1,21 +1,101 @@
-//! channels: Discord gateway channel behind the
-//! looplib::channel::Channel trait. Injectable transports;
-//! owner gate at the edge; secrets by env name only.
+//! channels: the messaging adapters behind one typed seam
+//! (`docs/design/channels-v0.md`): a Discord gateway and a Slack webhook
+//! receiver, both mapping platform events to [`looplib::channel::ChannelTurn`]
+//! and [`looplib::channel::ChannelDecision`] values a host [`SessionSink`]
+//! consumes.
 //!
-//! Slice status: connect/resume/heartbeat/READY/RESUMED/
-//! MESSAGE_CREATE owner-gate skeleton; message-create mapping and the
-//! interaction surface are sequenced behind this slice.
+//! Rules this crate keeps:
+//!
+//! - **One owner.** Every adapter drops an event from anyone but the
+//!   configured owner variable, read once at start. An unset owner refuses
+//!   to start rather than accepting everything the platform shows.
+//! - **Secrets by env name.** Configuration carries variable names; no
+//!   adapter reads, logs, or echoes a token value.
+//! - **One address contract.** `address.rs` derives the conversation key,
+//!   the session id, the receipt, and the approval `custom_id`; adapters
+//!   decide *which* platform id to address and nothing else, so a third
+//!   adapter inherits the contract by calling the same functions.
+//! - **No session policy.** This crate holds no `corelib` dependency and
+//!   allocates no session root. Delivery is the host's `SessionSink`.
+pub mod address;
 pub mod gateway;
+pub mod http;
+pub mod sign;
+pub mod slack;
 
-use looplib::channel::Channel;
-use pluginapi::registry::Disposable;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-#[derive(Debug)]
+use looplib::channel::{Channel, ChannelReply, DeliveryState, SessionSink};
+use pluginapi::registry::Disposable;
+
+/// The Discord gateway adapter as the host holds it.
 pub struct DiscordChannel {
     pub token_env: String,
     pub owner_id_env: String,
+    /// The adapter's own bot user id, read from this variable when set.
+    /// Without it, a mention cannot be distinguished from plain text and
+    /// guild messages are only addressed through DMs and own threads.
+    pub bot_id_env: String,
+    /// The host's session side. `start` refuses without one: an adapter
+    /// has nowhere to deliver and should not run.
+    pub sink: Option<Arc<dyn SessionSink>>,
+    /// Where gateway frames come from. `None` uses the real gateway.
+    pub open: Option<gateway::OpenStreamFn>,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<gateway::StrCallback>,
+    /// The reply path: a `ChannelReply` goes out over Discord's REST API.
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The REST base, for fixtures and proxies. `None` means the adapter
+    /// has no outbound endpoint configured and `deliver` refuses.
+    pub api_base: Option<String>,
+}
+
+impl core::fmt::Debug for DiscordChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DiscordChannel")
+            .field("token_env", &self.token_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("bot_id_env", &self.bot_id_env)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_open", &self.open.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("api_base", &self.api_base)
+            .finish()
+    }
+}
+
+impl DiscordChannel {
+    /// The production shape for default variables.
+    pub fn new() -> Self {
+        Self {
+            token_env: "WISP_DISCORD_TOKEN".to_string(),
+            owner_id_env: "WISP_DISCORD_OWNER_ID".to_string(),
+            bot_id_env: "WISP_DISCORD_BOT_ID".to_string(),
+            sink: None,
+            open: None,
+            log: None,
+            post: None,
+            api_base: None,
+        }
+    }
+
+    fn owner_id(&self) -> Result<String, String> {
+        let owner = std::env::var(&self.owner_id_env).unwrap_or_default();
+        if owner.is_empty() {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        }
+        Ok(owner)
+    }
+}
+
+impl Default for DiscordChannel {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Disposable for DiscordChannel {
@@ -29,9 +109,326 @@ impl Disposable for DiscordChannel {
 
 impl Channel for DiscordChannel {
     fn start(&mut self, stop: Arc<AtomicBool>) -> Result<(), String> {
-        crate::gateway::run_gateway(self.token_env.clone(), self.owner_id_env.clone(), stop)
+        let owner = self.owner_id()?;
+        if std::env::var(&self.token_env)
+            .unwrap_or_default()
+            .is_empty()
+        {
+            return Err(format!("{} unset", self.token_env));
+        }
+        let bot_id = std::env::var(&self.bot_id_env).unwrap_or_default();
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let opts = gateway::SeamOpts {
+            token_env: self.token_env.clone(),
+            owner_id: owner,
+            bot_id,
+            gateway_url: None,
+            log: self.log.clone(),
+            open: self.open.clone(),
+            fetch_channel_type: None,
+            sink,
+        };
+        gateway::run_seam(opts, stop)
     }
+
     fn describe(&self) -> String {
         "discord gateway channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let Some(api_base) = self.api_base.as_deref() else {
+            return Err("no outbound endpoint configured".to_string());
+        };
+        let token = std::env::var(&self.token_env).unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("{} unset", self.token_env));
+        }
+        discord_send(post.as_ref(), api_base, &token, reply)
+    }
+}
+
+/// Discord's REST origin, for a host that wants the default.
+pub const DEFAULT_DISCORD_API: &str = "https://discord.com";
+
+/// Posts one reply through Discord's message-create endpoint.
+///
+/// The route is `<channel id>` or `<channel id>:<message id>`; the second
+/// form answers a message in a thread by naming it as the message
+/// reference.
+pub fn discord_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let (channel, message) = match reply.route.split_once(':') {
+        Some((channel, message)) if !message.is_empty() => (channel, Some(message)),
+        _ => (reply.route.as_str(), None),
+    };
+    if !address::is_qid(channel) {
+        return Err(format!("route {:?} names no channel", reply.route));
+    }
+    let mut body = serde_json::json!({ "content": reply.text });
+    if let Some(message) = message {
+        body["message_reference"] = serde_json::json!({ "message_id": message });
+    }
+    let url = format!(
+        "{}/api/v10/channels/{channel}/messages",
+        api_base.trim_end_matches('/')
+    );
+    let headers = [http::Header::new("Authorization", format!("Bot {token}"))];
+    let response = post.post_json(&url, &headers, &body.to_string())?;
+    if !response.ok() {
+        return Err(format!(
+            "discord send refused with status {}",
+            response.status
+        ));
+    }
+    Ok(())
+}
+
+/// The Slack webhook adapter as the host holds it.
+#[derive(Debug)]
+pub struct SlackChannel {
+    pub signing_secret_env: String,
+    pub bot_token_env: String,
+    pub owner_id_env: String,
+    pub bot_id_env: String,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The Web API base for outbound replies. `None` refuses `deliver`.
+    pub api_base: Option<String>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+}
+
+impl SlackChannel {
+    pub fn new() -> Self {
+        Self {
+            signing_secret_env: "WISP_SLACK_SIGNING_SECRET".to_string(),
+            bot_token_env: "WISP_SLACK_BOT_TOKEN".to_string(),
+            owner_id_env: "WISP_SLACK_OWNER_ID".to_string(),
+            bot_id_env: "WISP_SLACK_BOT_ID".to_string(),
+            sink: None,
+            post: None,
+            api_base: None,
+            port: 0,
+        }
+    }
+}
+
+impl Default for SlackChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for SlackChannel {
+    fn describe(&self) -> String {
+        "slack".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for SlackChannel {
+    fn start(&mut self, stop: Arc<AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.signing_secret_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unsigned requests",
+                self.signing_secret_env
+            ));
+        };
+        let Some(owner) = env_value(&self.owner_id_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        };
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let bot_id = std::env::var(&self.bot_id_env).unwrap_or_default();
+        let receiver = slack::Receiver::bind(self.port)?;
+        let config = slack::ReceiverConfig {
+            owner_id: owner,
+            bot_id,
+            secret,
+            sink,
+            log: None,
+            now: None,
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "slack webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let Some(api_base) = self.api_base.as_deref() else {
+            return Err("no outbound endpoint configured".to_string());
+        };
+        let token = std::env::var(&self.bot_token_env).unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("{} unset", self.bot_token_env));
+        }
+        slack_send(post.as_ref(), api_base, &token, reply)
+    }
+}
+
+/// Slack's Web API origin, for a host that wants the default.
+pub const DEFAULT_SLACK_API: &str = "https://slack.com";
+
+/// The raw edge as a sink: reproduces the string callbacks the crate
+/// shipped with, so a host that predates the typed seam keeps its shape.
+pub struct EdgeSink {
+    pub on_message: Option<gateway::StrCallback>,
+    pub on_interaction: Option<gateway::StrCallback>,
+    pub owner: String,
+}
+
+impl core::fmt::Debug for EdgeSink {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EdgeSink")
+            .field("has_message", &self.on_message.is_some())
+            .field("has_interaction", &self.on_interaction.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SessionSink for EdgeSink {
+    fn deliver(&self, turn: &looplib::channel::ChannelTurn) -> Result<DeliveryState, String> {
+        if let Some(cb) = &self.on_message {
+            cb(&format!("owner message in {}", turn.conversation));
+        }
+        Ok(DeliveryState::Started)
+    }
+
+    fn decide(&self, decision: &looplib::channel::ChannelDecision) -> Result<(), String> {
+        if let Some(cb) = &self.on_interaction {
+            let out = serde_json::json!({
+                "id": decision.receipt,
+                "userId": self.owner,
+                "decision": if decision.allow { "approve" } else { "deny" },
+                "qid": decision.qid,
+                "sessionId": decision.session_id,
+            });
+            cb(&out.to_string());
+        }
+        Ok(())
+    }
+}
+
+fn env_value(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Ok(value) if !value.is_empty() => Ok(Some(value)),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(format!("{name}: {error}")),
+    }
+}
+
+/// Posts one reply through Slack's `chat.postMessage`.
+///
+/// A thread route (`<channel>:<thread_ts>`) sends `thread_ts`; a channel
+/// route sends the channel alone. Slack's `{"ok":false}` answer is a
+/// refusal even on a `200`, so both are checked.
+pub fn slack_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let (channel, thread_ts) = match reply.route.split_once(':') {
+        Some((channel, thread)) if !thread.is_empty() => (channel, Some(thread)),
+        _ => (reply.route.as_str(), None),
+    };
+    if !address::is_qid(channel) {
+        return Err(format!("route {:?} names no channel", reply.route));
+    }
+    let mut body = serde_json::json!({ "channel": channel, "text": reply.text });
+    if let Some(thread) = thread_ts {
+        body["thread_ts"] = serde_json::json!(thread);
+    }
+    let url = format!("{}/api/chat.postMessage", api_base.trim_end_matches('/'));
+    let headers = [http::Header::new(
+        "Authorization",
+        format!("Bearer {token}"),
+    )];
+    let response = post.post_json(&url, &headers, &body.to_string())?;
+    if !response.ok() {
+        return Err(format!(
+            "slack send refused with status {}",
+            response.status
+        ));
+    }
+    if !response.json_ok() {
+        let reason = response
+            .json_error()
+            .unwrap_or_else(|| "no error".to_string());
+        return Err(format!("slack send refused: {reason}"));
+    }
+    Ok(())
+}
+
+/// A sink that accepts every turn and records the state, for hosts that
+/// only want the adapter's mapping (listing, dry runs) and for fixtures
+/// across the workspace.
+#[derive(Debug)]
+pub struct CountingSink {
+    turns: std::sync::Mutex<Vec<looplib::channel::ChannelTurn>>,
+    decisions: std::sync::Mutex<Vec<looplib::channel::ChannelDecision>>,
+    state: DeliveryState,
+}
+
+impl CountingSink {
+    pub fn new(state: DeliveryState) -> Self {
+        Self {
+            turns: std::sync::Mutex::new(Vec::new()),
+            decisions: std::sync::Mutex::new(Vec::new()),
+            state,
+        }
+    }
+
+    pub fn turns(&self) -> Vec<looplib::channel::ChannelTurn> {
+        self.turns
+            .lock()
+            .map(|turns| turns.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn decisions(&self) -> Vec<looplib::channel::ChannelDecision> {
+        self.decisions
+            .lock()
+            .map(|decisions| decisions.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl SessionSink for CountingSink {
+    fn deliver(&self, turn: &looplib::channel::ChannelTurn) -> Result<DeliveryState, String> {
+        if let Ok(mut turns) = self.turns.lock() {
+            turns.push(turn.clone());
+        }
+        Ok(self.state)
+    }
+
+    fn decide(&self, decision: &looplib::channel::ChannelDecision) -> Result<(), String> {
+        if let Ok(mut decisions) = self.decisions.lock() {
+            decisions.push(decision.clone());
+        }
+        Ok(())
     }
 }

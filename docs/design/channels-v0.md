@@ -205,9 +205,15 @@ behind injected transports (`tungstenite`-free: the receiver owns its own
 | otherwise | `slack:channel:<channel>` |
 
   Text is the event text with the bot's mention (`<@BOTID>`) removed, trimmed,
-  bounded like Discord's. Slack's `edited` echoes are ignored: only the first
-  delivery of an event is a turn, and a retry (`X-Slack-Retry-Num` present) is
-  acknowledged with `200` and dropped rather than re-run.
+  bounded like Discord's. An edit echo (`subtype` present) is ignored: only
+  the first delivery of an event is a turn, and a retry (`X-Slack-Retry-Num`
+  present) is acknowledged with `200` and dropped rather than re-run.
+- **Approvals.** A `block_actions` interaction becomes a `ChannelDecision` on
+  the same `wisp-approve:<qid>` / `wisp-deny:<qid>` grammar, read from
+  `actions[0].action_id`. The decision addresses the conversation the block
+  was posted in (a thread when `container.thread_ts` or `message_ts` names
+  one) and carries `trigger_id` as its receipt. A stranger's action or a
+  foreign `action_id` yields no decision.
 - **Acknowledge before delivering.** Slack expects a `200` within three
   seconds, so the receiver answers `200 {"ok":true}` first and hands the turn
   to the sink on a worker thread. A sink failure is logged through the
@@ -311,11 +317,11 @@ Adapters are configured by environment variable name, never by value:
 | slack | `WISP_SLACK_BOT_TOKEN` (name configurable) | `chat.postMessage` token |
 | slack | `WISP_SLACK_OWNER_ID` (name configurable) | owner user id |
 
-`wisp channels list` prints one line per adapter — its name, whether its
-configured variables are set (never their values), and the `describe` string
-the adapter serves — and exits non-zero when an adapter it lists cannot start
-because a required variable is unset. It performs no network call and starts
-no loop.
+`wisp channels list` prints one line per adapter — its name, the `describe`
+string the adapter serves, and each configured variable marked `set` or
+`unset` (never its value) — and exits 0: the listing reports configuration
+state, it does not require it. Usage errors exit 2 and `--help` prints the
+usage line. It performs no network call and starts no loop.
 
 ## What this is not
 
@@ -340,35 +346,48 @@ no loop.
 
 Contract-level conformance lives in `crates/channels/tests/`:
 
-- `address.rs` — one conversation key per scope for each adapter, a stable
-  session id across calls and processes, the 128-byte cap and syntax of every
-  derived id, rejection of an id that needs escaping, and the receipt and
-  `custom_id` grammar at their boundaries.
 - `identity.rs` — the cross-adapter proof: structurally corresponding Discord
   and Slack events produce conversation keys that differ only in the adapter
-  name, identical session-id derivations, and the same approval
-  `qid` extraction, so the two adapters cannot drift apart.
+  name, the same session-id derivation shape, the same receipt scoping, and
+  the same approval grammar and `qid` extraction, so the two adapters cannot
+  drift apart.
 - `discord_turn.rs` — DM, thread, and mention turns; a guild message without a
-  mention, a bot author, a stranger, empty and oversized prompts, and an
+  mention, a bot author, a stranger, empty, NUL and oversized prompts, and an
   injected sink that receives exactly the owner's turns with receipt tokens.
 - `discord_decision.rs` — approve and deny components reach the sink as
   decisions; a stranger's click, a foreign `custom_id`, an autocomplete, and a
-  modal submit never do.
-- `slack_receiver.rs` — loopback receiver: challenge echo, a signed message,
-  thread reply, DM, and mention; unsigned, wrong-signature, stale-timestamp,
-  oversized, malformed, unknown-route, and retry requests behave as the table
-  above says; an edit echo and a bot message are dropped.
+  modal submit never do; a DM component addresses the DM session.
+- `gateway_seam.rs` — a retryable close reconnects and resumes with an
+  `op 6` carrying the gateway session id and sequence, `RESUMED` is logged, a
+  portal error (`4013`/`4014`) stops the loop without reconnecting, a sink
+  failure is logged while the loop continues, and heartbeats follow the
+  hello interval.
+- `slack_receiver.rs` — a real loopback receiver: challenge echo, a signed
+  message, thread reply, DM, mention, and block-action approval; unsigned,
+  wrong-signature, stale-timestamp, oversized, malformed, unknown-route,
+  wrong-method, and retry requests behave as the table above says; a bot
+  message, an edit echo, and a stranger are acknowledged and dropped; the
+  receiver acknowledges before delivery and logs a sink failure.
 - `outbound.rs` — both adapters' `deliver` go through a recording fixture
   sender: Discord posts to `/api/v10/channels/<id>/messages` with the message
   reference for a thread route, Slack posts `chat.postMessage` with
-  `thread_ts` from the route, a non-2xx and a JSON refusal are both surfaced,
-  and a header carrying a newline is refused before any send.
-- `sign.rs` — SHA-256 against the NIST vectors, HMAC against RFC 4231, and the
-  Slack `v0=` signature scheme; these are unit tests in the module.
+  `thread_ts` from the route, a non-2xx, a JSON refusal, and a transport
+  failure are three distinct errors, a header carrying a newline is refused
+  before any send, and `start` refuses without the owner gate, the signing
+  secret, or a sink.
+- Module unit tests (`src/address.rs`, `src/http.rs`, `src/sign.rs`) pin the
+  identifier boundaries, the `custom_id` grammar, URL and bounded-response
+  parsing, header writability, SHA-256 against the NIST vectors, HMAC against
+  RFC 4231, and the Slack `v0=` signature scheme and replay window.
 
 The pre-existing gateway tests (`gateway.rs`, `owner.rs`, `interaction.rs`,
-`cache.rs`) stay green and unchanged: the raw string callbacks they assert are
-still the gateway's edge, and the typed seam is additive.
+`cache.rs`) stay green: the raw string callbacks they assert are still the
+gateway's edge (`EdgeSink`), and the typed seam is additive beside them.
+`crates/looplib/tests/channel.rs` covers `deliver` on the trait.
+
+The CLI listing is tested in `crates/cli/src/channel_cli.rs` (rendering with
+an injected variable lookup, env-name reuse, and no credential value in the
+output).
 
 ## Open gaps
 
@@ -379,5 +398,10 @@ still the gateway's edge, and the typed seam is additive.
   text and is dropped.
 - No outbound streaming: a reply is sent once, when the turn settles, so a
   long turn is silent on the platform side.
-- The host `SessionSink` for v0 is the CLI's; it is wired in `crates/cli` and
-  is not part of this crate's contract tests.
+- No host `SessionSink` ships in this slice: the adapters take a sink and
+  the conformance tests supply a recording one. The CLI sink that writes
+  `steer.inbox` and the `ui.inbox` answer file — and a `channels serve`
+  command that starts an adapter — is the next slice; `crates/cli` therefore
+  depends on `channels` only for the `wisp channels list` surface.
+- No real outbound sender is compiled into `crates/cli` yet; a host that
+  wants to send supplies its own `HttpTransport`.

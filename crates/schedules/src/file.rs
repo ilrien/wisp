@@ -280,7 +280,7 @@ fn parse_fields(
         if fields.contains_key(&key) {
             return Err(fail(format!("duplicate frontmatter field {key:?}")));
         }
-        fields.insert(key, unquote(value.trim()).map_err(|reason| fail(reason))?);
+        fields.insert(key, unquote(value.trim()).map_err(&fail)?);
     }
     Ok(fields)
 }

@@ -169,6 +169,10 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
         "the session HTTP server runs at a shell: start it with `wisp serve` there",
     ),
     (
+        CommandId::Channels,
+        "messaging channel adapters are configured from a shell, not inside a session: run `wisp channels list` there",
+    ),
+    (
         CommandId::Skills,
         "skills install and run scripts, and the install is the shell's: run `wisp skills` at a shell",
     ),
@@ -288,6 +292,8 @@ pub enum CommandId {
     Share,
     Settings,
     State,
+    /// The messaging channel adapters and their env-name configuration.
+    Channels,
 }
 
 impl CommandId {
@@ -373,6 +379,7 @@ impl CommandId {
             Self::Share => "share",
             Self::Settings => "settings",
             Self::State => "state",
+            Self::Channels => "channels",
         }
     }
 }
@@ -874,6 +881,14 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandSurface::Argv,
             "serve the loopback session HTTP API and NDJSON event stream",
             "wisp serve [project-root] [--port <port>] [--demo]",
+        ),
+        spec(
+            CommandId::Channels,
+            &[],
+            CommandCategory::Session,
+            CommandSurface::Argv,
+            "list the messaging channel adapters and their env-name configuration",
+            "wisp channels list",
         ),
         spec(
             CommandId::Tui,
@@ -1599,6 +1614,7 @@ fn spec(
             CommandTrust::Builtin,
             false,
         ),
+        CommandId::Channels => ("list", CommandTrust::Builtin, false),
         CommandId::Usage | CommandId::List => ("[session-root]", CommandTrust::Builtin, false),
         CommandId::Login => ("<provider> [base-url]", CommandTrust::Builtin, false),
         CommandId::Auth => ("check [provider]", CommandTrust::Builtin, false),
@@ -2093,9 +2109,9 @@ mod tests {
         assert_eq!(
             argv_only,
             [
-                "answer", "auth", "chat", "cmd", "default", "eval", "events", "exec", "fleet",
-                "goals", "list", "logout", "models", "plugin", "queue", "replay", "run", "serve",
-                "skills", "steer", "tui", "ui", "version", "web", "worker", "worktree",
+                "answer", "auth", "channels", "chat", "cmd", "default", "eval", "events", "exec",
+                "fleet", "goals", "list", "logout", "models", "plugin", "queue", "replay", "run",
+                "serve", "skills", "steer", "tui", "ui", "version", "web", "worker", "worktree",
             ],
             "the argv-only set is exact: a command added here must have a \
              session-side handler, and flipping one in must update this \

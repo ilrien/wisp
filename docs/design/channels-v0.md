@@ -385,9 +385,9 @@ The pre-existing gateway tests (`gateway.rs`, `owner.rs`, `interaction.rs`,
 gateway's edge (`EdgeSink`), and the typed seam is additive beside them.
 `crates/looplib/tests/channel.rs` covers `deliver` on the trait.
 
-The CLI listing is tested in `crates/cli/src/channel_cli.rs` (rendering with
-an injected variable lookup, env-name reuse, and no credential value in the
-output).
+The CLI listing is tested in `crates/cli/src/channel_cli.rs` and
+`crates/cli/tests/channels.rs` (rendering with an injected variable lookup,
+env-name reuse, distinct exit codes, and no credential value in the output).
 
 ## Open gaps
 

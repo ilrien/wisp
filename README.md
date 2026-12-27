@@ -38,6 +38,14 @@ printed at startup. It shares the session runtime and journal with
 `wisp exec` and adds no new authority. The contract is in
 [`docs/design/session-http-api-v0.md`](docs/design/session-http-api-v0.md).
 
+`wisp channels list` prints the messaging adapters (Discord gateway, Slack
+webhook), the env-var names each reads marked set or unset (never the
+value), and its `describe` string. Both adapters map platform events onto
+one typed channel seam (turns addressed to session ids, owner-gated
+approvals keyed by park id) with offline fixtures; outbound replies go
+through an injected transport and are fixture-only in this slice. The
+contract is in [`docs/design/channels-v0.md`](docs/design/channels-v0.md).
+
 In the fullscreen interface, type `/` to open the command menu. Search with
 the command name, move with the arrow keys, and press Enter to choose. The
 same menu drives `/settings`, where welcome artwork, themes, approval policy,

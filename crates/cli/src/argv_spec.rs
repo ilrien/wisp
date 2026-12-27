@@ -149,6 +149,18 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
         }],
     },
     ArgvCommand {
+        name: "channels",
+        verbs: &[ArgvVerb {
+            name: "list",
+            flags: &[],
+            positionals: &[],
+            values: &[],
+        }],
+        flags: &[],
+        positionals: &[],
+        values: &[],
+    },
+    ArgvCommand {
         name: "cmd",
         verbs: &[],
         flags: &["--dir", "--session", "--wait"],

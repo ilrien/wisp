@@ -17,6 +17,7 @@ mod argv_spec;
 mod authority;
 mod branch;
 mod callargs;
+mod channel_cli;
 mod cmd;
 mod command_contrib;
 mod complete;
@@ -102,6 +103,7 @@ fn usage() -> ! {
     eprintln!("usage: wisp [chat [session-root]]");
     eprintln!("       wisp web [workspace-root] [--port <port>] [--demo]");
     eprintln!("       wisp serve [project-root] [--port <port>] [--demo]");
+    eprintln!("       wisp channels list");
     eprintln!("       {}", EXEC_USAGE);
     eprintln!("       {}", doctor::USAGE);
     eprintln!("       wisp usage [session-root]");
@@ -481,6 +483,7 @@ fn main() {
                 demo,
             );
         }
+        CommandId::Channels => channel_cli::run(args.collect()),
         CommandId::Serve => {
             let rest: Vec<String> = args.collect();
             let mut root = None;

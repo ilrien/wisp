@@ -11111,6 +11111,7 @@ impl ChatSession {
             // exhaustive dispatch keeps future additions from being
             // silently accepted.
             CommandId::Serve
+            | CommandId::Channels
             | CommandId::Web
             | CommandId::Chat
             | CommandId::Exec

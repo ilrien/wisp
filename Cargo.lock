@@ -154,6 +154,7 @@ name = "cli"
 version = "0.1.0"
 dependencies = [
  "bash",
+ "channels",
  "commands",
  "config",
  "conformance",

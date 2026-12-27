@@ -20,6 +20,7 @@ default = ["tui"]
 tui = ["dep:tuilib", "dep:ratatui", "dep:crossterm"]
 
 [dependencies]
+channels = { path = "../channels" }
 config = { path = "../config" }
 corelib = { path = "../corelib" }
 provider = { path = "../provider" }

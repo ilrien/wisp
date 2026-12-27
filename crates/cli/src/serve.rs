@@ -96,7 +96,7 @@ impl Run {
         };
         #[cfg(unix)]
         let _ = rustix::process::kill_process(
-            rustix::process::Pid::from_child(&mut child),
+            rustix::process::Pid::from_child(&child),
             rustix::process::Signal::INT,
         );
         #[cfg(not(unix))]
@@ -178,15 +178,17 @@ fn monitor(weak: Weak<Host>) {
             let keys: Vec<String> = state.runs.keys().cloned().collect();
             for sid in keys {
                 let blocked = state.busy.contains(&sid) || state.ended.contains(&sid);
-                let next = {
+                let (next, remaining) = {
                     let Some(run) = state.runs.get_mut(&sid) else {
                         continue;
                     };
                     run.poll();
                     if !run.settled || blocked {
-                        None
+                        (None, VecDeque::new())
                     } else {
-                        run.queued.pop_front()
+                        let next = run.queued.pop_front();
+                        let remaining = std::mem::take(&mut run.queued);
+                        (next, remaining)
                     }
                 };
                 if blocked {
@@ -199,7 +201,8 @@ fn monitor(weak: Weak<Host>) {
                             continue;
                         };
                         match spawn_turn(&host, &sid, &root, &prompt) {
-                            Ok(run) => {
+                            Ok(mut run) => {
+                                run.queued = remaining;
                                 state.runs.insert(sid, run);
                             }
                             Err(_) => {
@@ -459,10 +462,11 @@ enum Route {
 }
 
 impl Route {
-    fn method(&self) -> &'static str {
+    fn method(&self) -> Option<&'static str> {
         match self {
-            Route::Health | Route::Info | Route::Stubs(_) | Route::Stream(_) => "GET",
-            _ => "POST",
+            Route::Health | Route::Info | Route::Stubs(_) | Route::Stream(_) => Some("GET"),
+            Route::Unknown => None,
+            _ => Some("POST"),
         }
     }
 }
@@ -583,7 +587,10 @@ fn handle(stream: &mut TcpStream, host: &Host) {
             return;
         }
     };
-    if route.method() != request.method {
+    if route
+        .method()
+        .is_some_and(|method| method != request.method)
+    {
         respond_error(
             stream,
             &ApiError::new(

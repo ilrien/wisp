@@ -348,15 +348,9 @@ fn steer_receipt_from_event(event: &corelib::EventEnvelope, prefix: &[u8]) -> Op
     }
 }
 
-#[derive(Debug)]
-struct ActiveRun {
-    conversation: String,
-    route: String,
-}
-
 #[derive(Debug, Default)]
 struct SessionState {
-    active: Option<ActiveRun>,
+    active: bool,
     receipts: BTreeMap<String, DeliveryState>,
     decisions: BTreeSet<String>,
     journal_receipts: BTreeSet<String>,
@@ -444,7 +438,7 @@ impl SessionSink for ChannelHost {
                 .insert(turn.receipt.clone(), DeliveryState::Steered);
             return Ok(DeliveryState::Steered);
         }
-        if session_state.active.is_some() {
+        if session_state.active {
             std::fs::create_dir_all(&root)
                 .map_err(|error| format!("cannot prepare {}: {error}", root.display()))?;
             let path = inbox::inbox_path(&root);
@@ -472,11 +466,8 @@ impl SessionSink for ChannelHost {
             demo: self.inner.demo,
         };
         let handle = self.inner.runner.spawn(&request)?;
-        let thread_route = route.clone();
-        session_state.active = Some(ActiveRun {
-            conversation: turn.conversation.clone(),
-            route,
-        });
+        let thread_route = route;
+        session_state.active = true;
         session_state
             .receipts
             .insert(turn.receipt.clone(), DeliveryState::Started);
@@ -506,11 +497,11 @@ impl SessionSink for ChannelHost {
                     }
                 }
                 if let Some(session_state) = state.sessions.get_mut(&thread_session) {
-                    session_state.active = None;
+                    session_state.active = false;
                 }
             })
         {
-            session_state.active = None;
+            session_state.active = false;
             session_state.receipts.remove(&turn.receipt);
             return Err(format!("cannot start turn monitor: {error}"));
         }

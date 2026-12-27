@@ -1,5 +1,11 @@
 # Session hooks and bounded background tasks v0 (EVE-65)
 
+Additive v1 extension (declarative event-map hook files, `*` wildcard
+over the hookable-fact vocabulary, channel-scoped declarations, and
+session retirement with a journaled cause) is specified in
+[`hooks-v1.md`](hooks-v1.md). The six session event names and four
+hook points below stay exact and frozen.
+
 ## Claim
 
 WISP can observe the lifecycle of a host session without adding a second

@@ -19,6 +19,8 @@ pub const SCHEDULES_DIR: &str = ".wisp-chat/schedules";
 pub struct Schedule {
     pub name: String,
     pub cron: Cron,
+    /// The expression exactly as the file wrote it, for display.
+    pub expression: String,
     pub description: String,
     pub enabled: bool,
     /// The message every fire sends.
@@ -69,52 +71,79 @@ pub struct ScheduleSet {
     pub schedules: Vec<Schedule>,
 }
 
+/// What a single discovery pass found: the valid schedules and the
+/// files that refused, in sorted path order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub schedules: Vec<Schedule>,
+    pub invalid: Vec<DiscoverError>,
+}
+
 impl ScheduleSet {
-    /// Discovers and validates every schedule under a project root.
+    /// Discovers and validates every schedule under a project root,
+    /// refusing on the first invalid file.
     pub fn discover(root: &Path) -> Result<Self, DiscoverError> {
-        let dir = root.join(SCHEDULES_DIR);
-        let mut schedules = Vec::new();
-        let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => return Ok(Self { schedules }),
-        };
-        let mut files: Vec<PathBuf> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !path.is_file() {
-                continue;
-            }
-            if name.starts_with('.') {
-                continue;
-            }
-            if !name.ends_with(".md") {
-                continue;
-            }
-            files.push(path);
+        let discovery = discover_all(root);
+        if let Some(error) = discovery.invalid.into_iter().next() {
+            return Err(error);
         }
-        files.sort();
-        for path in files {
-            let schedule = read_schedule(&path)?;
-            let name = schedule.name.clone();
-            if let Some(first) = seen.get(&name) {
-                return Err(DiscoverError::Duplicate {
-                    first: first.clone(),
-                    second: path.clone(),
-                    name,
-                });
-            }
-            seen.insert(name.clone(), path.clone());
-            schedules.push(schedule);
-        }
-        Ok(Self { schedules })
+        Ok(Self {
+            schedules: discovery.schedules,
+        })
     }
 
     pub fn by_name(&self, name: &str) -> Option<&Schedule> {
         self.schedules.iter().find(|schedule| schedule.name == name)
     }
+}
+
+/// Discovers every schedule under a project root, collecting the files
+/// that refused instead of stopping at the first one.
+pub fn discover_all(root: &Path) -> Discovery {
+    let dir = root.join(SCHEDULES_DIR);
+    let mut schedules = Vec::new();
+    let mut invalid = Vec::new();
+    let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return Discovery { schedules, invalid },
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !path.is_file() {
+            continue;
+        }
+        if name.starts_with('.') {
+            continue;
+        }
+        if !name.ends_with(".md") {
+            continue;
+        }
+        files.push(path);
+    }
+    files.sort();
+    for path in files {
+        match read_schedule(&path) {
+            Ok(schedule) => {
+                let name = schedule.name.clone();
+                if let Some(first) = seen.get(&name) {
+                    invalid.push(DiscoverError::Duplicate {
+                        first: first.clone(),
+                        second: path.clone(),
+                        name,
+                    });
+                    continue;
+                }
+                seen.insert(name, path);
+                schedules.push(schedule);
+            }
+            Err(error) => invalid.push(error),
+        }
+    }
+    Discovery { schedules, invalid }
 }
 
 /// Reads and validates one schedule file.
@@ -212,6 +241,7 @@ pub fn parse_schedule(path: &Path, text: &str) -> Result<Schedule, DiscoverError
     Ok(Schedule {
         name,
         cron,
+        expression: cron_text,
         description,
         enabled,
         body,

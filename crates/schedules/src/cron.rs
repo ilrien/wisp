@@ -83,8 +83,8 @@ static DOW_NAMES: LazyLock<BTreeMap<&'static str, u32>> = LazyLock::new(|| {
 struct Field {
     bounds: FieldBounds,
     ranges: Vec<(u32, u32, u32)>,
-    /// Values a step produced get mapped before matching.
-    map: Option<fn(u32) -> u32>,
+    /// Day-of-week only: 7 folds to Sunday before matching.
+    sunday: bool,
 }
 
 impl Field {
@@ -102,10 +102,7 @@ impl Field {
         for (low, high, step) in &self.ranges {
             let mut value = *low;
             while value <= *high {
-                let hit = match self.map {
-                    Some(map) => map(value),
-                    None => value,
-                };
+                let hit = if self.sunday { sunday(value) } else { value };
                 out.push(hit);
                 value += step;
             }
@@ -200,7 +197,7 @@ impl Field {
         Ok(Self {
             bounds,
             ranges,
-            map: None,
+            sunday: false,
         })
     }
 }
@@ -231,7 +228,7 @@ impl Cron {
         let dom = Field::parse(fields[2], DOM, "day-of-month")?;
         let month = Field::parse(fields[3], MONTH, "month")?;
         let mut dow = Field::parse(fields[4], DOW_RAW, "day-of-week")?;
-        dow.map = Some(sunday);
+        dow.sunday = true;
         Ok(Self {
             minute,
             hour,
@@ -244,20 +241,17 @@ impl Cron {
     /// Whether a UTC minute matches.
     pub fn matches(&self, minute: u64) -> bool {
         let (y, m, d, hh, mm) = civil_from_minute(minute);
-        if !self.minute.values().contains(&(mm as u32)) {
+        if !self.minute.values().contains(&mm) {
             return false;
         }
-        if !self.hour.values().contains(&(hh as u32)) {
+        if !self.hour.values().contains(&hh) {
             return false;
         }
-        if !self.month.values().contains(&(m as u32)) {
+        if !self.month.values().contains(&m) {
             return false;
         }
-        let dom_hits = self.dom.values().contains(&(d as u32));
-        let dow_hits = self
-            .dow
-            .values()
-            .contains(&(weekday_from_civil(y, m, d) as u32));
+        let dom_hits = self.dom.values().contains(&d);
+        let dow_hits = self.dow.values().contains(&weekday_from_civil(y, m, d));
         if self.dom.is_star() || self.dow.is_star() {
             dom_hits && dow_hits
         } else {

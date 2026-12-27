@@ -100,24 +100,12 @@ pub enum FireRecord {
     },
 }
 
-impl FireRecord {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::FireDue { .. } => "fire-due",
-            Self::FireStarted { .. } => "fire-started",
-            Self::FireSettled { .. } => "fire-settled",
-            Self::FireDeferred { .. } => "fire-deferred",
-            Self::FireCoalesced { .. } => "fire-coalesced",
-        }
-    }
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(text.len() / 2);
@@ -131,7 +119,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 fn text_field(map: &BTreeMap<&str, &str>, key: &str) -> Option<String> {
-    Some(String::from_utf8(unhex(map.get(key).copied()?)?).ok()?)
+    String::from_utf8(unhex(map.get(key).copied()?)?).ok()
 }
 
 fn number(map: &BTreeMap<&str, &str>, key: &str) -> Option<u64> {
@@ -228,8 +216,8 @@ fn decode_record(body: &[u8]) -> Option<FireRecord> {
     if map.get("v")? != &"1" {
         return None;
     }
-    let name = || -> Option<String> { Some(String::from_utf8(unhex(map.get("name")?)?).ok()?) };
-    let minute = || -> Option<String> { Some(map.get("minute")?.to_string()) };
+    let name = || -> Option<String> { String::from_utf8(unhex(map.get("name")?)?).ok() };
+    let minute = || -> Option<String> { map.get("minute").map(|m| (*m).to_string()) };
     match *map.get("kind")? {
         "fire-due" => Some(FireRecord::FireDue {
             name: name()?,

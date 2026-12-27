@@ -37,6 +37,7 @@ pub trait Clock {
 }
 
 /// The system clock.
+#[derive(Debug)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -99,6 +100,15 @@ pub struct Runner<'a> {
     clock: &'a dyn Clock,
     handler: &'a mut dyn FireHandler,
     journal: crate::journal::FireJournal,
+}
+
+impl core::fmt::Debug for Runner<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Runner")
+            .field("sets", &self.sets)
+            .field("records", &self.records)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Runner<'a> {

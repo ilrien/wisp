@@ -53,7 +53,7 @@ mod recovery;
 mod repo;
 mod report;
 mod result_schema;
-mod schedules;
+mod schedules_cli;
 mod serve;
 mod session;
 mod share;
@@ -489,7 +489,7 @@ fn main() {
             );
         }
         CommandId::Channels => channel_cli::run(args.collect()),
-        CommandId::Schedules => schedules::run(args.collect()),
+        CommandId::Schedules => schedules_cli::run(args.collect()),
         CommandId::Serve => {
             let rest: Vec<String> = args.collect();
             let mut root = None;

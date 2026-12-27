@@ -284,3 +284,107 @@ fn parse_fields(
     }
     Ok(fields)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Schedule, DiscoverError> {
+        parse_schedule(std::path::Path::new("fixture.md"), text)
+    }
+
+    fn valid(cron: &str, body: &str) -> String {
+        format!("---\nname: nightly\ncron: \"{cron}\"\ndescription: Nightly\n---\n{body}\n")
+    }
+
+    #[test]
+    fn a_schedule_parses_its_frontmatter_and_body() {
+        let text = valid("0 2 * * *", "Draft the release notes.");
+        let schedule = parse(&text).expect("schedule parses");
+        assert_eq!(schedule.name, "nightly");
+        assert_eq!(schedule.expression, "0 2 * * *");
+        assert_eq!(schedule.description, "Nightly");
+        assert!(schedule.enabled);
+        assert_eq!(schedule.body, "Draft the release notes.");
+    }
+
+    #[test]
+    fn enabled_false_is_read_and_unknown_fields_refuse() {
+        let text = "---\nname: off\ncron: \"* * * * *\"\nenabled: false\n---\nBody.\n";
+        assert!(!parse(text).expect("parses").enabled);
+        let unknown = "---\nname: typo\ncron: \"* * * * *\"\nschdeule: yes\n---\nBody.\n";
+        let error = parse(unknown).expect_err("unknown field refuses");
+        assert!(
+            error.to_string().contains("unknown frontmatter field"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn missing_required_fields_refuse() {
+        let no_cron = "---\nname: nocron\n---\nBody.\n";
+        assert!(parse(no_cron)
+            .expect_err("missing cron refuses")
+            .to_string()
+            .contains("cron"));
+        let no_name = "---\ncron: \"* * * * *\"\n---\nBody.\n";
+        assert!(parse(no_name)
+            .expect_err("missing name refuses")
+            .to_string()
+            .contains("name"));
+        let no_body = "---\nname: empty\ncron: \"* * * * *\"\n---\n";
+        assert!(parse(no_body)
+            .expect_err("empty body refuses")
+            .to_string()
+            .contains("body"));
+    }
+
+    #[test]
+    fn an_invalid_cron_names_the_field() {
+        let error = parse(&valid("0 24 * * *", "Body.")).expect_err("out-of-range hour refuses");
+        let message = error.to_string();
+        assert!(message.contains("hour"), "{message}");
+    }
+
+    #[test]
+    fn discovery_finds_md_files_only_and_reports_invalid_ones() {
+        let root =
+            std::env::temp_dir().join(format!("wisp-schedules-discover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(SCHEDULES_DIR);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("one.md"), valid("* * * * *", "One.")).expect("write");
+        std::fs::write(dir.join("notes.txt"), "ignored").expect("write");
+        std::fs::write(dir.join(".hidden.md"), valid("* * * * *", "Hidden.")).expect("write");
+        let discovery = discover_all(&root);
+        assert_eq!(discovery.schedules.len(), 1);
+        assert!(discovery.invalid.is_empty());
+        std::fs::write(
+            dir.join("bad.md"),
+            "---\nname: bad\ncron: \"not cron\"\n---\nBody.\n",
+        )
+        .expect("write");
+        let discovery = discover_all(&root);
+        assert_eq!(discovery.schedules.len(), 1);
+        assert_eq!(discovery.invalid.len(), 1);
+        assert!(
+            ScheduleSet::discover(&root).is_err(),
+            "discover refuses any invalid file"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn duplicate_names_are_refused() {
+        let root =
+            std::env::temp_dir().join(format!("wisp-schedules-duplicate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(SCHEDULES_DIR);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("a.md"), valid("* * * * *", "A.")).expect("write");
+        std::fs::write(dir.join("b.md"), valid("* * * * *", "B.")).expect("write");
+        let error = ScheduleSet::discover(&root).expect_err("duplicate name refuses");
+        assert!(error.to_string().contains("declared twice"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -236,6 +236,10 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
 
 /// Entry point for `wisp schedules …`.
 pub(crate) fn run(args: Vec<String>) -> ! {
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
+        println!("{USAGE}");
+        std::process::exit(0);
+    }
     let plan = match plan(&args) {
         Ok(plan) => plan,
         Err(error) => {

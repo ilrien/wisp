@@ -41,6 +41,10 @@ const CONTROL_WAIT: Duration = Duration::from_secs(120);
 const REPLY_LIMIT: usize = 4096;
 const TRUNCATED_SUFFIX: &str = "\n…[truncated]";
 const STREAM_ENDED_LINE: &[u8] = b"{\"$wisp\":\"stream.ended\"}\n";
+const MAX_STUBS: usize = 32;
+const MAX_STUB_OUTPUT_BYTES: usize = 16 * 1024;
+const MAX_STUB_TOTAL_BYTES: usize = 32 * 1024;
+const STUB_ENV: &str = "WISP_SESSION_STUBS";
 
 pub fn run(root: &Path, port: u16, demo: bool) {
     if let Err(error) = listen(root, port, demo) {
@@ -49,11 +53,18 @@ pub fn run(root: &Path, port: u16, demo: bool) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StubRule {
+    tool: String,
+    output: String,
+}
+
 #[derive(Default)]
 struct ServeState {
     runs: BTreeMap<String, Run>,
     busy: BTreeSet<String>,
     ended: BTreeSet<String>,
+    stubs: BTreeMap<String, Vec<StubRule>>,
     next_token: u64,
 }
 
@@ -200,7 +211,8 @@ fn monitor(weak: Weak<Host>) {
                             state.runs.remove(&sid);
                             continue;
                         };
-                        match spawn_turn(&host, &sid, &root, &prompt) {
+                        let stubs = state.stubs.get(&sid).cloned().unwrap_or_default();
+                        match spawn_turn(&host, &sid, &root, &prompt, &stubs) {
                             Ok(mut run) => {
                                 run.queued = remaining;
                                 state.runs.insert(sid, run);
@@ -230,6 +242,7 @@ fn spawn_exec(
     session_id: &str,
     line: &str,
     demo: bool,
+    stubs: &[StubRule],
 ) -> Result<(Child, Receiver<FinalResult>), String> {
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot locate wisp: {error}"))?;
@@ -239,6 +252,11 @@ fn spawn_exec(
         .env("WISP_SESSION_ID", session_id)
         .args(["exec", "--format", "final-json", "--session-root"])
         .arg(root);
+    if stubs.is_empty() {
+        command.env_remove(STUB_ENV);
+    } else {
+        command.env(STUB_ENV, stubs_array_json(stubs));
+    }
     if demo {
         command.arg("--demo");
     }
@@ -263,8 +281,14 @@ fn spawn_exec(
     Ok((child, receiver))
 }
 
-fn spawn_turn(host: &Host, session_id: &str, root: &Path, prompt: &str) -> Result<Run, String> {
-    let (child, result) = spawn_exec(host, root, session_id, prompt, host.demo)?;
+fn spawn_turn(
+    host: &Host,
+    session_id: &str,
+    root: &Path,
+    prompt: &str,
+    stubs: &[StubRule],
+) -> Result<Run, String> {
+    let (child, result) = spawn_exec(host, root, session_id, prompt, host.demo, stubs)?;
     Ok(Run {
         child: Some(child),
         result,
@@ -463,11 +487,12 @@ enum Route {
 }
 
 impl Route {
-    fn method(&self) -> Option<&'static str> {
+    fn allows(&self, method: &str) -> bool {
         match self {
-            Route::Health | Route::Info | Route::Stubs(_) | Route::Stream(_) => Some("GET"),
-            Route::Unknown => None,
-            _ => Some("POST"),
+            Route::Health | Route::Info | Route::Stream(_) => method == "GET",
+            Route::Stubs(_) => method == "GET" || method == "POST",
+            Route::Unknown => true,
+            _ => method == "POST",
         }
     }
 }
@@ -588,10 +613,7 @@ fn handle(stream: &mut TcpStream, host: &Host) {
             return;
         }
     };
-    if route
-        .method()
-        .is_some_and(|method| method != request.method)
-    {
+    if !route.allows(&request.method) {
         respond_error(
             stream,
             &ApiError::new(
@@ -656,11 +678,23 @@ fn dispatch(
         }
         Route::Stubs(sid) => {
             require_session(&host.root, sid)?;
-            let body = format!(
-                r#"{{"ok":true,"sessionId":{},"stubs":[],"failures":[]}}"#,
-                json_string(sid)
-            );
-            respond_json(stream, 200, &body);
+            match request.method.as_str() {
+                "GET" => {
+                    let stubs = host
+                        .state
+                        .lock()
+                        .expect("serve state")
+                        .stubs
+                        .get(sid)
+                        .cloned()
+                        .unwrap_or_default();
+                    respond_json(stream, 200, &stubs_response(sid, &stubs));
+                }
+                _ => {
+                    let (status, body) = install_stubs_route(host, sid, &request.body)?;
+                    respond_json(stream, status, &body);
+                }
+            }
         }
         Route::Stream(sid) => {
             let (root, id) = require_session(&host.root, sid)?;
@@ -870,7 +904,7 @@ fn create_route(host: &Host, body: &[u8]) -> Result<(u16, String), ApiError> {
         )),
         Some(message) => {
             let mut state = host.state.lock().expect("serve state");
-            let run = spawn_turn(host, &sid, &root, &message)
+            let run = spawn_turn(host, &sid, &root, &message, &[])
                 .map_err(|error| ApiError::new(500, "internal_error", error))?;
             state.runs.insert(sid.clone(), run);
             drop(state);
@@ -967,7 +1001,8 @@ fn send_route(host: &Host, sid: &str, root: &Path, body: &[u8]) -> Result<(u16, 
             ),
         ));
     }
-    let run = spawn_turn(host, sid, root, &message)
+    let stubs = state.stubs.get(sid).cloned().unwrap_or_default();
+    let run = spawn_turn(host, sid, root, &message, &stubs)
         .map_err(|error| ApiError::new(500, "internal_error", error))?;
     state.runs.insert(sid.to_string(), run);
     Ok((
@@ -977,6 +1012,122 @@ fn send_route(host: &Host, sid: &str, root: &Path, body: &[u8]) -> Result<(u16, 
             json_string(sid)
         ),
     ))
+}
+
+fn stubs_array_json(stubs: &[StubRule]) -> String {
+    let mut out = String::from("[");
+    for (index, stub) in stubs.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(r#"{"tool":"#);
+        out.push_str(&json_string(&stub.tool));
+        out.push_str(r#","output":"#);
+        out.push_str(&json_string(&stub.output));
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
+fn stubs_response(sid: &str, stubs: &[StubRule]) -> String {
+    format!(
+        r#"{{"ok":true,"sessionId":{},"stubs":{},"failures":[]}}"#,
+        json_string(sid),
+        stubs_array_json(stubs)
+    )
+}
+
+fn validate_stub_tool(raw: &str) -> Result<String, ApiError> {
+    if raw.is_empty() || raw.len() > 128 {
+        return Err(invalid("stub tool must be 1..=128 bytes"));
+    }
+    if !raw
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/'))
+    {
+        return Err(invalid(
+            "stub tool must contain only [A-Za-z0-9._/-] characters",
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+fn install_stubs_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, String), ApiError> {
+    let pairs = parse_body(body, &["stubs"])?;
+    let stubs_value = body_field(&pairs, "stubs").ok_or_else(|| invalid("stubs is required"))?;
+    let JVal::Arr(items) = stubs_value else {
+        return Err(invalid("stubs must be an array"));
+    };
+    if items.len() > MAX_STUBS {
+        return Err(invalid(format!(
+            "stubs exceeds the {MAX_STUBS}-entry limit"
+        )));
+    }
+    let mut stubs: Vec<StubRule> = Vec::with_capacity(items.len());
+    let mut total = 0usize;
+    for item in items {
+        let JVal::Obj(fields) = item else {
+            return Err(invalid("each stub must be a JSON object"));
+        };
+        for (key, _) in fields {
+            if key.as_str() != "tool" && key.as_str() != "output" {
+                return Err(invalid(format!(
+                    "Unknown stub field {key:?}; accepted fields: tool, output"
+                )));
+            }
+        }
+        let tool = match body_field(fields, "tool") {
+            Some(JVal::Str(raw)) => validate_stub_tool(raw)?,
+            Some(_) => return Err(invalid("stub tool must be a string")),
+            None => return Err(invalid("stub tool is required")),
+        };
+        let output = match body_field(fields, "output") {
+            Some(JVal::Str(raw)) => raw.clone(),
+            Some(_) => return Err(invalid("stub output must be a string")),
+            None => return Err(invalid("stub output is required")),
+        };
+        if output.len() > MAX_STUB_OUTPUT_BYTES {
+            return Err(invalid(format!(
+                "stub output exceeds the {MAX_STUB_OUTPUT_BYTES}-byte limit"
+            )));
+        }
+        total += output.len();
+        if total > MAX_STUB_TOTAL_BYTES {
+            return Err(invalid(format!(
+                "stub outputs exceed the {MAX_STUB_TOTAL_BYTES}-byte total limit"
+            )));
+        }
+        if stubs.iter().any(|stub| stub.tool == tool) {
+            return Err(invalid(format!("stub tool {tool:?} declared twice")));
+        }
+        stubs.push(StubRule { tool, output });
+    }
+    let stored = {
+        let mut state = host.state.lock().expect("serve state");
+        if state.ended.contains(sid) {
+            return Err(not_active());
+        }
+        if state.busy.contains(sid) {
+            return Err(busy());
+        }
+        let settled_idle = match state.runs.get_mut(sid) {
+            Some(run) => {
+                run.poll();
+                run.settled && run.queued.is_empty()
+            }
+            None => false,
+        };
+        if state.runs.contains_key(sid) && !settled_idle {
+            return Err(busy());
+        }
+        if settled_idle {
+            state.runs.remove(sid);
+        }
+        state.stubs.insert(sid.to_string(), stubs.clone());
+        stubs
+    };
+    Ok((200, stubs_response(sid, &stored)))
 }
 
 fn cancel_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, String), ApiError> {
@@ -1138,7 +1289,7 @@ fn run_control(
     timeout: Duration,
 ) -> Result<ControlResult, ControlError> {
     let (mut child, result) =
-        spawn_exec(host, root, sid, line, false).map_err(ControlError::Failed)?;
+        spawn_exec(host, root, sid, line, false, &[]).map_err(ControlError::Failed)?;
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {

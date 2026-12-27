@@ -401,6 +401,76 @@ impl Disposable for ShareHandle {
     }
 }
 
+/// Launch seam carrying the session HTTP server's tool stubs
+/// (`docs/design/behavioral-evals-v0.md`): a JSON array of
+/// `{"tool","output"}` objects, parsed by the turn child so an admitted
+/// call naming a stubbed tool returns the stub verbatim.
+const SESSION_STUBS_ENV: &str = "WISP_SESSION_STUBS";
+
+fn parse_session_stubs(raw: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc = provider::parse_json(trimmed.as_bytes())
+        .map_err(|error| format!("{SESSION_STUBS_ENV} is not valid JSON: {error}"))?;
+    let provider::JVal::Arr(items) = doc else {
+        return Err(format!("{SESSION_STUBS_ENV} must be a JSON array"));
+    };
+    let mut stubs: Vec<(String, Vec<u8>)> = Vec::with_capacity(items.len());
+    for item in items {
+        let provider::JVal::Obj(fields) = item else {
+            return Err(format!("{SESSION_STUBS_ENV} entries must be objects"));
+        };
+        for (key, _) in &fields {
+            if key.as_str() != "tool" && key.as_str() != "output" {
+                return Err(format!(
+                    "{SESSION_STUBS_ENV} entry has unknown field {key:?}"
+                ));
+            }
+        }
+        let tool = match fields
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "tool")
+            .map(|(_, value)| value)
+        {
+            Some(provider::JVal::Str(tool)) if !tool.is_empty() => tool.clone(),
+            _ => return Err(format!("{SESSION_STUBS_ENV} entry requires a string tool")),
+        };
+        let output = match fields
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "output")
+            .map(|(_, value)| value)
+        {
+            Some(provider::JVal::Str(output)) => output.as_bytes().to_vec(),
+            _ => {
+                return Err(format!(
+                    "{SESSION_STUBS_ENV} entry requires a string output"
+                ))
+            }
+        };
+        if stubs.iter().any(|(name, _)| name == &tool) {
+            return Err(format!("{SESSION_STUBS_ENV} declares tool {tool:?} twice"));
+        }
+        stubs.push((tool, output));
+    }
+    Ok(stubs)
+}
+
+fn session_stubs() -> Result<Vec<(String, Vec<u8>)>, String> {
+    match std::env::var_os(SESSION_STUBS_ENV) {
+        Some(raw) => {
+            let raw = raw
+                .to_str()
+                .ok_or_else(|| format!("{SESSION_STUBS_ENV} is not UTF-8"))?;
+            parse_session_stubs(raw)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
 pub(crate) struct ChatExecutor {
     calls: Rc<RefCell<Vec<CallSummary>>>,
     /// The transcript row each in-flight call owns, by durable call id.
@@ -441,6 +511,10 @@ pub(crate) struct ChatExecutor {
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
     diagnostics_enabled: bool,
+    /// Tool stubs from the session server's `WISP_SESSION_STUBS` launch
+    /// seam: an admitted call naming a stubbed tool returns the stub
+    /// output verbatim and never reaches a dispatch arm.
+    stubs: Vec<(String, Vec<u8>)>,
 }
 
 impl looplib::ToolExecutor for ChatExecutor {
@@ -630,6 +704,15 @@ impl ChatExecutor {
         args: &[u8],
         live: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<u8>, looplib::ToolError> {
+        // A session-server stub shadows the real tool for every call
+        // naming it: the declared bytes are returned verbatim and no
+        // dispatch arm runs. The loop gate already admitted the call
+        // and the hook chain already saw it.
+        if let Some((_, output)) = self.stubs.iter().find(|(tool, _)| tool.as_str() == name) {
+            let output = output.clone();
+            *self.last_output.borrow_mut() = output.clone();
+            return Ok(output);
+        }
         // MCP tools dispatch before the loadout check: their names
         // live in the merged loop catalog (so the gate approves them
         // like any cataloged tool), but no loadout owns them.
@@ -7412,6 +7495,7 @@ impl ChatSession {
         // A fresh or replacement loop starts with approval required.
         // Callers restore an explicit session policy before dispatch.
         let policy = pluginapi::approval::ApprovalPolicy::new(DEFAULT_TOOL_POLICY);
+        let stubs = session_stubs()?;
         let mut loop_ = AgentLoop::open(
             &root.join("segments"),
             session_id,
@@ -7458,6 +7542,7 @@ impl ChatSession {
                 share: Rc::clone(share),
                 hooks: hooks.to_vec(),
                 diagnostics_enabled: diagnostics,
+                stubs,
             },
             QueueProvider {
                 queue: Rc::clone(queue),
@@ -33824,6 +33909,7 @@ pub(crate) mod tests {
             share: Rc::new(RefCell::new(BTreeMap::new())),
             hooks: Vec::new(),
             diagnostics_enabled: false,
+            stubs: Vec::new(),
         };
         let ctx = looplib::ExecutorCtx::for_tests();
         for method in goals::METHODS {

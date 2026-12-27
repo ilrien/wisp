@@ -23,10 +23,17 @@ existing steer inbox (`docs/design/steer-inbox-v0.md`).
   *caller* (a per-process bearer token); it is not a sandbox, not a hosted
   tenant boundary, and not a containment claim. Tool approvals follow the
   session's own policy; headless runs fail closed on an unanswered approval.
-- **Process-local session state.** The active run table, queued follow-ups, and
-  the set of ended sessions live in the serving process's memory. The journal
-  is durable: restarting the server loses only which sessions were retired in
-  the previous process (the journals remain whole and readable).
+- **Process-local session state.** The active run table, queued follow-ups, the
+  set of ended sessions, and installed tool stubs live in the serving
+  process's memory. The journal is durable: restarting the server loses only
+  which sessions were retired and which stubs were installed in the previous
+  process (the journals remain whole and readable).
+- **Tool stubs shadow tools, never the journal.** Stubs installed over the
+  `stubs` route are handed to turn children through the `WISP_SESSION_STUBS`
+  launch seam (`docs/design/behavioral-evals-v0.md`); an admitted call naming
+  a stubbed tool returns the declared bytes verbatim without running the real
+  tool, and the call journals and streams exactly like an ordinary successful
+  tool call. Stubs are not sandboxing and add no containment claim.
 - **The stream is wisp's journal projection, not eve's fact envelope.** Lines
   carry `"schema":"eve/session-events-v0"` (the existing frontend event
   projection, byte for byte). The stream version header is wisp's own
@@ -132,7 +139,8 @@ sessions from disk on every request (there is no registry file):
 | `POST` | `/eve/v1/session/:sessionId/clear` | bearer | run `/clear` |
 | `POST` | `/eve/v1/session/:sessionId/end` | bearer | retire the session |
 | `POST` | `/eve/v1/session/:sessionId/reset` | bearer | alias for `end` |
-| `GET` | `/eve/v1/session/:sessionId/stubs` | bearer | tool-stub projection (empty in v0) |
+| `GET` | `/eve/v1/session/:sessionId/stubs` | bearer | read installed tool stubs |
+| `POST` | `/eve/v1/session/:sessionId/stubs` | bearer | install or replace the session's tool stubs |
 | `GET` | `/eve/v1/session/:sessionId/stream` | bearer | NDJSON journal projection, resumable |
 
 A known path with the wrong method is `405 method_not_allowed`; an unknown
@@ -291,14 +299,38 @@ the session for this server process:
 Retirement is process-local: the journal is never deleted or rewritten, and a
 restarted server can address the session again.
 
-### `GET /eve/v1/session/:sessionId/stubs`
+### `GET` and `POST /eve/v1/session/:sessionId/stubs`
 
-Read-only. wisp ships no tool-stub rules or stub failures in v0, so the route
-exists for route parity and answers the honest empty projection:
+`GET` is read-only and answers the session's installed stubs (an empty array
+for a fresh session, and still readable after `end`/`reset`):
 
 ```json
 {"ok":true,"sessionId":"<id>","stubs":[],"failures":[]}
 ```
+
+`POST` installs (replaces wholesale) the session's tool stubs. Body:
+`{"stubs":[{"tool":"fs/read","output":"STUBBED FILE CONTENT\n"}]}`; an empty
+`stubs` array clears the set. `stubs` is required and must be an array; each
+entry accepts exactly `tool` (a string of 1..=128 bytes from
+`[A-Za-z0-9._/-]`) and `output` (a string of at most 16384 bytes); at most 32
+stubs and at most 32768 output bytes total per session; duplicate tool names
+are refused. Unknown top-level fields (accepted: `stubs`) and unknown stub
+fields (accepted: `tool`, `output`) are refused `400 invalid_request`, as are
+a missing or non-array `stubs`, a missing `tool`/`output`, wrong field types,
+and bound violations. The response is `200` with the same shape as `GET`,
+carrying the stored stubs.
+
+Installing requires an active, idle session: an unknown id is `404
+session_not_found`, a retired session is `409 session_not_active`, and a
+session with a running or queued turn is `409 session_busy`. Stubs apply to
+every subsequent turn child the server spawns for that session (including
+queued follow-ups), passed as the JSON array in `WISP_SESSION_STUBS`; the turn
+child's executor returns a stubbed tool's output verbatim before any dispatch
+arm, so the real tool never runs, and the stream shows an ordinary
+`call-admitted` / tool-output `message` / `call-settled` sequence. `failures`
+is reserved for stub-failure rules, which v0 does not ship, and is always an
+empty array. The behavioral eval runner in `docs/design/behavioral-evals-v0.md`
+is the first client of this route.
 
 ## Event stream
 

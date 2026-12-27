@@ -1746,3 +1746,112 @@ fn wisp_serve_help_and_usage_advertise_the_local_session_api() {
         "a missing project root fails loudly: {missing:?}"
     );
 }
+
+#[test]
+fn stubs_route_installs_projects_and_refuses_invalid_sets() {
+    let scratch = Scratch::new("stubs");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let serve = start_serve(dir, &proj, &creds, &state, true);
+    expect_status(&api(&serve, "POST", "/eve/v1/session", Some("{}")), 202);
+
+    let empty = expect_status(&api(&serve, "GET", "/eve/v1/session/chat/stubs", None), 200);
+    assert_eq!(str_field(&empty, "sessionId"), Some("chat"));
+    assert!(matches!(empty.get("stubs"), Some(JVal::Arr(items)) if items.is_empty()));
+    assert!(matches!(empty.get("failures"), Some(JVal::Arr(items)) if items.is_empty()));
+
+    let installed = expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/stubs",
+            Some(r#"{"stubs":[{"tool":"fs/read","output":"STUBBED\n"}]}"#),
+        ),
+        200,
+    );
+    assert_eq!(bool_field(&installed, "ok"), Some(true));
+    assert_eq!(str_field(&installed, "sessionId"), Some("chat"));
+    let stubs = match installed.get("stubs") {
+        Some(JVal::Arr(items)) => items.clone(),
+        other => panic!("expected stubs array, got {other:?}"),
+    };
+    assert_eq!(stubs.len(), 1);
+    assert_eq!(str_field(&stubs[0], "tool"), Some("fs/read"));
+    assert_eq!(str_field(&stubs[0], "output"), Some("STUBBED\n"));
+    assert!(matches!(installed.get("failures"), Some(JVal::Arr(items)) if items.is_empty()));
+
+    let read = expect_status(&api(&serve, "GET", "/eve/v1/session/chat/stubs", None), 200);
+    let stubs = match read.get("stubs") {
+        Some(JVal::Arr(items)) => items.clone(),
+        other => panic!("expected stubs array, got {other:?}"),
+    };
+    assert_eq!(stubs.len(), 1);
+    assert_eq!(str_field(&stubs[0], "tool"), Some("fs/read"));
+    assert_eq!(str_field(&stubs[0], "output"), Some("STUBBED\n"));
+
+    for body in [
+        r#"{"bogus":[]}"#,
+        r#"{"stubs":{}}"#,
+        r#"{"stubs":[{"tool":"fs/read"}]}"#,
+        r#"{"stubs":[{"tool":"fs/read","output":"a","extra":1}]}"#,
+        r#"{"stubs":[{"tool":"fs/read","output":1}]}"#,
+        r#"{"stubs":[{"tool":"has space","output":"a"}]}"#,
+        r#"{"stubs":[{"tool":"fs/read","output":"a"},{"tool":"fs/read","output":"b"}]}"#,
+    ] {
+        let refused = api(&serve, "POST", "/eve/v1/session/chat/stubs", Some(body));
+        assert_eq!(
+            refused.status, 400,
+            "invalid stub body refuses {body}: {:?}",
+            refused.body
+        );
+        assert_eq!(str_field(&refused.json(), "code"), Some("invalid_request"));
+    }
+    expect_error(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/missing/stubs",
+            Some(r#"{"stubs":[]}"#),
+        ),
+        404,
+        "session_not_found",
+    );
+    expect_error(
+        &api(&serve, "PUT", "/eve/v1/session/chat/stubs", Some("{}")),
+        405,
+        "method_not_allowed",
+    );
+
+    let cleared = expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/stubs",
+            Some(r#"{"stubs":[]}"#),
+        ),
+        200,
+    );
+    assert!(matches!(cleared.get("stubs"), Some(JVal::Arr(items)) if items.is_empty()));
+
+    let ended = expect_status(
+        &api(&serve, "POST", "/eve/v1/session/chat/end", Some("{}")),
+        200,
+    );
+    assert_eq!(bool_field(&ended, "ended"), Some(true));
+    expect_error(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/stubs",
+            Some(r#"{"stubs":[]}"#),
+        ),
+        409,
+        "session_not_active",
+    );
+    let after_end = expect_status(&api(&serve, "GET", "/eve/v1/session/chat/stubs", None), 200);
+    assert_eq!(str_field(&after_end, "sessionId"), Some("chat"));
+    assert!(matches!(after_end.get("stubs"), Some(JVal::Arr(items)) if items.is_empty()));
+}

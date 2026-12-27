@@ -250,65 +250,68 @@ impl<'a> Runner<'a> {
             bytes,
             to,
         });
-        self.defer_overlap(&schedule, before, after, &fire.minute);
+        self.defer_overlap(before, after, &fire.minute);
         outcome
     }
 
     /// Minutes that came due while the handler ran defer into one pending
-    /// fire; later minutes coalesce into it.
-    fn defer_overlap(
-        &mut self,
-        schedule: &Schedule,
-        before: UtcMinute,
-        after: UtcMinute,
-        skip: &str,
-    ) {
-        let start = before.minute().saturating_sub(1);
+    /// fire per schedule; later minutes coalesce into it.
+    fn defer_overlap(&mut self, before: UtcMinute, after: UtcMinute, skip: &str) {
         let end = after.minute();
-        let mut due: Vec<Fire> = Vec::new();
-        let mut probe = start + 1;
+        let mut probe = before.minute() + 1;
         while probe <= end {
-            if schedule.cron.matches(probe) {
-                let minute = format_minute(UtcMinute(probe));
-                if minute == skip {
-                    probe += 1;
+            let minute = format_minute(UtcMinute(probe));
+            for schedule in &self.sets.schedules {
+                if !schedule.enabled {
                     continue;
                 }
-                let fire = Fire::new(schedule.name.clone(), minute);
-                if !self.has_terminal(&fire.name, &fire.minute) {
-                    due.push(fire);
+                if !schedule.cron.matches(probe) {
+                    continue;
+                }
+                if minute == skip {
+                    continue;
+                }
+                let fire = Fire::new(schedule.name.clone(), minute.clone());
+                if self.has_terminal(&fire.name, &fire.minute) {
+                    continue;
+                }
+                if self.has_deferred(&fire) {
+                    continue;
+                }
+                let into = fire.minute.clone();
+                let _ = self.journal.append(&FireRecord::FireDeferred {
+                    name: fire.name.clone(),
+                    minute: fire.minute.clone(),
+                });
+                self.records.push(FireRecord::FireDeferred {
+                    name: fire.name.clone(),
+                    minute: fire.minute.clone(),
+                });
+                // Later minutes of the same schedule coalesce into this one.
+                let mut later = probe + 1;
+                while later <= end {
+                    let later_minute = format_minute(UtcMinute(later));
+                    if schedule.cron.matches(later) {
+                        let other = Fire::new(schedule.name.clone(), later_minute.clone());
+                        if !self.has_terminal(&other.name, &other.minute)
+                            && !self.has_deferred(&other)
+                        {
+                            let _ = self.journal.append(&FireRecord::FireCoalesced {
+                                name: other.name.clone(),
+                                minute: other.minute.clone(),
+                                into: into.clone(),
+                            });
+                            self.records.push(FireRecord::FireCoalesced {
+                                name: other.name.clone(),
+                                minute: other.minute.clone(),
+                                into: into.clone(),
+                            });
+                        }
+                    }
+                    later += 1;
                 }
             }
             probe += 1;
-        }
-        due.sort();
-        due.dedup();
-        if due.is_empty() {
-            return;
-        }
-        let into = due[0].minute.clone();
-        {
-            let fire = &due[0];
-            let _ = self.journal.append(&FireRecord::FireDeferred {
-                name: fire.name.clone(),
-                minute: fire.minute.clone(),
-            });
-            self.records.push(FireRecord::FireDeferred {
-                name: fire.name.clone(),
-                minute: fire.minute.clone(),
-            });
-        }
-        for fire in &due[1..] {
-            let _ = self.journal.append(&FireRecord::FireCoalesced {
-                name: fire.name.clone(),
-                minute: fire.minute.clone(),
-                into: into.clone(),
-            });
-            self.records.push(FireRecord::FireCoalesced {
-                name: fire.name.clone(),
-                minute: fire.minute.clone(),
-                into: into.clone(),
-            });
         }
     }
 

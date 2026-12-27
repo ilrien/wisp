@@ -238,9 +238,10 @@ impl ChannelScopeKind {
 }
 
 /// A hook declaration's optional `channel:` selector.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ChannelScope {
     /// No selector: every fact, including channel-less ones.
+    #[default]
     Any,
     /// One adapter, any of its conversation scopes.
     Adapter { adapter: String },
@@ -323,12 +324,6 @@ impl ChannelScope {
             Self::Adapter { adapter } => adapter.clone(),
             Self::AdapterScope { adapter, scope } => format!("{adapter}:{}", scope.as_str()),
         }
-    }
-}
-
-impl Default for ChannelScope {
-    fn default() -> Self {
-        Self::Any
     }
 }
 

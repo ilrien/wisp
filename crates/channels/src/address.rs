@@ -68,15 +68,17 @@ impl core::fmt::Display for AddressError {
     }
 }
 
-/// The identifier syntax `corelib::ids` enforces, restated here so the
-/// channels crate keeps no dependency on the session crate: non-empty,
-/// at most 128 bytes, printable ASCII minus quote and backslash.
+/// The identifier syntax `corelib::ids` enforces, restated here and
+/// tightened by one byte so the channels crate keeps no dependency on the
+/// session crate: non-empty, at most 128 bytes, printable ASCII minus
+/// space, quote, and backslash. A platform id never legitimately carries
+/// whitespace, and a key with one would be ambiguous to read back.
 fn is_valid_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 128
         && raw
             .bytes()
-            .all(|b| (0x20..=0x7e).contains(&b) && b != b'"' && b != b'\\')
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b'"' && b != b'\\')
 }
 
 /// One adapter conversation identity: `<adapter>:<scope>:<id>`.
@@ -296,7 +298,17 @@ mod tests {
         let discord = ConversationKey::new(Adapter::Discord, Scope::Channel, "c1").expect("key");
         let slack = ConversationKey::new(Adapter::Slack, Scope::Channel, "c1").expect("key");
         assert_ne!(discord.session_id(), slack.session_id());
-        assert_eq!(discord.session_id().len(), slack.session_id().len());
+        let discord_digest = discord
+            .session_id()
+            .strip_prefix("discord-channel-")
+            .expect("the discord prefix");
+        let slack_digest = slack
+            .session_id()
+            .strip_prefix("slack-channel-")
+            .expect("the slack prefix");
+        assert_eq!(discord_digest.len(), 32);
+        assert_eq!(slack_digest.len(), 32);
+        assert_ne!(discord_digest, slack_digest, "the key is in the digest");
     }
 
     #[test]

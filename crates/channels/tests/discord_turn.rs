@@ -302,9 +302,10 @@ fn classification_is_a_pure_function_of_the_frame() {
 
 #[test]
 fn the_raw_string_mapping_keeps_its_signature_and_shape() {
-    let frame: serde_json::Value = serde_json::from_str(&dm("m1", "own", "hi")).expect("frame");
-    let out = gateway::map_message_create(&frame, "own", "B0", None, false)
+    let envelope: serde_json::Value = serde_json::from_str(&dm("m1", "own", "hi")).expect("frame");
+    let frame = &envelope["d"];
+    let out = gateway::map_message_create(frame, "own", "B0", None, false)
         .expect("an owner dm is a message");
     assert_eq!(out, "owner message in discord:dm:d1");
-    assert!(gateway::map_message_create(&frame, "stranger", "B0", None, false).is_none());
+    assert!(gateway::map_message_create(frame, "stranger", "B0", None, false).is_none());
 }

@@ -392,23 +392,24 @@ echoed, and the transcript carries no trace of it.
 
 ---
 
-### G4. Twenty-six of eighty commands cannot be typed in a session
+### G4. Twenty-seven of eighty-one commands cannot be typed in a session
 
 **What Pi does.** Every built-in is typed in the session: the 24 in
 `BUILTIN_SLASH_COMMANDS` (`src/core/slash-commands.ts:19-44`), plus
 the extension, prompt and skill commands merged into one namespace
 with provenance.
 
-**What Wisp does.** The registry resolves **80 commands** in seven groups.
-As of 2026-12-27, **26 are `surface=argv`,
+**What Wisp does.** The registry resolves **81 commands** in seven groups.
+As of 2026-12-27, **27 are `surface=argv`,
 13 are `surface=argv+session`,
 41 are `surface=session`**. Doctor runs from the shell and within a
 session. Bare Wisp opens fullscreen in a terminal. The legacy `tui`
 spelling still resolves and is omitted from discovery.
-The 26 argv-only commands are `/plugin`, `/skills`, `/auth`,
-`/logout`, `/default`, `/models`, `/chat`, `/cmd`, `/eval`, `/events`, `/exec`,
-`/fleet`, `/goals`, `/list`, `/queue`, `/replay`, `/run`, `/serve`, `/steer`,
-`/version`, `/web`, `/worker`, `/worktree`, `/answer`, `/ui` and `/tui`.
+The 27 argv-only commands are `/plugin`, `/skills`, `/auth`,
+`/logout`, `/default`, `/models`, `/chat`, `/channels`, `/cmd`, `/eval`,
+`/events`, `/exec`, `/fleet`, `/goals`, `/list`, `/queue`, `/replay`, `/run`,
+`/serve`, `/steer`, `/version`, `/web`, `/worker`, `/worktree`, `/answer`,
+`/ui` and `/tui`.
 
 **Landed, first slice.** Every argv-only command now carries a
 **recorded decision** — why it cannot be typed in a session and where

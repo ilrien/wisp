@@ -229,6 +229,7 @@ fn spawn_exec(
     root: &Path,
     session_id: &str,
     line: &str,
+    demo: bool,
 ) -> Result<(Child, Receiver<FinalResult>), String> {
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot locate wisp: {error}"))?;
@@ -238,7 +239,7 @@ fn spawn_exec(
         .env("WISP_SESSION_ID", session_id)
         .args(["exec", "--format", "final-json", "--session-root"])
         .arg(root);
-    if host.demo {
+    if demo {
         command.arg("--demo");
     }
     command
@@ -263,7 +264,7 @@ fn spawn_exec(
 }
 
 fn spawn_turn(host: &Host, session_id: &str, root: &Path, prompt: &str) -> Result<Run, String> {
-    let (child, result) = spawn_exec(host, root, session_id, prompt)?;
+    let (child, result) = spawn_exec(host, root, session_id, prompt, host.demo)?;
     Ok(Run {
         child: Some(child),
         result,
@@ -1136,7 +1137,8 @@ fn run_control(
     line: &str,
     timeout: Duration,
 ) -> Result<ControlResult, ControlError> {
-    let (mut child, result) = spawn_exec(host, root, sid, line).map_err(ControlError::Failed)?;
+    let (mut child, result) =
+        spawn_exec(host, root, sid, line, false).map_err(ControlError::Failed)?;
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {

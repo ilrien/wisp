@@ -360,7 +360,11 @@ no lock, writes no segment, creates no directory.
 A turn runs as a child process: `wisp exec --format final-json --session-root
 <root> -- <prompt>` with the server's working directory as the child's
 working directory, `--demo` when the server was started with it, and
-`WISP_SESSION_ID=<sessionId>` in the environment. Each child has one active
+`WISP_SESSION_ID=<sessionId>` in the environment. The `compact` and `clear`
+controls run their slash line in the same child shape without `--demo`
+(`wisp exec --demo` accepts prompts only); with no provider available the
+control child writes a coverage ledger or the clear marker without a model
+call. Each child has one active
 run per session at a time; the monitor thread polls children every 50 ms and
 starts the next queued message when a run settles.
 

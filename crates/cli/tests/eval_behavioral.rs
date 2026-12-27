@@ -929,8 +929,12 @@ fn repeat_runs_in_fresh_sessions_and_fixed_history_is_setup_only() {
         "every repeat attempt gets a fresh session"
     );
 
+    let probe_result = results
+        .iter()
+        .find(|result| str_field(result, "name") == Some("probe"))
+        .expect("probe result");
     let probe_session =
-        str_field(&array_field(&results[0], "attempts")[0], "session").expect("probe session");
+        str_field(&array_field(probe_result, "attempts")[0], "session").expect("probe session");
     let events = session_events(&serve, probe_session);
     let turn_markers = events
         .iter()

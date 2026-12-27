@@ -39,6 +39,9 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// A clock the receiver reads the current time from, in Unix seconds.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// The log seam: one line at a time, never a credential value.
+pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// One parsed request head plus body.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -94,7 +97,7 @@ pub struct ReceiverConfig {
     pub bot_id: String,
     pub secret: String,
     pub sink: Arc<dyn SessionSink>,
-    pub log: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub log: Option<LogFn>,
     pub now: Option<Clock>,
 }
 

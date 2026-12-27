@@ -32,6 +32,24 @@ fn key_path() -> String {
     format!("{}/tests/data/loopback-key.pem", env!("CARGO_MANIFEST_DIR"))
 }
 
+fn mismatch_cert_path() -> String {
+    format!(
+        "{}/tests/data/mismatch-cert.pem",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+fn mismatch_key_path() -> String {
+    format!("{}/tests/data/mismatch-key.pem", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn roots_path() -> String {
+    format!(
+        "{}/tests/data/loopback-roots.pem",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
 struct Mock {
     base_url: String,
     request: mpsc::Receiver<String>,
@@ -1507,16 +1525,16 @@ fn gemini_model_id_is_validated_to_the_documented_charset_and_cap() {
 /// that stopped verifying would look identical: the success cases do
 /// not distinguish "verified the right name" from "accepted any name".
 ///
-/// One trusted root, three peers: the two names the cert claims, and
-/// one loopback address it does not. `127.0.0.2` is loopback and
-/// bindable, so it needs no second fixture - and because the two
-/// success cases run first on the same root in the same test, its
-/// refusal cannot be an unknown-authority failure wearing the wrong
-/// cause: the root demonstrably loaded, so only the name is left to
+/// One trusted roots file, three peers: the two names the loopback cert
+/// claims, and a trusted certificate whose SAN covers only the IP name.
+/// `127.0.0.2` is not bindable on macOS, so the wrong-name refusal uses
+/// a second self-signed fixture from the same roots file instead; the
+/// root demonstrably loaded for the success cases first, so the refusal
+/// cannot be an unknown-authority failure: only the name is left to
 /// reject.
 #[test]
 fn the_test_root_verifies_localhost_and_127_0_0_1_and_nothing_else() {
-    std::env::set_var("WISP_TLS_EXTRA_ROOTS", cert_path());
+    std::env::set_var("WISP_TLS_EXTRA_ROOTS", roots_path());
     let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"secure\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
     // The documented IP SAN.
@@ -1539,15 +1557,21 @@ fn the_test_root_verifies_localhost_and_127_0_0_1_and_nothing_else() {
     );
     assert_eq!(text_of(&chunks), "secure");
 
-    // Everything else in 127.0.0.0/8 is outside the SAN, and must be
-    // refused closed as `Transport` rather than served.
-    let (base_url, _rx) = serve_tls_on("127.0.0.2", sse_response(sse).to_vec());
+    // A trusted certificate whose SAN does not cover the requested name
+    // is outside the certificate and must be refused closed as
+    // `Transport` rather than served.
+    let (base_url, _rx) = serve_tls_with(
+        "localhost",
+        &mismatch_cert_path(),
+        &mismatch_key_path(),
+        sse_response(sse).to_vec(),
+    );
     let adapter =
         OpenAiAdapter::new(&ProviderConfig::new(&base_url, API_KEY, API_KEY)).expect("https binds");
     let (_, outcome) = collect(&adapter, &request());
     assert!(
         matches!(outcome, Err(ProviderError::Transport(_))),
-        "a loopback address outside the SAN is refused, got {outcome:?}"
+        "a trusted certificate without the requested name is refused, got {outcome:?}"
     );
 }
 
@@ -1556,7 +1580,7 @@ fn the_test_root_verifies_localhost_and_127_0_0_1_and_nothing_else() {
 /// the encrypted socket. The key/cert are test-only fixtures.
 #[test]
 fn https_loopback_streams_with_test_root() {
-    std::env::set_var("WISP_TLS_EXTRA_ROOTS", cert_path());
+    std::env::set_var("WISP_TLS_EXTRA_ROOTS", roots_path());
     let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"secure\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     let (base_url, request_rx) = serve_tls(sse_response(sse).to_vec());
     let adapter = OpenAiAdapter::new(&ProviderConfig::new(&base_url, API_KEY, "mock-model"))
@@ -1603,8 +1627,19 @@ fn serve_tls(response: Vec<u8>) -> (String, mpsc::Receiver<String>) {
 /// can drive the peer under a name the checked-in cert does or does
 /// not cover.
 fn serve_tls_on(host: &str, response: Vec<u8>) -> (String, mpsc::Receiver<String>) {
-    let cert_pem = std::fs::read(cert_path()).expect("test cert");
-    let key_pem = std::fs::read(key_path()).expect("test key");
+    serve_tls_with(host, &cert_path(), &key_path(), response)
+}
+
+/// As `serve_tls_on`, with explicit certificate and key fixtures so a
+/// test can present a trusted certificate for another SAN.
+fn serve_tls_with(
+    host: &str,
+    cert: &str,
+    key: &str,
+    response: Vec<u8>,
+) -> (String, mpsc::Receiver<String>) {
+    let cert_pem = std::fs::read(cert).expect("test cert");
+    let key_pem = std::fs::read(key).expect("test key");
     let certs: Vec<rustls::pki_types::CertificateDer> =
         rustls_pemfile::certs(&mut cert_pem.as_slice())
             .collect::<Result<_, _>>()

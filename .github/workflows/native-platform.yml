@@ -26,6 +26,7 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.97.1
           rustup target add wasm32-unknown-unknown --toolchain 1.97.1
+          rustup component add rust-src --toolchain 1.97.1
       - name: Install tmux (PTY smoke)
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y tmux
@@ -68,6 +69,7 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.97.1
           rustup target add wasm32-unknown-unknown --toolchain 1.97.1
+          rustup component add rust-src --toolchain 1.97.1
       - name: Provision GNU tools and tmux
         timeout-minutes: 10
         shell: bash

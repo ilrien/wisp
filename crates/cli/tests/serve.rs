@@ -1184,9 +1184,11 @@ fn session_lifecycle_over_loopback_http_create_stream_resume_compact_clear_end_r
         None,
     );
     assert_eq!(live_ended.status, 200);
-    let (_, live_controls) = parse_stream(&live_ended.body);
+    let (live_events, live_controls) = parse_stream(&live_ended.body);
     assert_eq!(live_controls, vec!["stream.ended".to_string()]);
-    assert!(live_ended.body.contains("hello again"));
+    assert!(live_events
+        .iter()
+        .any(|event| event.text.contains("hello again")));
 
     let created = expect_status(&api(&serve, "POST", "/eve/v1/session", None), 202);
     assert_eq!(str_field(&created, "sessionId"), Some("chat-1"));

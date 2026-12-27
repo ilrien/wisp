@@ -19,7 +19,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 static ENV_SERIAL: Mutex<()> = Mutex::new(());
 
 fn wisp() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_wisp"))
+    testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"))
 }
 
 fn scratch() -> PathBuf {

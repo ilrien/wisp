@@ -1,0 +1,114 @@
+name: Acceptance matrix
+
+# Manual operator-run beta exit-gate acceptance matrix. Builds the
+# packaged native archive and source install through dist/, then runs
+# the Install, Daily use, Unattended use, and Supported surface probe
+# suites from those installed binaries with offline loopback providers.
+# No paid or live provider call is made; live checks stay opt-in in
+# .github/workflows/live-provider.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo profile for the packaged artifact and source install
+        required: false
+        default: debug
+        type: choice
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    # Job bound must EXCEED the sum of this job's per-step bounds:
+    # 300 + 600 + 600 + 300 + 300 + 600 + 7200 + 300 + 300 = 10500s.
+    timeout-minutes: 190
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+        timeout-minutes: 5
+
+      - name: Provision declared toolchain
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.97.1
+          rustup target add wasm32-unknown-unknown --toolchain 1.97.1
+
+      - name: Install tmux (terminal suites)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y tmux
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        timeout-minutes: 5
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        timeout-minutes: 5
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock', 'crates/wasmguestfixture/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Fetch locked crates from crates.io
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/wasmguestfixture/Cargo.toml
+
+      - name: Run exit-gate acceptance matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${{ inputs.profile }}" = "release" ]; then
+            args+=(--release)
+          fi
+          timeout --kill-after=5s 7200s bash dist/acceptance.sh "${args[@]}" "$RUNNER_TEMP/wisp-acceptance"
+
+      - name: Upload acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: wisp-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wisp-acceptance/evidence
+          if-no-files-found: warn
+
+      - name: Publish acceptance summary
+        if: always()
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          summary="$RUNNER_TEMP/wisp-acceptance/evidence/summary.md"
+          if [ -f "$summary" ]; then
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "acceptance summary missing; inspect the step log and uploaded evidence" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

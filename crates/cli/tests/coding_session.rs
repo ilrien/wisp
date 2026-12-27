@@ -17,7 +17,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const WISP_BIN: &str = env!("CARGO_BIN_EXE_wisp");
+fn wisp_bin() -> PathBuf {
+    testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"))
+}
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 const SERVER_DEADLINE: Duration = Duration::from_secs(45);
@@ -66,7 +68,7 @@ fn final_json_distinguishes_partial_and_interrupted_provider_runs() {
         text_response("later complete answer"),
     ]);
     let command = |endpoint: &str| {
-        let mut command = Command::new(WISP_BIN);
+        let mut command = Command::new(wisp_bin());
         command
             .current_dir(root)
             .args(args)
@@ -193,7 +195,7 @@ fn final_json_distinguishes_partial_and_interrupted_provider_runs() {
     assert_eq!(resumed_usage.get("total_tokens"), Some(&JVal::Int(7)));
     server.join().unwrap().unwrap();
 
-    let usage = Command::new(WISP_BIN)
+    let usage = Command::new(wisp_bin())
         .arg("usage")
         .arg(&journal)
         .current_dir(root)
@@ -241,7 +243,7 @@ fn loopback_final_json_command(
     extra: &[&str],
     prompt: &str,
 ) -> Command {
-    let mut command = Command::new(WISP_BIN);
+    let mut command = Command::new(wisp_bin());
     command
         .current_dir(root)
         .arg("exec")
@@ -558,13 +560,18 @@ fn sigint_cancels_a_blocking_plugin_tool_kills_its_group_and_releases_the_sessio
 
 #[test]
 fn coding_loadout_drives_edit_verification_replay_and_resume() {
+    if let Some(binary) = testsupport::binaries::acceptance_binary() {
+        ensure_loadout_binaries();
+        coding_journey(&binary);
+        return;
+    }
     let installed: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
         .into_iter()
         .filter_map(std::env::var_os)
         .collect();
     if installed.is_empty() {
         ensure_loadout_binaries();
-        coding_journey(Path::new(WISP_BIN));
+        coding_journey(&wisp_bin());
     } else {
         for binary in installed {
             coding_journey(Path::new(&binary));
@@ -596,7 +603,7 @@ fn a_direct_edit_is_recoverable_after_reopen_without_touching_the_index() {
     git(&["add", "note.txt"]);
     let index = fs::read(project.join(".git/index")).unwrap();
     let run = |line: &str| {
-        let output = Command::new(WISP_BIN)
+        let output = Command::new(wisp_bin())
             .current_dir(project)
             .env_clear()
             .env("HOME", &home)
@@ -655,7 +662,7 @@ fn selective_recovery_chooses_among_recorded_edits_and_keeps_later_work() {
     git(&["add", "note.txt"]);
     let index = fs::read(project.join(".git/index")).unwrap();
     let attempt = |line: &str| {
-        Command::new(WISP_BIN)
+        Command::new(wisp_bin())
             .current_dir(project)
             .env_clear()
             .env("HOME", &home)
@@ -2022,9 +2029,18 @@ fn newest_mtime(dir: &Path) -> Option<std::time::SystemTime> {
 }
 
 fn ensure_loadout_binaries() {
-    let profile_dir = Path::new(WISP_BIN)
-        .parent()
-        .expect("wisp executable profile directory");
+    let binary = wisp_bin();
+    let profile_dir = binary.parent().expect("wisp executable profile directory");
+    if binary != Path::new(env!("CARGO_BIN_EXE_wisp")) {
+        for name in ["wisp-fs", "wisp-bash", "wisp-git"] {
+            assert!(
+                profile_dir.join(name).is_file(),
+                "packaged loadout member missing beside {}: {name}",
+                binary.display()
+            );
+        }
+        return;
+    }
     let target_dir = profile_dir.parent().expect("Cargo target directory");
     // Rebuilt when a plugin source is newer than the binary, never
     // "the file exists, skip": a stale binary from an earlier revision
@@ -2284,7 +2300,7 @@ fn run_wisp(
     args: &[&str],
 ) -> Output {
     run_wisp_at(
-        Path::new(WISP_BIN),
+        &wisp_bin(),
         project,
         home,
         credentials,

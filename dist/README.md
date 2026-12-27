@@ -17,6 +17,25 @@ Packaging uses Python 3 to read Cargo build messages. Smoke uses
 `tmux` to run both installed layouts through first connection, model
 selection, and an approved edit at 44×16 and 80×24.
 
+## Exit-gate acceptance matrix
+
+`dist/acceptance.sh [--release] <work-dir>` is the operator-runnable
+acceptance matrix for the four beta exit gates (`Install`, `Daily use`,
+`Unattended use`, `Supported surface`). It builds the native archive
+with `dist/package.sh`, extracts it, installs the source channel with
+`dist/install-local.sh`, then runs the gate probes as suites from those
+installed binaries using only offline loopback providers. It prints a
+per-gate PASS/FAIL summary and writes `summary.md`, `results.tsv` and
+per-suite logs under `<work-dir>/evidence`.
+
+The same matrix is available as the manual `workflow_dispatch` action
+`.github/workflows/acceptance.yml`. It needs the locked crates fetched
+first, like the other gates, plus `tmux` and util-linux `script(1)`.
+Live and paid provider checks remain separate and opt-in in
+`.github/workflows/live-provider.yml`; the acceptance matrix refuses to
+run when `WISP_LIVE_TEST` is set.
+
+
 Output:
 
 - `wisp-<version>-<target>.tar.gz` — `bin/wisp` and its three companions

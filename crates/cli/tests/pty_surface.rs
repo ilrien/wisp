@@ -37,6 +37,35 @@ const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(20);
 /// status.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The packaged executable an acceptance run selected, if any.
+fn acceptance_binary() -> Option<String> {
+    std::env::var("WISP_ACCEPTANCE_BIN")
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+/// The binary a single-surface case drives.
+fn wisp_binary() -> String {
+    acceptance_binary().unwrap_or_else(|| env!("CARGO_BIN_EXE_wisp").to_string())
+}
+
+/// The binaries a journey case loops over: the acceptance selection when
+/// one is set, otherwise the smoke layouts, otherwise the Cargo-built
+/// binary.
+fn installed_binaries() -> Vec<String> {
+    if let Some(binary) = acceptance_binary() {
+        return vec![binary];
+    }
+    let mut binaries: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .collect();
+    if binaries.is_empty() {
+        binaries.push(env!("CARGO_BIN_EXE_wisp").into());
+    }
+    binaries
+}
+
 /// The key a masked-prompt case types. It is a canary, not a
 /// credential: the case asserts that this text never reaches the
 /// screen, and a real key would have no business being typed here.
@@ -591,7 +620,7 @@ fn the_prompt_loop_answers_on_a_real_terminal_and_leaves_cleanly() {
     let run = run_surface(
         "open",
         &scratch("open"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("!printf hello"),
@@ -633,7 +662,7 @@ fn slash_quit_leaves_the_loop_with_status_zero() {
     let run = run_surface(
         "quit",
         &scratch("quit"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("/quit"),
@@ -670,7 +699,7 @@ fn tab_completes_a_partial_slash_command_on_a_real_terminal() {
     let run = run_surface(
         "tab",
         &scratch("tab"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("/mod"),
@@ -703,7 +732,7 @@ fn typing_a_slash_command_shows_options_without_tab() {
     let run = run_surface(
         "opts",
         &scratch("opts"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[Step::Type("/mo")],
             env: &[],
@@ -743,7 +772,7 @@ fn the_mention_picker_never_offers_a_secret_shaped_file() {
     let run = run_surface(
         "mention-secret",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[Step::Type("@")],
             env: &[],
@@ -782,7 +811,7 @@ fn typing_a_mention_offers_the_projects_files() {
     let run = run_surface(
         "mention",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[Step::Type("@src/ma")],
             env: &[],
@@ -853,7 +882,7 @@ fn narrow_mention_picker_batches_git_ignore_checks_into_one_git_call() {
     let run = run_sized_surface(
         "mention-batch",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         "",
         "Enter to send",
         (44, 16),
@@ -908,7 +937,7 @@ fn the_word_motions_work_on_a_real_terminal() {
     let run = run_surface(
         "wordmove",
         &scratch("wordmove"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("alpha beta gamma"),
@@ -939,7 +968,7 @@ fn the_word_kills_work_on_a_real_terminal() {
     let run = run_surface(
         "wordkill",
         &scratch("wordkill"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("alpha beta gamma"),
@@ -973,7 +1002,7 @@ fn typing_a_command_argument_shows_its_choices() {
     let run = run_surface(
         "argopts",
         &scratch("argopts"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[Step::Type("/policy ")],
             env: &[],
@@ -1008,7 +1037,7 @@ fn the_command_menu_still_titles_itself_commands() {
     let run = run_surface(
         "cmdopts",
         &scratch("cmdopts"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[Step::Type("/po")],
             env: &[],
@@ -1037,7 +1066,7 @@ fn startup_board_and_pretty_boards_render_on_a_real_terminal() {
     let run = run_surface(
         "board",
         &scratch("board"),
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("/status"),
@@ -1081,7 +1110,7 @@ fn in_chat_login_masks_the_key_and_ctrl_c_aborts() {
     let run = run_surface(
         "login",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("/login minimax"),
@@ -1132,7 +1161,7 @@ fn a_failed_in_chat_login_fails_the_run() {
     let run = run_surface(
         "login-failed",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("/login openai"),
@@ -1191,7 +1220,7 @@ fn a_ctrl_c_in_the_login_transition_aborts_the_login_and_keeps_the_session() {
     let run = run_surface(
         "transition",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("/login minimax"),
@@ -1253,7 +1282,7 @@ fn the_masked_key_prompt_never_echoes_the_key() {
     let run = run_surface(
         "masked",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("/login minimax"),
@@ -1305,7 +1334,7 @@ fn up_arrow_recalls_history_and_the_history_file_is_owner_only() {
     let run = run_surface(
         "hist",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         Case {
             script: &[
                 Step::Type("!printf hello"),
@@ -1382,7 +1411,7 @@ esac
     let run = run_surface_command(
         "fullscreen-editor",
         &dir,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         "tui",
         "Enter to send",
         Case {
@@ -1425,16 +1454,8 @@ esac
 #[cfg(all(unix, feature = "tui"))]
 #[test]
 fn bare_wisp_asks_again_for_a_changed_shell_command() {
-    let installed: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .collect();
-    if installed.is_empty() {
-        first_approval_journey(env!("CARGO_BIN_EXE_wisp"));
-    } else {
-        for binary in installed {
-            first_approval_journey(&binary);
-        }
+    for binary in installed_binaries() {
+        first_approval_journey(&binary);
     }
 }
 
@@ -1565,7 +1586,7 @@ fn bare_wisp_file_completion_accepts_a_shorthand_match() {
     let run = run_surface_command(
         "file-search",
         root,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         "",
         "Enter to send",
         Case {
@@ -1607,7 +1628,7 @@ fn bare_wisp_model_picker_uses_all_words_and_switches_the_highlighted_row() {
     let run = run_surface_command(
         "model-search",
         root,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         "",
         "Enter to send",
         Case {
@@ -1741,7 +1762,7 @@ fn bare_wisp_resolves_an_ambiguous_start_inside_the_model_picker() {
     let run = run_surface_command(
         "provider-choice",
         root,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         "",
         "search models",
         Case {
@@ -1793,13 +1814,7 @@ fn bare_wisp_recovers_from_provider_failures_without_losing_the_draft() {
 
     const OLD_KEY: &str = "fixture-expired-key";
     const NEW_KEY: &str = "fixture-replacement-key";
-    let mut binaries: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .collect();
-    if binaries.is_empty() {
-        binaries.push(env!("CARGO_BIN_EXE_wisp").into());
-    }
+    let binaries = installed_binaries();
     for binary in binaries {
         for scenario in [
             "offline-catalog",
@@ -2107,7 +2122,7 @@ fn bare_wisp_cancels_a_repository_search_and_accepts_the_next_query() {
     let run = run_sized_surface(
         "search-cancel",
         root,
-        env!("CARGO_BIN_EXE_wisp"),
+        &wisp_binary(),
         "",
         "Enter to send",
         (44, 16),
@@ -2135,13 +2150,7 @@ fn bare_wisp_cancels_a_repository_search_and_accepts_the_next_query() {
 #[cfg(all(unix, feature = "tui"))]
 #[test]
 fn bare_wisp_connects_a_fresh_profile_and_approves_a_model_edit() {
-    let mut binaries: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .collect();
-    if binaries.is_empty() {
-        binaries.push(env!("CARGO_BIN_EXE_wisp").into());
-    }
+    let binaries = installed_binaries();
     for binary in binaries {
         for size in [(44, 16), (80, 24)] {
             fresh_profile_edit(&binary, size);
@@ -2570,13 +2579,7 @@ fn fresh_profile_edit(binary: &str, size: (u16, u16)) {
 #[cfg(all(unix, feature = "tui"))]
 #[test]
 fn masked_first_use_types_the_key_behind_bullets_and_chats() {
-    let mut binaries: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .collect();
-    if binaries.is_empty() {
-        binaries.push(env!("CARGO_BIN_EXE_wisp").into());
-    }
+    let binaries = installed_binaries();
     for binary in binaries {
         for size in [(44, 16), (80, 24)] {
             masked_first_use(&binary, size);
@@ -2751,13 +2754,7 @@ fn masked_first_use(binary: &str, size: (u16, u16)) {
 #[cfg(all(unix, feature = "tui"))]
 #[test]
 fn oauth_first_use_logs_in_via_device_flow_and_chats_with_the_grant() {
-    let mut binaries: Vec<_> = ["WISP_SMOKE_NATIVE_BIN", "WISP_SMOKE_SOURCE_BIN"]
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .collect();
-    if binaries.is_empty() {
-        binaries.push(env!("CARGO_BIN_EXE_wisp").into());
-    }
+    let binaries = installed_binaries();
     for binary in binaries {
         for size in [(44, 16), (80, 24)] {
             oauth_first_use(&binary, size);

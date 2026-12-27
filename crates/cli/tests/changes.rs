@@ -15,7 +15,9 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 fn changes(project: &Path, session: &Path, query: &str) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wisp"));
+    let mut command = Command::new(testsupport::binaries::probe_binary(env!(
+        "CARGO_BIN_EXE_wisp"
+    )));
     command
         .current_dir(project)
         .env_clear()
@@ -53,7 +55,9 @@ fn answer(project: &Path, session: &Path, query: &str) -> String {
 }
 
 fn wisp(project: &Path, home: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wisp"));
+    let mut command = Command::new(testsupport::binaries::probe_binary(env!(
+        "CARGO_BIN_EXE_wisp"
+    )));
     command
         .current_dir(project)
         .env_clear()

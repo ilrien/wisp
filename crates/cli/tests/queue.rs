@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn wisp() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_wisp"))
+    testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"))
 }
 
 fn chat() -> SessionId {
@@ -914,7 +914,7 @@ fn sigint_settles_the_inflight_item_unknown_then_a_later_run_resumes_pending_ite
 /// The `fs/write` call in the fault fixture needs the shipped `wisp-fs`
 /// companion, the same preflight the production loadout runs.
 fn ensure_wisp_fs() {
-    let profile_dir = PathBuf::from(env!("CARGO_BIN_EXE_wisp"))
+    let profile_dir = testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"))
         .parent()
         .expect("wisp executable profile directory")
         .to_path_buf();

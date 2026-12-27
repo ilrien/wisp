@@ -24,7 +24,7 @@ fn session_root(dir: &Path) -> std::path::PathBuf {
 }
 
 fn wisp(dir: &Path, creds: &Path, args: &[&str], env: &[(&str, String)]) -> Output {
-    let exe = env!("CARGO_BIN_EXE_wisp");
+    let exe = testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"));
     let mut command = Command::new(exe);
     command
         .args(args)

@@ -14,6 +14,10 @@
 set -euo pipefail
 
 wisp_bin="${1:-target/debug/wisp}"
+TMUX_BIN="${WISP_TMUX_BIN:-}"
+if [ -z "$TMUX_BIN" ]; then
+    TMUX_BIN="$(command -v tmux 2>/dev/null || true)"
+fi
 if [ -z "$TMUX_BIN" ] || [ ! -x "$TMUX_BIN" ]; then
   # Not a pass: the script exists to prove a real terminal survives the
   # resize gauntlet, and walking zero sizes proves nothing. Skipping it
@@ -63,11 +67,6 @@ tmux_socket="${WISP_TMUX_SOCKET:-wisp-resize-$$}"
 # exited 2 while the binary sat at /usr/bin/tmux. The parity captures
 # are the evidence a TUI change is reviewed against, so this made the
 # documented capture workflow unrunnable off one machine.
-TMUX_BIN="${WISP_TMUX_BIN:-}"
-if [ -z "$TMUX_BIN" ]; then
-    TMUX_BIN="$(command -v tmux 2>/dev/null || true)"
-fi
-
 tmux() { "$TMUX_BIN" -L "$tmux_socket" "$@"; }
 # kill-server normally unlinks the socket, but a server that died on its own
 # (this script deliberately resizes it down to 1x1) can leave the file behind;

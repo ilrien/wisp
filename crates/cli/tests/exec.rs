@@ -35,7 +35,7 @@ fn wisp() -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 fn run(dir: &std::path::Path, creds: &std::path::Path, args: &[&str]) -> std::process::Output {
-    let exe = env!("CARGO_BIN_EXE_wisp");
+    let exe = testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"));
     Command::new(exe)
         .arg("exec")
         .args(args)
@@ -90,7 +90,7 @@ fn run_with_denied_tools(
     denied: &str,
     args: &[&str],
 ) -> std::process::Output {
-    let exe = env!("CARGO_BIN_EXE_wisp");
+    let exe = testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"));
     let config = dir.join("deny-config");
     std::fs::write(&config, format!("policy.deny_tools = {denied}\n")).expect("fixture writes");
     #[cfg(unix)]
@@ -117,7 +117,7 @@ fn run_other(
     creds: &std::path::Path,
     args: &[&str],
 ) -> std::process::Output {
-    let exe = env!("CARGO_BIN_EXE_wisp");
+    let exe = testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"));
     Command::new(exe)
         .args(args)
         .current_dir(dir)
@@ -315,39 +315,39 @@ fn exec_sigint_stops_a_running_shell_and_releases_the_session() {
 
     let (dir, creds) = wisp();
     let root = dir.join("interrupted");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wisp"))
-        .current_dir(&dir)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("HOME", &dir)
-        .env(
-            "RUSTUP_HOME",
-            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
-                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
-            }),
-        )
-        .env(
-            "CARGO_HOME",
-            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
-                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
-            }),
-        )
-        .env("WISP_CONFIG_FILE", dir.join("config"))
-        .env("WISP_PROJECT_CONFIG_FILE", dir.join("project-config"))
-        .env("WISP_CREDENTIALS_FILE", &creds)
-        .args([
-            "exec",
-            "--format",
-            "final-json",
-            "--session-root",
-            root.to_str().unwrap(),
-            "--",
-            r#"!trap '' INT TERM; echo "$$" > shell-pid; while :; do sleep 1; done"#,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Command::new(testsupport::binaries::probe_binary(env!(
+        "CARGO_BIN_EXE_wisp"
+    )))
+    .current_dir(&dir)
+    .env_clear()
+    .env("PATH", std::env::var_os("PATH").unwrap())
+    .env("HOME", &dir)
+    .env(
+        "RUSTUP_HOME",
+        std::env::var("RUSTUP_HOME")
+            .unwrap_or_else(|_| format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())),
+    )
+    .env(
+        "CARGO_HOME",
+        std::env::var("CARGO_HOME")
+            .unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())),
+    )
+    .env("WISP_CONFIG_FILE", dir.join("config"))
+    .env("WISP_PROJECT_CONFIG_FILE", dir.join("project-config"))
+    .env("WISP_CREDENTIALS_FILE", &creds)
+    .args([
+        "exec",
+        "--format",
+        "final-json",
+        "--session-root",
+        root.to_str().unwrap(),
+        "--",
+        r#"!trap '' INT TERM; echo "$$" > shell-pid; while :; do sleep 1; done"#,
+    ])
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let shell_pid = loop {
         if let Ok(pid) = std::fs::read_to_string(dir.join("shell-pid")) {
@@ -1039,32 +1039,34 @@ fn capped_exec_checks_the_physical_virtual_route_before_sending() {
     .unwrap();
 
     let command = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_wisp"))
-            .args(args)
-            .current_dir(dir)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", dir)
-            .env(
-                "RUSTUP_HOME",
-                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
-                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
-                }),
-            )
-            .env(
-                "CARGO_HOME",
-                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
-                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
-                }),
-            )
-            .env("WISP_CONFIG_FILE", &config)
-            .env("WISP_CREDENTIALS_FILE", dir.join("credentials.env"))
-            .env("WISP_PROVIDER_BPRICE_API_KEY", "fixture")
-            .env("WISP_PROVIDER_BPRICE_BASE_URL", &priced_url)
-            .env("WISP_PROVIDER_BUNPRICED_API_KEY", "fixture")
-            .env("WISP_PROVIDER_BUNPRICED_BASE_URL", &unpriced_url)
-            .output()
-            .unwrap()
+        Command::new(testsupport::binaries::probe_binary(env!(
+            "CARGO_BIN_EXE_wisp"
+        )))
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env("WISP_CONFIG_FILE", &config)
+        .env("WISP_CREDENTIALS_FILE", dir.join("credentials.env"))
+        .env("WISP_PROVIDER_BPRICE_API_KEY", "fixture")
+        .env("WISP_PROVIDER_BPRICE_BASE_URL", &priced_url)
+        .env("WISP_PROVIDER_BUNPRICED_API_KEY", "fixture")
+        .env("WISP_PROVIDER_BUNPRICED_BASE_URL", &unpriced_url)
+        .output()
+        .unwrap()
     };
     let session = ".wisp-chat";
     std::fs::create_dir(dir.join(session)).unwrap();
@@ -1232,41 +1234,43 @@ fn exec_budget_limits_refuse_unbounded_or_unpriced_routes_before_connecting() {
             format!(r#"{{"ids":["{model}"]}}"#),
         )
         .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_wisp"))
-            .args([
-                "exec",
-                "session",
-                flag,
-                cap,
-                "--format",
-                "json",
-                "--",
-                "synthetic",
-            ])
-            .current_dir(dir)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", dir)
-            .env(
-                "RUSTUP_HOME",
-                std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
-                    format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
-                }),
-            )
-            .env(
-                "CARGO_HOME",
-                std::env::var("CARGO_HOME").unwrap_or_else(|_| {
-                    format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
-                }),
-            )
-            .env("WISP_CREDENTIALS_FILE", dir.join("credentials.env"))
-            .env("WISP_PROVIDER_BUDGET_FIXTURE_API_KEY", "fixture-key")
-            .env(
-                "WISP_PROVIDER_BUDGET_FIXTURE_BASE_URL",
-                format!("http://{}/v1", listener.local_addr().unwrap()),
-            )
-            .output()
-            .unwrap();
+        let output = Command::new(testsupport::binaries::probe_binary(env!(
+            "CARGO_BIN_EXE_wisp"
+        )))
+        .args([
+            "exec",
+            "session",
+            flag,
+            cap,
+            "--format",
+            "json",
+            "--",
+            "synthetic",
+        ])
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir)
+        .env(
+            "RUSTUP_HOME",
+            std::env::var("RUSTUP_HOME").unwrap_or_else(|_| {
+                format!("{}/.rustup", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env(
+            "CARGO_HOME",
+            std::env::var("CARGO_HOME").unwrap_or_else(|_| {
+                format!("{}/.cargo", std::env::var("HOME").unwrap_or_default())
+            }),
+        )
+        .env("WISP_CREDENTIALS_FILE", dir.join("credentials.env"))
+        .env("WISP_PROVIDER_BUDGET_FIXTURE_API_KEY", "fixture-key")
+        .env(
+            "WISP_PROVIDER_BUDGET_FIXTURE_BASE_URL",
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+        )
+        .output()
+        .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains(reason), "{stderr}");
@@ -1309,7 +1313,9 @@ fn exec_strict_paid_cap_refuses_budget_images_and_plan_identity_before_connectin
     .unwrap();
     std::fs::write(dir.join("pic.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     let command = |args: &[&str], envs: &[(&str, &str)]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wisp"));
+        let mut command = Command::new(testsupport::binaries::probe_binary(env!(
+            "CARGO_BIN_EXE_wisp"
+        )));
         command
             .args(args)
             .current_dir(dir)
@@ -1953,12 +1959,14 @@ fn invalid_or_misconfigured_output_schema_refuses_before_any_session_root() {
         ),
     ];
     for (args, needle) in cases {
-        let output = Command::new(env!("CARGO_BIN_EXE_wisp"))
-            .args(&args)
-            .current_dir(&dir)
-            .env("WISP_CREDENTIALS_FILE", &creds)
-            .output()
-            .expect("wisp runs");
+        let output = Command::new(testsupport::binaries::probe_binary(env!(
+            "CARGO_BIN_EXE_wisp"
+        )))
+        .args(&args)
+        .current_dir(&dir)
+        .env("WISP_CREDENTIALS_FILE", &creds)
+        .output()
+        .expect("wisp runs");
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "stdout stays empty: {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);

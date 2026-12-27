@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn wisp() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_wisp"))
+    testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"))
 }
 
 fn scratch(tag: &str) -> PathBuf {

@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 fn wisp() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_wisp"))
+    testsupport::binaries::probe_binary(env!("CARGO_BIN_EXE_wisp"))
 }
 
 fn session_phases(root: &Path) -> Vec<SessionPhase> {

@@ -54,6 +54,20 @@ timeout --kill-after=5s 4200s bash scripts/test-gates.sh
 Use `gtimeout` for the outer command on macOS. Scripts resolve their own workspace
 root, independent of the caller's working directory.
 
+The beta exit-gate acceptance matrix builds both packaged install layouts and
+runs the Install, Daily use, Unattended use, and Supported surface probe
+suites from those installed binaries with offline loopback providers only:
+
+```sh
+bash dist/acceptance.sh /tmp/wisp-acceptance
+```
+
+It prints a per-gate PASS/FAIL summary and leaves logs under
+`/tmp/wisp-acceptance/evidence`. The manual `workflow_dispatch` workflow
+`.github/workflows/acceptance.yml` runs the same matrix; see
+[local packaging](../dist/README.md#exit-gate-acceptance-matrix). Live and
+paid provider checks remain separate in `.github/workflows/live-provider.yml`.
+
 ## Installed binary
 
 Run `cargo r --locked --offline` from the checkout to start Wisp's local browser companion. It prints a unique loopback URL with a private token and opens it via

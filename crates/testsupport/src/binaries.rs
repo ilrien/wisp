@@ -34,6 +34,25 @@ pub fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The packaged binary an acceptance run selected through
+/// `WISP_ACCEPTANCE_BIN`, when the variable names a non-empty path.
+///
+/// The acceptance matrix points every installed-layout probe at the
+/// extracted archive or source-install binary this way; ordinary
+/// workspace test runs leave it unset and keep the Cargo-built binary.
+pub fn acceptance_binary() -> Option<PathBuf> {
+    std::env::var_os("WISP_ACCEPTANCE_BIN")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The binary an end-to-end probe should drive: the packaged layout
+/// selected by `WISP_ACCEPTANCE_BIN`, or the caller's Cargo-built
+/// fallback when no acceptance layout is selected.
+pub fn probe_binary(fallback: &str) -> PathBuf {
+    acceptance_binary().unwrap_or_else(|| PathBuf::from(fallback))
+}
+
 /// Directory holding the test binary, i.e. `target/<profile>/deps`.
 fn profile_dir() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable path");

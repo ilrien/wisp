@@ -32,12 +32,14 @@ fn scratch() -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 fn wisp(dir: &std::path::Path, creds: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_wisp"))
-        .args(args)
-        .current_dir(dir)
-        .env("WISP_CREDENTIALS_FILE", creds)
-        .output()
-        .expect("wisp runs")
+    Command::new(testsupport::binaries::probe_binary(env!(
+        "CARGO_BIN_EXE_wisp"
+    )))
+    .args(args)
+    .current_dir(dir)
+    .env("WISP_CREDENTIALS_FILE", creds)
+    .output()
+    .expect("wisp runs")
 }
 
 #[test]

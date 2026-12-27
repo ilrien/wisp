@@ -28,7 +28,7 @@ jobs:
   acceptance:
     runs-on: ubuntu-24.04
     # Job bound must EXCEED the sum of this job's per-step bounds:
-    # 300 + 600 + 600 + 300 + 300 + 600 + 7200 + 300 + 300 = 10500s.
+    # 300 + 600 + 300 + 600 + 300 + 300 + 600 + 7200 + 300 + 300 = 10800s.
     timeout-minutes: 190
     steps:
       - name: Check out sources
@@ -53,6 +53,15 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y tmux
+
+      - name: Prepare runner sandbox and git identity
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo git config --system user.email "ci@wisp.invalid"
+          sudo git config --system user.name "Wisp CI"
 
       - name: Cache cargo target
         uses: actions/cache@v4

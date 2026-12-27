@@ -31,9 +31,12 @@ per-suite logs under `<work-dir>/evidence`.
 The same matrix is available as the manual `workflow_dispatch` action
 `.github/workflows/acceptance.yml`. It needs the locked crates fetched
 first, like the other gates, plus `tmux` and util-linux `script(1)`.
-Live and paid provider checks remain separate and opt-in in
-`.github/workflows/live-provider.yml`; the acceptance matrix refuses to
-run when `WISP_LIVE_TEST` is set.
+On Ubuntu 24.04 the workspace-sandbox probes also need unprivileged
+user namespaces (`sudo sysctl -w
+kernel.apparmor_restrict_unprivileged_userns=0`), the same preparation
+the workspace gates use. Live and paid provider checks remain separate
+and opt-in in `.github/workflows/live-provider.yml`; the acceptance
+matrix refuses to run when `WISP_LIVE_TEST` is set.
 
 
 Output:

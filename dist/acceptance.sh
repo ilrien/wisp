@@ -59,6 +59,12 @@ if [[ -n "${WISP_LIVE_TEST:-}" ]]; then
   echo "acceptance: WISP_LIVE_TEST is set; this matrix is offline-only and refuses to run live checks" >&2
   exit 2
 fi
+if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
+  [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == 1 ]]; then
+  echo "acceptance: warning: kernel.apparmor_restrict_unprivileged_userns=1;" >&2
+  echo "acceptance: workspace-sandbox probes need unprivileged user namespaces" >&2
+  echo "acceptance: (Ubuntu 24.04: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)" >&2
+fi
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 TARGET="$(rustc -vV | sed -n 's/^host: //p')"

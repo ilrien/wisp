@@ -205,12 +205,27 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
     },
     ArgvCommand {
         name: "eval",
-        verbs: &[ArgvVerb {
-            name: "run",
-            flags: &[],
-            positionals: &[],
-            values: &[],
-        }],
+        verbs: &[
+            ArgvVerb {
+                name: "run",
+                flags: &[],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "behavior",
+                flags: &[
+                    "--json",
+                    "--junit",
+                    "--max-concurrency",
+                    "--repeat",
+                    "--token",
+                    "--url",
+                ],
+                positionals: &[],
+                values: &[],
+            },
+        ],
         flags: &[],
         positionals: &[],
         values: &[],

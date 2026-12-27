@@ -90,9 +90,12 @@ so values may contain colons freely).
 
 The runner evaluates every check against the **checked segment**: the session
 stream events with sequence greater than the cursor recorded after history
-setup, produced by the case's `send` up to and including the turn marker (or
-terminal session phase) that settles it. History turns are setup and never
-enter the checked segment.
+setup, produced by the case's `send` up to and including the terminal session
+phase (`eve/session-phase-v0` `DONE` or `FAILED`) that settles it. History
+turns are setup and never enter the checked segment. A turn marker does not
+settle a send: one send can journal several (the opening model round, a tool
+dispatch, a follow-up round), and the terminal session phase is written after
+all of them finish.
 
 Stream facts are the NDJSON lines of `GET /eve/v1/session/:id/stream`
 (`docs/design/session-http-api-v0.md`); lines without
@@ -118,10 +121,12 @@ Semantics pinned by that table:
   first payload line). Stub returns appear here exactly as real tool returns
   do.
 - **`turns` counts loop turn markers**, the same unit as the fixture layer's
-  `Counts.turns`: one marker per model round. A single `send` whose model
-  calls a tool and then answers in a follow-up round journals two markers, so
-  `turns: 2` for that case; a demo echo turn journals one. A tool denial
-  journals nothing and still ends its round.
+  `Counts.turns`: one marker per committed loop run. A demo echo send journals
+  one marker. A send whose model calls a tool journals additional markers for
+  the tool dispatch and the follow-up round, so `turns` is a structural
+  journal count, not a count of user messages; a case asserting a tool-using
+  send should pin the tool and text checks rather than assume a user-turn
+  count.
 - **`outcome` is the last turn marker's outcome word**, not a session phase
   word. A failed provider stream journals a `failed` marker; a cancellation
   journals `cancelled`; output-cap closure journals `output-bound`; a quota
@@ -235,10 +240,10 @@ Rules and bounds:
   (sibling-session project roots only; a direct-journal project root answers
   `409 session_create_unsupported`, which is exit `2`); install stubs if any;
   replay history; send `send`; poll the bounded stream
-  `GET /eve/v1/session/:id/stream?after=<cursor>&follow=false` until a turn
-  marker (or terminal session phase) settles each send, bounded at 60 seconds
-  per turn. A timeout, unexpected HTTP error, or malformed stream line is a
-  connection/stream error (exit `2`), never an assertion verdict.
+  `GET /eve/v1/session/:id/stream?after=<cursor>&follow=false` until the
+  send's terminal session phase (`DONE` or `FAILED`) settles it, bounded at 60
+  seconds per turn. A timeout, unexpected HTTP error, or malformed stream line
+  is a connection/stream error (exit `2`), never an assertion verdict.
 - The runner never retires or deletes sessions; the journal stays the record
   (the server's `end` is not called).
 - `--repeat <n>` (1..=100, default 1) runs every case `n` times, each attempt

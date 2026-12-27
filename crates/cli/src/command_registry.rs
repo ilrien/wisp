@@ -94,7 +94,7 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
     ),
     (
         CommandId::Eval,
-        "an eval drives its own sessions: run `wisp eval run` at a shell",
+        "an eval drives its own sessions: run `wisp eval run` or `wisp eval behavior` at a shell",
     ),
     (
         CommandId::Events,
@@ -1429,8 +1429,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
             &[],
             CommandCategory::Session,
             CommandSurface::Argv,
-            "replay recorded eval fixtures",
-            "wisp eval run <fixtures-dir>",
+            "replay recorded eval fixtures, or run behavioral cases against a loopback server",
+            "wisp eval run <fixtures-dir> | wisp eval behavior <cases-dir> --url <url> [--token <token>] [--repeat <n>] [--max-concurrency <n>] [--json] [--junit <path>]",
         ),
         spec(
             CommandId::Goals,

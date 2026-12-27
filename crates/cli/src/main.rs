@@ -24,6 +24,7 @@ mod complete;
 mod context;
 mod diagnostics;
 mod doctor;
+mod eval_cli;
 mod events;
 mod export_html;
 mod export_md;
@@ -151,6 +152,7 @@ fn usage() -> ! {
     eprintln!("       wisp list <session-segments-dir>");
     eprintln!("       wisp resume --headless <session-root> <session-id>");
     eprintln!("       wisp eval run <fixtures-dir>");
+    eprintln!("       {}", eval_cli::USAGE_LINE);
     eprintln!("       wisp mcp probe [--call <tool> [--args <json>]] -- <binary> [args...]");
     eprintln!(
         "       wisp share keygen|export|verify|import|trust-add|trust-list|trust-remove ..."
@@ -787,11 +789,18 @@ fn main() {
             );
         }
         CommandId::Eval => {
-            let (verb, dir, extra) = (args.next(), args.next(), args.next());
-            let (Some("run"), Some(dir), None) = (verb.as_deref(), dir, extra) else {
-                usage();
-            };
-            run_eval(&argv_path(dir, "eval", "wisp eval run <fixtures-dir>"));
+            let verb = args.next();
+            match verb.as_deref() {
+                Some("run") => {
+                    let (dir, extra) = (args.next(), args.next());
+                    let (Some(dir), None) = (dir, extra) else {
+                        usage();
+                    };
+                    run_eval(&argv_path(dir, "eval", "wisp eval run <fixtures-dir>"));
+                }
+                Some("behavior") => eval_cli::run(args.collect()),
+                _ => usage(),
+            }
         }
         CommandId::Mcp => mcp::run(args.collect()),
         CommandId::Share => share::run(args.collect()),

@@ -62,7 +62,7 @@ impl Harness {
         }
     }
 
-    fn post(&self, path: &str, headers: &[(&str, String)], body: &str) -> (u16, String) {
+    fn post(&self, path: &str, headers: &[(&'static str, String)], body: &str) -> (u16, String) {
         http(self.port, "POST", path, headers, body)
     }
 

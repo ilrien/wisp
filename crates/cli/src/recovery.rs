@@ -162,12 +162,10 @@ fn unique_match(text: &str, needle: &str) -> Option<usize> {
 }
 
 fn local_file(root: &Path, path: &str) -> Result<String, String> {
-    let path = root.join(path);
-    let canonical = path.canonicalize().map_err(|error| error.to_string())?;
-    let relative = canonical
-        .strip_prefix(root)
-        .map_err(|_| "Edit target is outside the project")?;
-    if path != canonical
+    let relative = fs::relative_scoped_path(root, path).map_err(|error| error.message)?;
+    let joined = root.join(&relative);
+    let canonical = joined.canonicalize().map_err(|error| error.to_string())?;
+    if joined != canonical
         || relative.components().any(|part| {
             part.as_os_str() == ".git"
                 || part.as_os_str() == ".wisp-chat"
@@ -376,6 +374,27 @@ mod tests {
             .inverse(root.as_path())
             .unwrap_err()
             .contains("different project directory"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_accepts_absolute_paths_through_symlinked_ancestors() {
+        let base = testsupport::scratch::scratch("wisp-edit-alias");
+        let root = base.as_path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("note.txt"), "before\n").unwrap();
+        let alias = base.as_path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let path = alias.join("note.txt");
+        let args = format!(
+            r#"{{"path":{},"expected":"before","replacement":"after"}}"#,
+            provider::esc(&path.to_string_lossy())
+        );
+        let probe = EditProbe::capture(&root, "call-1", args.as_bytes())
+            .expect("absolute path through a symlinked ancestor captures");
+        std::fs::write(root.join("note.txt"), "after\n").unwrap();
+        let receipt = probe.verify().expect("recorded edit verifies");
+        assert_eq!(receipt.path, "note.txt");
     }
 
     #[test]

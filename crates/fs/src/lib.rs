@@ -619,7 +619,10 @@ fn open_scoped_file(root: &Path, relative: &Path) -> Result<std::fs::File, RpcEr
     std::fs::File::open(path).map_err(io)
 }
 
-fn relative_scoped_path(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
+/// Resolves `path` to the lexical relative path under `root` that the
+/// filesystem plugin operates on: relative paths are joined to the
+/// root, and absolute paths that resolve inside the root are accepted.
+pub fn relative_scoped_path(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
     let (canonical_root, candidate) = rooted(root, path)?;
     let relative = candidate
         .strip_prefix(&canonical_root)

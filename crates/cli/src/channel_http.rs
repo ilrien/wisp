@@ -449,7 +449,7 @@ fn read_response(stream: &mut Stream, deadline: Instant) -> Result<Vec<u8>, Stri
             return Err("response body truncated".to_string());
         }
     }
-    http::parse_response(&raw)
+    Ok(raw)
 }
 
 fn chunked_complete(body: &[u8]) -> bool {

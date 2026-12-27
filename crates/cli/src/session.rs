@@ -5030,9 +5030,10 @@ impl ChatSession {
         } else {
             Self::read_hook_subscriptions()?
         };
+        let session_id = requested_session_id();
         let agent_loop = Self::open_loop(
             root,
-            &Self::initial_session_id(),
+            &session_id,
             &queue,
             &calls,
             &call_rows,
@@ -11032,6 +11033,7 @@ impl ChatSession {
                 invocation.args.get(1).map(String::as_str),
             ),
             CommandId::Compact => self.cmd_compact(),
+            CommandId::Clear => self.cmd_clear(),
             CommandId::Resume => self.cmd_resume(invocation.raw_tail.as_deref()),
             CommandId::Diff => self.cmd_diff(),
             CommandId::Changes => {
@@ -11108,7 +11110,8 @@ impl ChatSession {
             // These IDs are deliberately session-only in argv, but
             // exhaustive dispatch keeps future additions from being
             // silently accepted.
-            CommandId::Web
+            CommandId::Serve
+            | CommandId::Web
             | CommandId::Chat
             | CommandId::Exec
             | CommandId::Auth
@@ -12361,6 +12364,23 @@ pub(crate) fn live_session_id(root: &Path) -> corelib::SessionId {
     // No records yet: the caller is about to write the first one, so use
     // the id a fresh `ChatSession::open` would use for this root.
     corelib::SessionId::new(INITIAL_SESSION_ID).expect("static initial session id")
+}
+
+/// The session ID a fresh root opens as.
+///
+/// `WISP_SESSION_ID` is the internal launch seam for a supervising
+/// process (the session HTTP server): when it names a valid session
+/// ID, a root whose journal has no records yet journals under it
+/// instead of the default `chat`. An existing journal still wins —
+/// `open_loop_direct` reads the ID the journal recorded — so the
+/// variable can never rename history.
+fn requested_session_id() -> corelib::SessionId {
+    if let Ok(raw) = std::env::var("WISP_SESSION_ID") {
+        if let Ok(id) = corelib::SessionId::new(raw.trim()) {
+            return id;
+        }
+    }
+    ChatSession::initial_session_id()
 }
 
 impl ChatSession {
@@ -16414,6 +16434,24 @@ impl ChatSession {
                 "nothing eligible to compact (the conversation is already summarised)",
             ),
             None => {}
+        }
+    }
+
+    /// `/clear`: drop the model's conversation history in place.
+    ///
+    /// One journal marker (`eve/session-clear-v0`) is appended and
+    /// committed; the conversation builder sends no turn or summary at
+    /// or before it. The session, its ID, system prompt, tools,
+    /// policy, goals and the journal itself are unchanged — only what
+    /// the next model request reads.
+    fn cmd_clear(&mut self) {
+        match self.agent_loop.append_context_clear() {
+            Ok(_) => {
+                self.capability_state = true;
+                self.view
+                    .push_system("cleared model history; the journal is intact");
+            }
+            Err(error) => self.view.show_error(&format!("clear failed: {error}")),
         }
     }
 
@@ -25302,7 +25340,10 @@ pub(crate) mod tests {
         sorted.sort();
         assert_eq!(
             sorted,
-            vec!["compact", "edit", "plugin", "policy", "recover", "restore", "trust", "undo"],
+            vec![
+                "clear", "compact", "edit", "plugin", "policy", "recover", "restore", "trust",
+                "undo"
+            ],
             "exactly the commands the command table marks destructive are \
              warned about, and no others"
         );
@@ -25427,8 +25468,8 @@ pub(crate) mod tests {
             argv_only,
             vec![
                 "answer", "auth", "chat", "cmd", "default", "eval", "events", "exec", "fleet",
-                "goals", "list", "logout", "models", "plugin", "queue", "replay", "run", "skills",
-                "steer", "tui", "ui", "version", "web", "worker", "worktree"
+                "goals", "list", "logout", "models", "plugin", "queue", "replay", "run", "serve",
+                "skills", "steer", "tui", "ui", "version", "web", "worker", "worktree"
             ],
             "`chat` is here, not in both: it is the default line-loop alias \
              command and exists to be typed at a shell, and `exec` is here \
@@ -25441,6 +25482,7 @@ pub(crate) mod tests {
                 "agents",
                 "cancel",
                 "checkpoint",
+                "clear",
                 "clone",
                 "compact",
                 "copy",

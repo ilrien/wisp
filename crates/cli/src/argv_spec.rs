@@ -563,6 +563,13 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
         values: &[],
     },
     ArgvCommand {
+        name: "serve",
+        verbs: &[],
+        flags: &["--port", "--demo"],
+        positionals: &[],
+        values: &[],
+    },
+    ArgvCommand {
         name: "share",
         verbs: &[
             ArgvVerb {

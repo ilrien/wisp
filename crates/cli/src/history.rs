@@ -172,6 +172,9 @@ fn parse_summary(text: &str) -> Option<Summary> {
 fn read(root: &Path, session: &SessionId) -> (Vec<Item>, Vec<Summary>) {
     let mut items: Vec<Item> = Vec::new();
     let mut summaries: Vec<Summary> = Vec::new();
+    // The newest in-place clear marker. Everything at or before it is
+    // history the journal still holds and the model no longer reads.
+    let mut cleared_after: u64 = 0;
     let _ = corelib::segments::replay_session_dir(&root.join("segments"), session, |item| {
         let corelib::journal::ReplayItem::Record(record) = item else {
             return true;
@@ -179,6 +182,10 @@ fn read(root: &Path, session: &SessionId) -> (Vec<Item>, Vec<Summary>) {
         let event = record.event();
         let sequence = event.sequence.get();
         let branch = event.branch.clone();
+        if looplib::context_clear(event) {
+            cleared_after = sequence;
+            return true;
+        }
         match looplib::spoken(event) {
             Some(looplib::Spoken::Operator(text)) => items.push(Item {
                 sequence,
@@ -209,6 +216,8 @@ fn read(root: &Path, session: &SessionId) -> (Vec<Item>, Vec<Summary>) {
         }
         true
     });
+    items.retain(|item| item.sequence > cleared_after);
+    summaries.retain(|summary| summary.last > cleared_after);
     (items, summaries)
 }
 

@@ -21,8 +21,8 @@ competitor was installed or run.
 - **Wisp** — the shipped binary in this tree and the code behind it.
   The active key set was read from the line editor in
   `crates/cli/src/plain.rs`; the command set is the registry in
-  `crates/cli/src/command_registry.rs` (seventy-seven commands in seven
-  groups, counted on 2026-11-28). Bare `wisp` opens fullscreen in a
+  `crates/cli/src/command_registry.rs` (seventy-nine commands in seven
+  groups, counted on 2026-12-27). Bare `wisp` opens fullscreen in a
   terminal. The
   provider list from `crates/provider/src/shapes.rs` (twenty-two
   names: openai, anthropic, gemini, deepseek, xai, groq, mistral,

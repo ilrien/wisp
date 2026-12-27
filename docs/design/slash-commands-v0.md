@@ -47,6 +47,12 @@ priority.
   nothing-eligible. Chat configures a factual policy: a coverage
   ledger (event/byte counts), never model prose; original frames
   stay journaled.
+- `/clear` — drops the model's conversation history in place: one
+  `eve/session-clear-v0` marker is journaled and committed, and the
+  next model request carries no earlier turns or compaction summaries.
+  The session id, system prompt, tools, policy, goals, and the journal
+  itself are unchanged; replay, `wisp events`, and `/export` still
+  show everything.
 - `/resume [id]` — bare form opens the project picker over saved
   sessions (current first, searchable by id or display name). Each row
   carries the session's display name, last recorded run outcome
@@ -276,8 +282,8 @@ execution — approval is not executability
   it is split before counting; a whole-string `contains` would pass on
   the first command and say nothing about the rest.
 - Slash lines never submit turns and never journal text of their own.
-- `/compact` summaries cover history for context selection; they do
-  not delete or replace journaled frames.
+- `/compact` summaries and `/clear` markers cover history for
+  context selection; they do not delete or replace journaled frames.
 - Journaling user lines (so `/resume` restores both sides) and
   mid-session model switching with catalog refresh are EVE-67 and
   EVE-60 scope respectively.
@@ -285,7 +291,7 @@ execution — approval is not executability
 ## The surfaces, decided
 
 A command is either typed in a session or run at a shell, and the
-registry says which (`surface`). Twenty-one of the fifty-three are
+registry says which (`surface`). Twenty-six of the eighty are
 argv-only, and every one of them now carries a **recorded decision**:
 why it cannot be typed in a session, and where the same thing lives.
 The decisions are one table —
@@ -315,7 +321,8 @@ The decisions are not one kind of decision:
 - **The shell's business outright.** `/auth`, `/logout`, `/skills`
   and `/plugin`: a credential store, an install, an approval.
 - **The surfaces themselves.** `/chat` and `/tui` *are* the surfaces,
-  `/web` is retired, and `/version` is on the start card.
+  `/web` and `/serve` are local services started at a shell, and
+  `/version` is on the start card.
 
 One command was **promoted** rather than excused: `/usage` is
 `argv+session`, because the shell form reads any session root's

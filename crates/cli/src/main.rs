@@ -52,6 +52,7 @@ mod recovery;
 mod repo;
 mod report;
 mod result_schema;
+mod serve;
 mod session;
 mod share;
 mod spend;
@@ -100,6 +101,7 @@ fn argv_flag_check(token: &str, command: &str, usage_line: &str) {
 fn usage() -> ! {
     eprintln!("usage: wisp [chat [session-root]]");
     eprintln!("       wisp web [workspace-root] [--port <port>] [--demo]");
+    eprintln!("       wisp serve [project-root] [--port <port>] [--demo]");
     eprintln!("       {}", EXEC_USAGE);
     eprintln!("       {}", doctor::USAGE);
     eprintln!("       wisp usage [session-root]");
@@ -479,6 +481,52 @@ fn main() {
                 demo,
             );
         }
+        CommandId::Serve => {
+            let rest: Vec<String> = args.collect();
+            let mut root = None;
+            let mut port = 0_u16;
+            let mut demo = false;
+            let mut index = 0;
+            while index < rest.len() {
+                match rest[index].as_str() {
+                    "--help" | "-h" => {
+                        println!("usage: wisp serve [project-root] [--port <port>] [--demo]");
+                        return;
+                    }
+                    "--demo" => demo = true,
+                    "--port" => {
+                        index += 1;
+                        let Some(value) = rest.get(index) else {
+                            usage()
+                        };
+                        port = value.parse().unwrap_or_else(|_| {
+                            eprintln!("wisp serve: --port must be a number");
+                            std::process::exit(2);
+                        });
+                    }
+                    value if value.starts_with('-') => {
+                        eprintln!("wisp serve: unknown flag {value:?}");
+                        usage();
+                    }
+                    value => {
+                        if root.is_some() {
+                            usage();
+                        }
+                        root = Some(argv_path(
+                            value.to_string(),
+                            "serve",
+                            "wisp serve [project-root] [--port <port>] [--demo]",
+                        ));
+                    }
+                }
+                index += 1;
+            }
+            serve::run(
+                root.as_deref().unwrap_or_else(|| Path::new(".")),
+                port,
+                demo,
+            );
+        }
         CommandId::Chat => {
             let (dir, extra) = (args.next(), args.next());
             if extra.is_some() {
@@ -766,6 +814,7 @@ fn main() {
         | CommandId::Clone
         | CommandId::ForkTo
         | CommandId::Compact
+        | CommandId::Clear
         | CommandId::Diff
         | CommandId::Recover
         | CommandId::Find

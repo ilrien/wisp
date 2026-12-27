@@ -165,6 +165,10 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
         "a headless run owns the session it journals: run `wisp run --headless` at a shell",
     ),
     (
+        CommandId::Serve,
+        "the session HTTP server runs at a shell: start it with `wisp serve` there",
+    ),
+    (
         CommandId::Skills,
         "skills install and run scripts, and the install is the shell's: run `wisp skills` at a shell",
     ),
@@ -210,6 +214,8 @@ pub enum CommandId {
     // The browser companion is an argv-only local service. Its protocol and
     // project/session projection are specified in web-companion-v0.md.
     Web,
+    /// The loopback session HTTP API and NDJSON event stream (`wisp serve`).
+    Serve,
     Exec,
     Usage,
     Login,
@@ -239,6 +245,8 @@ pub enum CommandId {
     ForkTo,
     Completion,
     Compact,
+    /// Clear the model's conversation history in place (`/clear`).
+    Clear,
     Diff,
     Changes,
     Recover,
@@ -288,6 +296,7 @@ impl CommandId {
             Self::Chat => "chat",
             Self::Tui => "tui",
             Self::Web => "web",
+            Self::Serve => "serve",
             Self::Exec => "exec",
             Self::Usage => "usage",
             Self::Login => "login",
@@ -323,6 +332,7 @@ impl CommandId {
             Self::ForkTo => "fork-to",
             Self::Completion => "completion",
             Self::Compact => "compact",
+            Self::Clear => "clear",
             Self::Diff => "diff",
             Self::Changes => "changes",
             Self::Recover => "recover",
@@ -858,6 +868,14 @@ fn builtin_specs() -> Vec<CommandSpec> {
             "wisp web [workspace-root] [--port <port>] [--demo]  → local visual workspace",
         ),
         spec(
+            CommandId::Serve,
+            &[],
+            CommandCategory::Session,
+            CommandSurface::Argv,
+            "serve the loopback session HTTP API and NDJSON event stream",
+            "wisp serve [project-root] [--port <port>] [--demo]",
+        ),
+        spec(
             CommandId::Tui,
             &[],
             CommandCategory::Session,
@@ -1117,6 +1135,14 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandSurface::Session,
             "compact eligible history — the model writes the summary",
             "/compact",
+        ),
+        spec(
+            CommandId::Clear,
+            &[],
+            CommandCategory::Navigation,
+            CommandSurface::Session,
+            "clear the model's conversation history in place (the journal stays)",
+            "/clear",
         ),
         spec(
             CommandId::Diff,
@@ -1568,6 +1594,11 @@ fn spec(
             CommandTrust::Builtin,
             false,
         ),
+        CommandId::Serve => (
+            "[project-root] [--port <port>] [--demo]",
+            CommandTrust::Builtin,
+            false,
+        ),
         CommandId::Usage | CommandId::List => ("[session-root]", CommandTrust::Builtin, false),
         CommandId::Login => ("<provider> [base-url]", CommandTrust::Builtin, false),
         CommandId::Auth => ("check [provider]", CommandTrust::Builtin, false),
@@ -1622,6 +1653,7 @@ fn spec(
         CommandId::ForkTo => ("<path> [turn]", CommandTrust::Builtin, false),
         CommandId::Completion => ("<bash|zsh|fish>", CommandTrust::Builtin, false),
         CommandId::Compact => ("", CommandTrust::Approval, true),
+        CommandId::Clear => ("", CommandTrust::Builtin, true),
         CommandId::Diff => ("", CommandTrust::Builtin, false),
         CommandId::Changes => ("[status|staged|unstaged] [path]", CommandTrust::Builtin, false),
         CommandId::Recover => ("[preview|apply <call-id>]", CommandTrust::Approval, true),
@@ -2062,8 +2094,8 @@ mod tests {
             argv_only,
             [
                 "answer", "auth", "chat", "cmd", "default", "eval", "events", "exec", "fleet",
-                "goals", "list", "logout", "models", "plugin", "queue", "replay", "run", "skills",
-                "steer", "tui", "ui", "version", "web", "worker", "worktree",
+                "goals", "list", "logout", "models", "plugin", "queue", "replay", "run", "serve",
+                "skills", "steer", "tui", "ui", "version", "web", "worker", "worktree",
             ],
             "the argv-only set is exact: a command added here must have a \
              session-side handler, and flipping one in must update this \

@@ -68,16 +68,17 @@ impl PendingApproval {
 }
 
 #[derive(Default, Debug, Clone)]
-struct FinalResult {
-    outcome: Option<&'static str>,
-    category: Option<&'static str>,
-    start: Option<u64>,
-    end: Option<u64>,
+pub(crate) struct FinalResult {
+    pub(crate) outcome: Option<&'static str>,
+    pub(crate) category: Option<&'static str>,
+    pub(crate) start: Option<u64>,
+    pub(crate) end: Option<u64>,
+    pub(crate) reply: Option<String>,
 }
 
 // Drain even oversized replies. The journal owns the text. Only forward
 // typed metadata, never arbitrary stderr, provider payloads or local paths.
-fn read_result(mut stream: impl Read) -> FinalResult {
+pub(crate) fn read_result(mut stream: impl Read) -> FinalResult {
     const LIMIT: u64 = 2 * 1024 * 1024;
     let mut bytes = Vec::new();
     if stream
@@ -128,6 +129,7 @@ fn read_result(mut stream: impl Read) -> FinalResult {
         category,
         start: doc.get("event_start").and_then(provider::JVal::as_u64),
         end: doc.get("event_end").and_then(provider::JVal::as_u64),
+        reply: field("reply").map(str::to_string),
     }
 }
 
@@ -322,7 +324,7 @@ const INDEX: &str = include_str!("../../../dist/web/index.html");
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_PROMPT_BYTES: usize = 8192;
 
-fn query_params(query: &str) -> Option<BTreeMap<String, String>> {
+pub(crate) fn query_params(query: &str) -> Option<BTreeMap<String, String>> {
     let mut params = BTreeMap::new();
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=')?;
@@ -336,7 +338,7 @@ fn query_params(query: &str) -> Option<BTreeMap<String, String>> {
     Some(params)
 }
 
-fn percent_decode(raw: &str) -> Option<String> {
+pub(crate) fn percent_decode(raw: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(raw.len());
     let mut chars = raw.as_bytes().iter().copied();
     while let Some(byte) = chars.next() {

@@ -29,6 +29,15 @@ submission starts the same `wisp exec` runtime for the selected `chat`
 session. The web contract is in
 [`docs/design/web-companion-v0.md`](docs/design/web-companion-v0.md).
 
+`wisp serve [project-root] [--port <port>] [--demo]` starts the loopback
+session HTTP API on `127.0.0.1` (an ephemeral port by default): health and
+info, session create, send with steer or queue turns, cancel, compact,
+clear, end/reset, stubs, and a resumable NDJSON event stream projected
+from the session journal, authenticated with a per-process bearer token
+printed at startup. It shares the session runtime and journal with
+`wisp exec` and adds no new authority. The contract is in
+[`docs/design/session-http-api-v0.md`](docs/design/session-http-api-v0.md).
+
 In the fullscreen interface, type `/` to open the command menu. Search with
 the command name, move with the arrow keys, and press Enter to choose. The
 same menu drives `/settings`, where welcome artwork, themes, approval policy,

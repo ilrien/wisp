@@ -36,6 +36,13 @@ pub const AGENT_TOOL_SCOPE_SCHEMA: &str = "eve/agent-tool-scope-v0";
 /// summary is an appended `Custom` entry like any other: it narrows
 /// future model-context views, never history.
 pub const COMPACTION_SCHEMA: &str = "eve/loop-compact-v0";
+/// Journal/wire schema tag for an in-place context clear (`/clear`).
+///
+/// The record carries no payload: it marks the sequence after which
+/// the conversation builder sends no earlier turns or summaries, so
+/// the next model request starts empty. The journal keeps every frame
+/// — the clear narrows what the model reads, never history.
+pub const CLEAR_SCHEMA: &str = "eve/session-clear-v0";
 /// Journal/wire schema tag for host-side user-prompt notes (EVE-67).
 /// The payload is the raw submitted line; replay projects it back as
 /// the user transcript line so a resumed view converges with what
@@ -543,6 +550,22 @@ pub fn spoken(event: &EventEnvelope) -> Option<Spoken<'_>> {
         }
         _ => None,
     }
+}
+
+/// Classifies a journal event as an in-place context clear marker.
+///
+/// The record is a `Custom` frame whose payload is exactly the schema
+/// tag and its newline: no fields, nothing to misread. A reader that
+/// finds one drops every turn and summary at or before its sequence
+/// from the conversation it builds.
+pub fn context_clear(event: &EventEnvelope) -> bool {
+    event.kind == EventKind::Custom
+        && event
+            .payload
+            .as_slice()
+            .strip_prefix(CLEAR_SCHEMA.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b"\n"))
+            .is_some()
 }
 
 /// One scripted model-stream event. The loop executes the stream
@@ -2719,6 +2742,16 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
         self.append_custom(SESSION_PHASE_SCHEMA, phase.encode_payload())?;
         self.writer.commit()?;
         Ok(())
+    }
+
+    /// Journals an in-place context clear and commits it before
+    /// returning, so the next turn that opens this journal reads the
+    /// marker. The payload is empty: the record is the boundary, and
+    /// the journal keeps every frame before it.
+    pub fn append_context_clear(&mut self) -> Result<Sequence, WriterError> {
+        let sequence = self.append_custom(CLEAR_SCHEMA, Vec::new())?;
+        self.writer.commit()?;
+        Ok(sequence)
     }
 
     /// Commits spend admission before a request or settlement after usage.

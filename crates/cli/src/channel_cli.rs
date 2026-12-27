@@ -1,13 +1,297 @@
-//! `wisp channels list`: the messaging adapter listing and configuration
-//! surface (`docs/design/channels-v0.md`).
+//! `wisp channels list` and `wisp channels serve`: the messaging adapter
+//! listing and foreground host surface (`docs/design/channels-v0.md`,
+//! `docs/design/channels-host-v0.md`).
 //!
 //! The listing names each adapter, the environment variables it reads
 //! (by name — set or unset, never the value), and the `describe` string
 //! the adapter serves. It performs no network call and starts no loop.
+//! `serve` starts one adapter foreground with the host `SessionSink` and
+//! the real outbound sender; required variables are checked before any
+//! directory, listener, or gateway is touched.
+use crate::channel_host::{ChannelHost, ExecRunner, LogFn, TurnRunner};
+use crate::channel_http::RealHttpTransport;
 use channels::{DiscordChannel, SlackChannel};
-use looplib::channel::Channel;
+use looplib::channel::{Channel, ChannelReply, SessionSink};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::Duration;
 
 pub(crate) const USAGE: &str = "usage: wisp channels list";
+pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServeAdapter {
+    Discord,
+    Slack,
+}
+
+impl ServeAdapter {
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "discord" => Some(Self::Discord),
+            "slack" => Some(Self::Slack),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Discord => "discord",
+            Self::Slack => "slack",
+        }
+    }
+
+    pub(crate) fn required_vars(self) -> &'static [&'static str] {
+        match self {
+            Self::Discord => &["WISP_DISCORD_OWNER_ID", "WISP_DISCORD_TOKEN"],
+            Self::Slack => &[
+                "WISP_SLACK_OWNER_ID",
+                "WISP_SLACK_SIGNING_SECRET",
+                "WISP_SLACK_BOT_TOKEN",
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ServePlan {
+    pub(crate) adapter: ServeAdapter,
+    pub(crate) dir: PathBuf,
+    pub(crate) api_base: Option<String>,
+    pub(crate) port: u16,
+    pub(crate) demo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ServeRequest {
+    Help,
+    Plan(ServePlan),
+}
+
+fn validate_api_base(url: &str) -> Result<String, String> {
+    if url.is_empty()
+        || url.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
+        || url.contains(['#', '?'])
+    {
+        return Err(format!(
+            "--api-base must be an absolute http:// or https:// URL without whitespace, query, or fragment; {SERVE_USAGE}"
+        ));
+    }
+    let target = channels::http::Target::parse(url)
+        .map_err(|error| format!("--api-base {error}; {SERVE_USAGE}"))?;
+    if target.host.is_empty()
+        || !target
+            .host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    {
+        return Err(format!(
+            "--api-base host is not a plain host name; {SERVE_USAGE}"
+        ));
+    }
+    if target.path.contains('\\') {
+        return Err(format!(
+            "--api-base path contains a backslash; {SERVE_USAGE}"
+        ));
+    }
+    Ok(url.to_string())
+}
+
+pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
+        return Ok(ServeRequest::Help);
+    }
+    let Some(first) = args.first() else {
+        return Err(format!("serve needs an adapter; {SERVE_USAGE}"));
+    };
+    let Some(adapter) = ServeAdapter::parse(first) else {
+        return Err(format!(
+            "unknown serve adapter {first:?}; expected discord or slack; {SERVE_USAGE}"
+        ));
+    };
+    let mut dir: Option<PathBuf> = None;
+    let mut api_base: Option<String> = None;
+    let mut port: Option<u16> = None;
+    let mut demo = false;
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dir" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(format!("--dir needs a directory; {SERVE_USAGE}"));
+                };
+                if value.is_empty() {
+                    return Err(format!("--dir needs a non-empty directory; {SERVE_USAGE}"));
+                }
+                if dir.is_some() {
+                    return Err(format!("--dir given twice; {SERVE_USAGE}"));
+                }
+                dir = Some(PathBuf::from(value));
+            }
+            "--api-base" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(format!("--api-base needs a URL; {SERVE_USAGE}"));
+                };
+                if api_base.is_some() {
+                    return Err(format!("--api-base given twice; {SERVE_USAGE}"));
+                }
+                api_base = Some(validate_api_base(value)?);
+            }
+            "--port" => {
+                if adapter == ServeAdapter::Discord {
+                    return Err(format!("--port applies only to slack; {SERVE_USAGE}"));
+                }
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(format!("--port needs a port number; {SERVE_USAGE}"));
+                };
+                if port.is_some() {
+                    return Err(format!("--port given twice; {SERVE_USAGE}"));
+                }
+                let parsed = value.parse::<u16>().map_err(|_| {
+                    format!("--port expects a port number for slack; {SERVE_USAGE}")
+                })?;
+                port = Some(parsed);
+            }
+            "--demo" => demo = true,
+            other => {
+                return Err(format!("unknown serve argument {other:?}; {SERVE_USAGE}"));
+            }
+        }
+        index += 1;
+    }
+    let Some(dir) = dir else {
+        return Err(format!("--dir is required; {SERVE_USAGE}"));
+    };
+    Ok(ServeRequest::Plan(ServePlan {
+        adapter,
+        dir,
+        api_base,
+        port: port.unwrap_or(0),
+        demo,
+    }))
+}
+
+/// Checks the adapter's required environment variables by name only.
+pub(crate) fn check_required_env(
+    adapter: ServeAdapter,
+    is_set: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    let missing: Vec<&str> = adapter
+        .required_vars()
+        .iter()
+        .copied()
+        .filter(|name| !is_set(name))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "missing required environment variable(s) for {}: {}",
+        adapter.word(),
+        missing.join(", ")
+    ))
+}
+
+fn serve(plan: ServePlan) -> Result<(), String> {
+    let runner = ExecRunner::new()?;
+    std::fs::create_dir_all(&plan.dir).map_err(|error| {
+        format!(
+            "cannot create channels directory {}: {error}",
+            plan.dir.display()
+        )
+    })?;
+    let stop = crate::stop::StopFlag::new();
+    crate::stop::install_sigint(&stop);
+    let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| eprintln!("channels: {line}"));
+    let (reply_tx, reply_rx) = mpsc::channel::<ChannelReply>();
+    let host_log: LogFn = Arc::clone(&log);
+    let runner: Arc<dyn TurnRunner> = Arc::new(runner);
+    let host = ChannelHost::new(plan.dir.clone(), plan.demo, runner, reply_tx, host_log);
+    let sink: Arc<dyn SessionSink> = Arc::new(host);
+    let post: Arc<dyn channels::http::HttpTransport> = Arc::new(RealHttpTransport::new());
+    let ServePlan {
+        adapter: kind,
+        dir: _,
+        api_base,
+        port,
+        demo: _,
+    } = plan;
+    let mut bound_port: Option<Arc<AtomicU16>> = None;
+    let mut adapter: Box<dyn Channel> = match kind {
+        ServeAdapter::Discord => {
+            let mut discord = DiscordChannel::new();
+            discord.sink = Some(Arc::clone(&sink));
+            discord.post = Some(Arc::clone(&post));
+            discord.api_base =
+                Some(api_base.unwrap_or_else(|| channels::DEFAULT_DISCORD_API.to_string()));
+            discord.log = Some(Arc::clone(&log));
+            Box::new(discord)
+        }
+        ServeAdapter::Slack => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut slack = SlackChannel::new();
+            slack.port = port;
+            slack.sink = Some(Arc::clone(&sink));
+            slack.post = Some(Arc::clone(&post));
+            slack.api_base =
+                Some(api_base.unwrap_or_else(|| channels::DEFAULT_SLACK_API.to_string()));
+            slack.log = Some(Arc::clone(&log));
+            slack.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(slack)
+        }
+    };
+    adapter
+        .start(stop.shared())
+        .map_err(|error| format!("adapter start failed: {error}"))?;
+    match kind {
+        ServeAdapter::Discord => {
+            println!("Wisp channels serve: discord gateway adapter running");
+        }
+        ServeAdapter::Slack => {
+            let Some(slot) = bound_port else {
+                return Err("slack receiver bound no port".to_string());
+            };
+            let actual = slot.load(Ordering::SeqCst);
+            if actual == 0 {
+                return Err("slack receiver bound no port".to_string());
+            }
+            println!("Slack receiver listening at http://127.0.0.1:{actual}/slack/events");
+        }
+    }
+    std::io::stdout()
+        .flush()
+        .map_err(|error| format!("cannot flush stdout: {error}"))?;
+    run_foreground(adapter.as_mut(), reply_rx, &stop, &log)
+}
+
+fn run_foreground(
+    adapter: &mut dyn Channel,
+    replies: mpsc::Receiver<ChannelReply>,
+    stop: &crate::stop::StopFlag,
+    log: &Arc<dyn Fn(&str) + Send + Sync>,
+) -> Result<(), String> {
+    loop {
+        if stop.stopped() {
+            return Ok(());
+        }
+        match replies.recv_timeout(Duration::from_millis(100)) {
+            Ok(reply) => {
+                if let Err(error) = adapter.deliver(&reply) {
+                    log(&format!("outbound reply failed: {error}"));
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
+}
 
 struct AdapterLine {
     name: &'static str,
@@ -69,12 +353,50 @@ pub(crate) fn run(args: Vec<String>) -> ! {
             }
             std::process::exit(0);
         }
-        ["--help"] | ["-h"] | ["list", "--help"] | ["list", "-h"] => {
+        ["--help"] | ["-h"] => {
+            println!("{USAGE}");
+            println!("{SERVE_USAGE}");
+            std::process::exit(0);
+        }
+        ["list", "--help"] | ["list", "-h"] => {
             println!("{USAGE}");
             std::process::exit(0);
         }
+        ["serve", ..] => run_serve(&args[1..]),
         _ => {
             eprintln!("channels: {USAGE}");
+            eprintln!("channels: {SERVE_USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn run_serve(args: &[String]) -> ! {
+    match parse_serve(args) {
+        Ok(ServeRequest::Help) => {
+            println!("{SERVE_USAGE}");
+            std::process::exit(0);
+        }
+        Ok(ServeRequest::Plan(plan)) => {
+            let env_set = |name: &str| {
+                std::env::var(name)
+                    .map(|value| !value.is_empty())
+                    .unwrap_or(false)
+            };
+            if let Err(error) = check_required_env(plan.adapter, &env_set) {
+                eprintln!("channels: {error}");
+                std::process::exit(2);
+            }
+            match serve(plan) {
+                Ok(()) => std::process::exit(0),
+                Err(error) => {
+                    eprintln!("channels: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("channels: {error}");
             std::process::exit(2);
         }
     }
@@ -83,6 +405,10 @@ pub(crate) fn run(args: Vec<String>) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
 
     #[test]
     fn the_listing_names_each_adapter_its_env_vars_and_no_values() {
@@ -120,5 +446,115 @@ mod tests {
         assert!(lines[1].contains(&slack.signing_secret_env), "{lines:?}");
         assert!(lines[1].contains(&slack.bot_token_env), "{lines:?}");
         assert!(lines[1].contains(&slack.owner_id_env), "{lines:?}");
+    }
+
+    #[test]
+    fn serve_plan_parses_both_adapters_and_their_flags() {
+        let request = parse_serve(&strings(&[
+            "slack",
+            "--dir",
+            "/tmp/channels",
+            "--api-base",
+            "http://127.0.0.1:9999",
+            "--port",
+            "0",
+            "--demo",
+        ]))
+        .expect("slack plan");
+        assert_eq!(
+            request,
+            ServeRequest::Plan(ServePlan {
+                adapter: ServeAdapter::Slack,
+                dir: PathBuf::from("/tmp/channels"),
+                api_base: Some("http://127.0.0.1:9999".to_string()),
+                port: 0,
+                demo: true,
+            })
+        );
+        let request =
+            parse_serve(&strings(&["discord", "--dir", "/tmp/channels"])).expect("discord plan");
+        assert_eq!(
+            request,
+            ServeRequest::Plan(ServePlan {
+                adapter: ServeAdapter::Discord,
+                dir: PathBuf::from("/tmp/channels"),
+                api_base: None,
+                port: 0,
+                demo: false,
+            })
+        );
+        assert_eq!(
+            parse_serve(&strings(&["--help"])).expect("serve help"),
+            ServeRequest::Help
+        );
+        assert_eq!(
+            parse_serve(&strings(&["-h"])).expect("serve help"),
+            ServeRequest::Help
+        );
+    }
+
+    #[test]
+    fn serve_plan_refuses_bad_shapes_before_touching_anything() {
+        let cases: &[&[&str]] = &[
+            &[],
+            &["bogus", "--dir", "/tmp/channels"],
+            &["slack"],
+            &["slack", "--dir"],
+            &["slack", "--dir", ""],
+            &["slack", "--dir", "/a", "--dir", "/b"],
+            &["slack", "--dir", "/a", "--port", "not-a-port"],
+            &["slack", "--dir", "/a", "--port", "70000"],
+            &["discord", "--dir", "/a", "--port", "0"],
+            &["slack", "--dir", "/a", "--api-base", "ftp://example.test"],
+            &["slack", "--dir", "/a", "--api-base", "http://host/bad path"],
+            &["slack", "--dir", "/a", "--api-base", "http://host/#frag"],
+            &["slack", "--dir", "/a", "--api-base", "http://host/?q=1"],
+            &["slack", "--dir", "/a", "--api-base", "http://user@host"],
+            &["slack", "--dir", "/a", "--bogus"],
+            &["slack", "extra", "--dir", "/a"],
+            &["slack", "--dir", "/a", "--help"],
+        ];
+        for case in cases {
+            assert!(
+                parse_serve(&strings(case)).is_err(),
+                "case {case:?} must refuse"
+            );
+        }
+    }
+
+    #[test]
+    fn required_env_preflight_names_missing_variables_only() {
+        let discord = check_required_env(ServeAdapter::Discord, &|_: &str| false)
+            .expect_err("discord needs variables");
+        assert!(discord.contains("WISP_DISCORD_OWNER_ID"), "{discord}");
+        assert!(discord.contains("WISP_DISCORD_TOKEN"), "{discord}");
+        let discord_set =
+            |name: &str| name == "WISP_DISCORD_OWNER_ID" || name == "WISP_DISCORD_TOKEN";
+        assert!(check_required_env(ServeAdapter::Discord, &discord_set).is_ok());
+
+        let partial =
+            check_required_env(ServeAdapter::Slack, &|name| name == "WISP_SLACK_OWNER_ID")
+                .expect_err("slack needs the rest");
+        assert!(partial.contains("WISP_SLACK_SIGNING_SECRET"), "{partial}");
+        assert!(partial.contains("WISP_SLACK_BOT_TOKEN"), "{partial}");
+        assert!(
+            !partial.contains("WISP_SLACK_OWNER_ID"),
+            "satisfied variables are not named as missing: {partial}"
+        );
+        assert!(!partial.contains("super-secret"), "{partial}");
+        assert!(check_required_env(ServeAdapter::Slack, &|_: &str| true).is_ok());
+    }
+
+    #[test]
+    fn serve_required_vars_match_the_adapters_default_env_names() {
+        let discord = DiscordChannel::new();
+        let vars = ServeAdapter::Discord.required_vars();
+        assert!(vars.contains(&discord.owner_id_env.as_str()));
+        assert!(vars.contains(&discord.token_env.as_str()));
+        let slack = SlackChannel::new();
+        let vars = ServeAdapter::Slack.required_vars();
+        assert!(vars.contains(&slack.owner_id_env.as_str()));
+        assert!(vars.contains(&slack.signing_secret_env.as_str()));
+        assert!(vars.contains(&slack.bot_token_env.as_str()));
     }
 }

@@ -150,12 +150,23 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
     },
     ArgvCommand {
         name: "channels",
-        verbs: &[ArgvVerb {
-            name: "list",
-            flags: &[],
-            positionals: &[],
-            values: &[],
-        }],
+        verbs: &[
+            ArgvVerb {
+                name: "list",
+                flags: &[],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "serve",
+                flags: &["--dir", "--api-base", "--port", "--demo"],
+                positionals: &[ArgvPositional {
+                    index: 1,
+                    candidates: &["discord", "slack"],
+                }],
+                values: &[],
+            },
+        ],
         flags: &[],
         positionals: &[],
         values: &[],

@@ -170,7 +170,7 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
     ),
     (
         CommandId::Channels,
-        "messaging channel adapters are configured from a shell, not inside a session: run `wisp channels list` there",
+        "messaging channel adapters are configured from a shell, not inside a session: run `wisp channels list` or `wisp channels serve` there",
     ),
     (
         CommandId::Schedules,
@@ -901,8 +901,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
             &[],
             CommandCategory::Session,
             CommandSurface::Argv,
-            "list the messaging channel adapters and their env-name configuration",
-            "wisp channels list",
+            "list and serve the messaging channel adapters and their env-name configuration",
+            "wisp channels list; wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]",
         ),
         spec(
             CommandId::Schedules,
@@ -1644,7 +1644,11 @@ fn spec(
             CommandTrust::Builtin,
             false,
         ),
-        CommandId::Channels => ("list", CommandTrust::Builtin, false),
+        CommandId::Channels => (
+            "list | serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]",
+            CommandTrust::Builtin,
+            false,
+        ),
         // Builtin, and not destructive by itself: the schedule files are
         // the operator's own and every fire runs under the session's
         // existing approval policy — schedules add cadence and a

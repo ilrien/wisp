@@ -119,13 +119,14 @@ impl Drop for ExecHandle {
 }
 
 impl TurnHandle for ExecHandle {
-    fn wait(mut self: Box<Self>) -> TurnOutcome {
-        let raw = self
+    fn wait(self: Box<Self>) -> TurnOutcome {
+        let mut handle = *self;
+        let raw = handle
             .stdout
             .take()
             .map(read_result_bytes)
             .unwrap_or_default();
-        if let Some(mut child) = self.child.take() {
+        if let Some(mut child) = handle.child.take() {
             let _ = child.wait();
         }
         parse_final_result(&raw)
@@ -149,7 +150,7 @@ fn parse_final_result(raw: &[u8]) -> TurnOutcome {
             reply: Some("wisp: turn failed (no final result)".to_string()),
         };
     };
-    let field = |key| doc.get(key).and_then(provider::JVal::as_str);
+    let field = |key: &str| doc.get(key).and_then(provider::JVal::as_str);
     if field("schema") != Some("eve/final-result-v0") {
         return TurnOutcome {
             reply: Some("wisp: turn failed (no final result)".to_string()),
@@ -169,13 +170,10 @@ fn reply_text_for_result(
         Some("completed") | Some("partial") => reply
             .map(str::to_string)
             .filter(|text| !text.trim().is_empty()),
-        Some("failed") | Some("cancelled") => {
-            let word = outcome.unwrap_or("failed");
-            Some(match error {
-                Some(text) if !text.trim().is_empty() => format!("wisp: {}", text.trim()),
-                _ => format!("wisp: turn {word}"),
-            })
-        }
+        Some(outcome @ ("failed" | "cancelled")) => Some(match error {
+            Some(text) if !text.trim().is_empty() => format!("wisp: {}", text.trim()),
+            _ => format!("wisp: turn {outcome}"),
+        }),
         _ => Some("wisp: turn failed (no final result)".to_string()),
     }
 }
@@ -257,11 +255,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
     let Some(id) = parts.next() else {
         return Err(format!("conversation {conversation:?} has no id"));
     };
-    if adapter.is_empty()
-        || !adapter
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    {
+    if !matches!(adapter, "discord" | "slack") {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
         ));
@@ -271,7 +265,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
             && value.len() <= 128
             && value
                 .bytes()
-                .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'\\')
+                .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'"' && byte != b'\\')
     };
     match scope {
         "dm" | "channel" => {
@@ -320,30 +314,38 @@ fn scan_journal_steer_receipts(
     let mut tokens = BTreeSet::new();
     let prefix = looplib::STEER_NOTE_SCHEMA.as_bytes();
     corelib::segments::replay_session_dir(&segments, session, |item| {
-        if let corelib::journal::ReplayItem::Record(record) = item {
-            let event = record.event();
-            if event.kind == EventKind::Custom {
-                let payload = event.payload.as_slice();
-                if let Some(rest) = payload
-                    .strip_prefix(prefix)
-                    .and_then(|rest| rest.strip_prefix(b"\n"))
-                {
-                    let end = rest
-                        .iter()
-                        .position(|byte| *byte == b'\n')
-                        .unwrap_or(rest.len());
-                    if let Ok(token) = std::str::from_utf8(&rest[..end]) {
-                        if !token.is_empty() {
-                            tokens.insert(token.to_string());
-                        }
-                    }
+        match item {
+            corelib::journal::ReplayItem::Record(record) => {
+                if let Some(token) = steer_receipt_from_event(record.event(), prefix) {
+                    tokens.insert(token);
                 }
             }
+            corelib::journal::ReplayItem::RecoveredTail(_) => {}
         }
         true
     })
     .map_err(|error| error.to_string())?;
     Ok(tokens)
+}
+
+fn steer_receipt_from_event(event: &corelib::EventEnvelope, prefix: &[u8]) -> Option<String> {
+    if event.kind != EventKind::Custom {
+        return None;
+    }
+    let rest = event
+        .payload
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_prefix(b"\n"))?;
+    let end = rest
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(rest.len());
+    let token = std::str::from_utf8(&rest[..end]).ok()?;
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
 }
 
 #[derive(Debug)]
@@ -432,10 +434,9 @@ impl SessionSink for ChannelHost {
             return Ok(*recorded);
         }
         if !session_state.journal_loaded {
-            if let Ok(scanned) = scan_journal_steer_receipts(&root, &session) {
-                session_state.journal_receipts.extend(scanned);
-                session_state.journal_loaded = true;
-            }
+            session_state.journal_loaded = true;
+            let scanned = scan_journal_steer_receipts(&root, &session).unwrap_or_default();
+            session_state.journal_receipts.extend(scanned);
         }
         if session_state.journal_receipts.contains(&turn.receipt) {
             session_state
@@ -483,39 +484,35 @@ impl SessionSink for ChannelHost {
         let inner = Arc::clone(&self.inner);
         let thread_session = turn.session_id.clone();
         let thread_conversation = turn.conversation.clone();
-        match std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("wisp-channel-turn".to_string())
             .spawn(move || {
                 let outcome = handle.wait();
                 let mut state = inner.state.lock().expect("channel host state lock");
-                if let Some(text) = outcome.reply {
-                    if !text.trim().is_empty() {
-                        let reply = ChannelReply {
-                            conversation: thread_conversation,
-                            session_id: thread_session.clone(),
-                            route: thread_route,
-                            text: bound_reply_text(text),
-                        };
-                        let sent = inner
-                            .replies
-                            .lock()
-                            .expect("channel reply queue lock")
-                            .send(reply);
-                        if sent.is_err() {
-                            inner.log_line("outbound reply dropped: the reply queue is closed");
-                        }
+                if let Some(text) = outcome.reply.filter(|text| !text.trim().is_empty()) {
+                    let reply = ChannelReply {
+                        conversation: thread_conversation,
+                        session_id: thread_session.clone(),
+                        route: thread_route,
+                        text: bound_reply_text(text),
+                    };
+                    let sent = inner
+                        .replies
+                        .lock()
+                        .expect("channel reply queue lock")
+                        .send(reply);
+                    if sent.is_err() {
+                        inner.log_line("outbound reply dropped: the reply queue is closed");
                     }
                 }
                 if let Some(session_state) = state.sessions.get_mut(&thread_session) {
                     session_state.active = None;
                 }
-            }) {
-            Ok(_) => {}
-            Err(error) => {
-                session_state.active = None;
-                session_state.receipts.remove(&turn.receipt);
-                return Err(format!("cannot start turn monitor: {error}"));
-            }
+            })
+        {
+            session_state.active = None;
+            session_state.receipts.remove(&turn.receipt);
+            return Err(format!("cannot start turn monitor: {error}"));
         }
         Ok(DeliveryState::Started)
     }
@@ -991,6 +988,7 @@ mod tests {
             "slack:unknown:C1",
             "slack:thread:C1",
             "discord:channel:a:b",
+            "bogus:dm:C1",
             "slack:channel:C 1",
         ] {
             assert!(route_for_conversation(bad).is_err(), "{bad:?}");

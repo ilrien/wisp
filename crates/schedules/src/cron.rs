@@ -88,14 +88,6 @@ struct Field {
 }
 
 impl Field {
-    fn plain(bounds: FieldBounds) -> Self {
-        Self {
-            bounds,
-            ranges: Vec::new(),
-            map: None,
-        }
-    }
-
     /// Whether the field is `*`: the dom/dow OR test reads this, not
     /// whether expansion covered everything.
     fn is_star(&self) -> bool {
@@ -211,6 +203,115 @@ impl Field {
             map: None,
         })
     }
+}
+
+/// One cron expression, parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cron {
+    minute: Field,
+    hour: Field,
+    dom: Field,
+    month: Field,
+    dow: Field,
+}
+
+impl Cron {
+    /// Parses a five-field cron expression.
+    pub fn parse(text: &str) -> Result<Self, CronError> {
+        let trimmed = text.trim();
+        let fields: Vec<&str> = trimmed.split_whitespace().collect();
+        if fields.len() != 5 {
+            return Err(CronError {
+                field: "expression",
+                detail: format!("five fields expected, found {}", fields.len()),
+            });
+        }
+        let minute = Field::parse(fields[0], MINUTE, "minute")?;
+        let hour = Field::parse(fields[1], HOUR, "hour")?;
+        let dom = Field::parse(fields[2], DOM, "day-of-month")?;
+        let month = Field::parse(fields[3], MONTH, "month")?;
+        let mut dow = Field::parse(fields[4], DOW_RAW, "day-of-week")?;
+        dow.map = Some(sunday);
+        Ok(Self {
+            minute,
+            hour,
+            dom,
+            month,
+            dow,
+        })
+    }
+
+    /// Whether a UTC minute matches.
+    pub fn matches(&self, minute: u64) -> bool {
+        let (y, m, d, hh, mm) = civil_from_minute(minute);
+        if !self.minute.values().contains(&(mm as u32)) {
+            return false;
+        }
+        if !self.hour.values().contains(&(hh as u32)) {
+            return false;
+        }
+        if !self.month.values().contains(&(m as u32)) {
+            return false;
+        }
+        let dom_hits = self.dom.values().contains(&(d as u32));
+        let dow_hits = self
+            .dow
+            .values()
+            .contains(&(weekday_from_civil(y, m, d) as u32));
+        if self.dom.is_star() || self.dow.is_star() {
+            dom_hits && dow_hits
+        } else {
+            dom_hits || dow_hits
+        }
+    }
+
+    /// The next matching minute strictly after `after`.
+    pub fn next_after(&self, after: u64) -> Option<u64> {
+        let limit = after + 60 * 24 * 366 * 4;
+        let mut probe = after + 1;
+        while probe <= limit {
+            if self.matches(probe) {
+                return Some(probe);
+            }
+            probe += 1;
+        }
+        None
+    }
+}
+
+/// Days from civil (Howard Hinnant's algorithm), days since 1970-01-01.
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m as i64 - 3 } else { m as i64 + 9 }) + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// The civil date and time for a UTC minute since the epoch.
+pub fn civil_from_minute(minute: u64) -> (i64, u32, u32, u32, u32) {
+    let days = (minute / 1440) as i64;
+    let rem = minute % 1440;
+    let hh = (rem / 60) as u32;
+    let mm = (rem % 60) as u32;
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d, hh, mm)
+}
+
+/// Day of week for a civil date: 0 is Sunday.
+pub fn weekday_from_civil(y: i64, m: u32, d: u32) -> u32 {
+    let days = days_from_civil(y, m, d);
+    (days + 4).rem_euclid(7) as u32
 }
 
 #[cfg(test)]

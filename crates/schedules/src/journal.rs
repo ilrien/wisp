@@ -228,8 +228,7 @@ fn decode_record(body: &[u8]) -> Option<FireRecord> {
     if map.get("v")? != &"1" {
         return None;
     }
-    let name =
-        || -> Option<String> { Some(String::from_utf8(unhex(map.get("name")?).ok()?).ok()?) };
+    let name = || -> Option<String> { Some(String::from_utf8(unhex(map.get("name")?)?).ok()?) };
     let minute = || map.get("minute")?.to_string();
     match *map.get("kind")? {
         "fire-due" => Some(FireRecord::FireDue {

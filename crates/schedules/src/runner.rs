@@ -52,26 +52,28 @@ impl Clock for SystemClock {
 /// The test clock: holds a minute, advances only when told.
 #[derive(Debug, Clone)]
 pub struct ManualClock {
-    minute: UtcMinute,
+    minute: std::cell::Cell<UtcMinute>,
 }
 
 impl ManualClock {
     pub fn new(minute: UtcMinute) -> Self {
-        Self { minute }
+        Self {
+            minute: std::cell::Cell::new(minute),
+        }
     }
 
-    pub fn set(&mut self, minute: UtcMinute) {
-        self.minute = minute;
+    pub fn set(&self, minute: UtcMinute) {
+        self.minute.set(minute);
     }
 
-    pub fn advance(&mut self, minutes: u64) {
-        self.minute = UtcMinute(self.minute.0 + minutes);
+    pub fn advance(&self, minutes: u64) {
+        self.minute.set(UtcMinute(self.minute.get().0 + minutes));
     }
 }
 
 impl Clock for ManualClock {
     fn now(&self) -> UtcMinute {
-        self.minute
+        self.minute.get()
     }
 }
 
@@ -116,11 +118,16 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// The facts this runner has seen or journaled.
+    pub fn records(&self) -> &[FireRecord] {
+        &self.records
+    }
+
     fn has_terminal(&self, name: &str, minute: &str) -> bool {
         self.records.iter().any(|record| match record {
             FireRecord::FireSettled {
                 name: n, minute: m, ..
-            } => n == name && m == minute,
+            } => n.as_str() == name && m.as_str() == minute,
             _ => false,
         })
     }
@@ -129,7 +136,7 @@ impl<'a> Runner<'a> {
         self.records.iter().any(|record| match record {
             FireRecord::FireStarted {
                 name: n, minute: m, ..
-            } => n == name && m == minute,
+            } => n.as_str() == name && m.as_str() == minute,
             _ => false,
         })
     }
@@ -149,7 +156,9 @@ impl<'a> Runner<'a> {
             }
             if schedule.cron.matches(now.minute()) {
                 let fire = Fire::new(schedule.name.clone(), text.clone());
-                if !self.has_terminal(&fire.name, &fire.minute) {
+                if !self.has_terminal(&fire.name, &fire.minute)
+                    && !self.has_coalesced(&fire.name, &fire.minute)
+                {
                     out.push(fire);
                 }
             }
@@ -258,60 +267,54 @@ impl<'a> Runner<'a> {
     /// fire per schedule; later minutes coalesce into it.
     fn defer_overlap(&mut self, before: UtcMinute, after: UtcMinute, skip: &str) {
         let end = after.minute();
-        let mut probe = before.minute() + 1;
-        while probe <= end {
-            let minute = format_minute(UtcMinute(probe));
-            for schedule in &self.sets.schedules {
-                if !schedule.enabled {
-                    continue;
-                }
-                if !schedule.cron.matches(probe) {
-                    continue;
-                }
-                if minute == skip {
-                    continue;
-                }
-                let fire = Fire::new(schedule.name.clone(), minute.clone());
-                if self.has_terminal(&fire.name, &fire.minute) {
-                    continue;
-                }
-                if self.has_deferred(&fire) {
-                    continue;
-                }
-                let into = fire.minute.clone();
-                let _ = self.journal.append(&FireRecord::FireDeferred {
-                    name: fire.name.clone(),
-                    minute: fire.minute.clone(),
-                });
-                self.records.push(FireRecord::FireDeferred {
-                    name: fire.name.clone(),
-                    minute: fire.minute.clone(),
-                });
-                // Later minutes of the same schedule coalesce into this one.
-                let mut later = probe + 1;
-                while later <= end {
-                    let later_minute = format_minute(UtcMinute(later));
-                    if schedule.cron.matches(later) {
-                        let other = Fire::new(schedule.name.clone(), later_minute.clone());
-                        if !self.has_terminal(&other.name, &other.minute)
-                            && !self.has_deferred(&other)
+        for schedule in &self.sets.schedules {
+            if !schedule.enabled {
+                continue;
+            }
+            let mut due: Vec<Fire> = Vec::new();
+            let mut probe = before.minute() + 1;
+            while probe <= end {
+                if schedule.cron.matches(probe) {
+                    let minute = format_minute(UtcMinute(probe));
+                    if minute != skip {
+                        let fire = Fire::new(schedule.name.clone(), minute);
+                        if !self.has_terminal(&fire.name, &fire.minute)
+                            && !self.has_deferred(&fire)
+                            && !self.has_coalesced(&fire.name, &fire.minute)
+                            && !due.contains(&fire)
                         {
-                            let _ = self.journal.append(&FireRecord::FireCoalesced {
-                                name: other.name.clone(),
-                                minute: other.minute.clone(),
-                                into: into.clone(),
-                            });
-                            self.records.push(FireRecord::FireCoalesced {
-                                name: other.name.clone(),
-                                minute: other.minute.clone(),
-                                into: into.clone(),
-                            });
+                            due.push(fire);
                         }
                     }
-                    later += 1;
                 }
+                probe += 1;
             }
-            probe += 1;
+            due.sort();
+            due.dedup();
+            if due.is_empty() {
+                continue;
+            }
+            let into = due[0].minute.clone();
+            let _ = self.journal.append(&FireRecord::FireDeferred {
+                name: due[0].name.clone(),
+                minute: due[0].minute.clone(),
+            });
+            self.records.push(FireRecord::FireDeferred {
+                name: due[0].name.clone(),
+                minute: due[0].minute.clone(),
+            });
+            for fire in &due[1..] {
+                let _ = self.journal.append(&FireRecord::FireCoalesced {
+                    name: fire.name.clone(),
+                    minute: fire.minute.clone(),
+                    into: into.clone(),
+                });
+                self.records.push(FireRecord::FireCoalesced {
+                    name: fire.name.clone(),
+                    minute: fire.minute.clone(),
+                    into: into.clone(),
+                });
+            }
         }
     }
 
@@ -320,6 +323,48 @@ impl<'a> Runner<'a> {
             FireRecord::FireDue { name, minute } => name == &fire.name && minute == &fire.minute,
             _ => false,
         })
+    }
+
+    fn has_coalesced(&self, name: &str, minute: &str) -> bool {
+        self.records.iter().any(|record| match record {
+            FireRecord::FireCoalesced {
+                name: n, minute: m, ..
+            } => n.as_str() == name && m.as_str() == minute,
+            _ => false,
+        })
+    }
+
+    fn has_deferred(&self, fire: &Fire) -> bool {
+        self.records.iter().any(|record| match record {
+            FireRecord::FireDeferred { name, minute } => {
+                name == &fire.name && minute == &fire.minute
+            }
+            _ => false,
+        })
+    }
+
+    /// A fire journaled due but never started: the handler never began.
+    fn unstarted_due(&self) -> Option<Fire> {
+        let mut best: Option<Fire> = None;
+        for record in &self.records {
+            if let FireRecord::FireDue { name, minute } = record {
+                let fire = Fire::new(name.clone(), minute.clone());
+                if self.has_started(&fire.name, &fire.minute) {
+                    continue;
+                }
+                if self.has_terminal(&fire.name, &fire.minute) {
+                    continue;
+                }
+                let better = match &best {
+                    Some(current) => fire.minute < current.minute,
+                    None => true,
+                };
+                if better {
+                    best = Some(fire);
+                }
+            }
+        }
+        best
     }
 
     fn deferred_pending(&self) -> Option<Fire> {
@@ -346,6 +391,10 @@ impl<'a> Runner<'a> {
     /// or fire the next due minute. Returns what it did.
     pub fn tick(&mut self) -> bool {
         if !self.settle_interrupted().is_empty() {
+            return true;
+        }
+        if let Some(unstarted) = self.unstarted_due() {
+            self.execute(&unstarted);
             return true;
         }
         if let Some(deferred) = self.deferred_pending() {

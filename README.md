@@ -46,6 +46,17 @@ approvals keyed by park id) with offline fixtures; outbound replies go
 through an injected transport and are fixture-only in this slice. The
 contract is in [`docs/design/channels-v0.md`](docs/design/channels-v0.md).
 
+`wisp schedules list|check|run|status` covers cron schedules declared in
+`.wisp-chat/schedules/*.md` (frontmatter holds `name` and `cron`; the
+body is the message a fire sends). `list` and `check` validate the files
+and print next fire times, `run` is a foreground-only runner that journals
+every fire (`FireDue`, `FireStarted`, exactly one terminal; defer-once
+overlap) under the session root, and `status` replays that journal
+lock-free. A fire is one headless session turn with the operator's
+ambient authority: there is no hosted scheduler, no distributed lock, no
+timezone selection, and no isolation claim. The contract is in
+[`docs/design/schedules-v0.md`](docs/design/schedules-v0.md).
+
 In the fullscreen interface, type `/` to open the command menu. Search with
 the command name, move with the arrow keys, and press Enter to choose. The
 same menu drives `/settings`, where welcome artwork, themes, approval policy,

@@ -397,6 +397,13 @@ under "The adjustment: scale first, not ergonomics".
   run continues at the first unsettled item instead of restarting. An
   interrupted attempt is settled `unknown` before its retry; a changed
   queue file is refused rather than resumed.
+- Cron schedules (see `docs/design/schedules-v0.md`): `wisp schedules
+  list|check|run|status` over `.wisp-chat/schedules/*.md` frontmatter
+  (five-field cron, timezone-free UTC minute semantics), one fire = one
+  headless turn, `eve/schedule-fire-v0` durable fire facts with defer-once
+  overlap and restart recovery, ManualClock fixtures offline. Foreground
+  only; no hosted scheduler, distributed locks, or dynamic
+  creator-owned schedules yet.
 - Skills system (EVE-64 implemented in `skills`: directory-scoped
   capabilities, bounded frontmatter manifests, local atomic install,
   and approval-catalog projection).

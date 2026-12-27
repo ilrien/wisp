@@ -229,3 +229,41 @@ fn schedules_help_completion_and_usage_errors() {
     assert!(completion.status.success(), "{:?}", completion.status);
     assert!(script.contains("schedules"), "completion knows the command");
 }
+
+#[test]
+fn schedules_run_refuses_an_invalid_file_before_opening_a_session() {
+    let project = scratch("run-refuse");
+    schedule_file(&project, "broken.md", "broken", "0 24 * * *");
+    let output = wisp_run(&project, &["schedules", "run", project.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2), "{:?}", output.status);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("schedule refused"), "{stderr}");
+    assert!(stderr.contains("cron"), "{stderr}");
+    assert!(
+        !project
+            .join(".wisp-chat")
+            .join("schedules")
+            .join("schedules")
+            .exists(),
+        "a refused run creates no journal"
+    );
+}
+
+#[test]
+fn schedules_status_refuses_a_missing_named_journal() {
+    let root = scratch("status-missing");
+    let output = wisp_run(
+        &root,
+        &[
+            "schedules",
+            "status",
+            root.to_str().unwrap(),
+            "--name",
+            "nope",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("nope"), "{stderr}");
+    assert!(!root.join("schedules").exists(), "status creates nothing");
+}

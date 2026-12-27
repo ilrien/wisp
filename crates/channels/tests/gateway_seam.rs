@@ -93,7 +93,7 @@ fn a_portal_error_close_stops_the_loop_without_reconnecting() {
     let _guard = EnvGuard::set("DISCORD_SEAM_TOKEN_LOOP", "tok");
     let sink = RecordingSink::new();
     let gateway = ScriptedGateway::new();
-    gateway.push(&[], Some(4014));
+    gateway.push::<&str>(&[], Some(4014));
     let logs: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let logs_c = logs.clone();
     let log: channels::gateway::StrCallback = Arc::new(move |line: &str| {

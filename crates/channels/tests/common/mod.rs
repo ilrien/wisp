@@ -196,7 +196,7 @@ impl Stream for ScriptedStream {
 /// A scripted gateway: each connection attempt takes the next queued
 /// script, records the frames the loop sends, and counts connects.
 pub struct ScriptedGateway {
-    pub sent: Mutex<Vec<String>>,
+    pub sent: Arc<Mutex<Vec<String>>>,
     pub connects: AtomicUsize,
     scripts: Mutex<VecDeque<(Vec<String>, Option<u16>, bool)>>,
 }
@@ -210,7 +210,7 @@ impl core::fmt::Debug for ScriptedGateway {
 impl ScriptedGateway {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            sent: Mutex::new(Vec::new()),
+            sent: Arc::new(Mutex::new(Vec::new())),
             connects: AtomicUsize::new(0),
             scripts: Mutex::new(VecDeque::new()),
         })

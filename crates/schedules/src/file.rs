@@ -280,7 +280,7 @@ fn parse_fields(
         if fields.contains_key(&key) {
             return Err(fail(format!("duplicate frontmatter field {key:?}")));
         }
-        fields.insert(key, value.trim().to_string());
+        fields.insert(key, unquote(value.trim()).map_err(|reason| fail(reason))?);
     }
     Ok(fields)
 }
@@ -387,4 +387,26 @@ mod tests {
         assert!(error.to_string().contains("declared twice"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+fn unquote(value: &str) -> Result<String, String> {
+    if value.len() < 2 {
+        if value.starts_with('"') || value.starts_with('\'') {
+            return Err("unterminated quoted value".to_string());
+        }
+        return Ok(value.to_string());
+    }
+    if let Some(inner) = value.strip_prefix('"') {
+        if let Some(inner) = inner.strip_suffix('"') {
+            return Ok(inner.replace("\\\"", "\"").replace("\\\\", "\\"));
+        }
+        return Err("unterminated quoted value".to_string());
+    }
+    if let Some(inner) = value.strip_prefix('\'') {
+        if let Some(inner) = inner.strip_suffix('\'') {
+            return Ok(inner.replace("''", "'"));
+        }
+        return Err("unterminated quoted value".to_string());
+    }
+    Ok(value.to_string())
 }

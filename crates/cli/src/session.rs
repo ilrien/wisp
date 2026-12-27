@@ -25472,9 +25472,34 @@ pub(crate) mod tests {
         assert_eq!(
             argv_only,
             vec![
-                "answer", "auth", "channels", "chat", "cmd", "default", "eval", "events", "exec",
-                "fleet", "goals", "list", "logout", "models", "plugin", "queue", "replay", "run",
-                "serve", "skills", "steer", "tui", "ui", "version", "web", "worker", "worktree"
+                "answer",
+                "auth",
+                "channels",
+                "chat",
+                "cmd",
+                "default",
+                "eval",
+                "events",
+                "exec",
+                "fleet",
+                "goals",
+                "list",
+                "logout",
+                "models",
+                "plugin",
+                "queue",
+                "replay",
+                "run",
+                "schedules",
+                "serve",
+                "skills",
+                "steer",
+                "tui",
+                "ui",
+                "version",
+                "web",
+                "worker",
+                "worktree"
             ],
             "`chat` is here, not in both: it is the default line-loop alias \
              command and exists to be typed at a shell, and `exec` is here \

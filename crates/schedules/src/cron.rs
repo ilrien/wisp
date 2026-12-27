@@ -159,9 +159,9 @@ impl Field {
             if part.is_empty() {
                 return Err(fail("empty list member".to_string()));
             }
-            let (range, step) = match part.split_once('/') {
-                Some((range, step)) => (range, step),
-                None => (part, "1"),
+            let (range, step, stepped) = match part.split_once('/') {
+                Some((range, step)) => (range, step, true),
+                None => (part, "1", false),
             };
             let step: u32 = step
                 .parse()
@@ -182,7 +182,11 @@ impl Field {
                     }
                     None => {
                         let value = literal_value(literal, bounds, name)?;
-                        (value, value)
+                        if stepped {
+                            (value, bounds.high)
+                        } else {
+                            (value, value)
+                        }
                     }
                 },
             };

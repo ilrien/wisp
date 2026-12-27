@@ -38,6 +38,7 @@ members = [
     "crates/goals",
     "crates/queue",
     "crates/channels",
+    "crates/schedules",
 ]
 default-members = ["crates/cli"]
 exclude = ["crates/wasmguestfixture"]

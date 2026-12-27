@@ -353,17 +353,55 @@ fn rooted(root: &Path, path: &str) -> Result<(PathBuf, PathBuf), RpcError> {
     }
     let candidate = Path::new(path);
     let candidate = if candidate.is_absolute() {
-        // An absolute path is accepted only inside the root. One
-        // outside it is usually a model writing `/` or an absolute
-        // guess, so the refusal names the form that works.
-        if !candidate.starts_with(&canonical_root) {
-            return Err(outside_root_with_hint());
+        if candidate.starts_with(&canonical_root) {
+            candidate.to_path_buf()
+        } else {
+            resolve_absolute_candidate(&canonical_root, candidate)?
         }
-        candidate.to_path_buf()
     } else {
         canonical_root.join(candidate)
     };
     Ok((canonical_root, candidate))
+}
+
+/// Resolves an absolute path that does not spell the canonical root
+/// lexically. A system temp root such as `/var` on macOS is a symlink
+/// into `/private/var`, so a caller naming the canonical root through
+/// such an ancestor must still land under it. The deepest existing
+/// ancestor is canonicalized and the remaining normal components are
+/// appended; the final path must be under the root.
+fn resolve_absolute_candidate(
+    canonical_root: &Path,
+    candidate: &Path,
+) -> Result<PathBuf, RpcError> {
+    let Some(leaf) = candidate.file_name() else {
+        return Err(outside_root_with_hint());
+    };
+    let mut existing = candidate.parent().unwrap_or_else(|| Path::new("/"));
+    let mut tail: Vec<std::ffi::OsString> = vec![leaf.to_os_string()];
+    while !existing.exists() {
+        let Some(parent) = existing.parent() else {
+            return Err(outside_root_with_hint());
+        };
+        let Some(name) = existing.file_name() else {
+            return Err(outside_root_with_hint());
+        };
+        tail.push(name.to_os_string());
+        existing = parent;
+    }
+    let mut resolved = std::fs::canonicalize(existing).map_err(io)?;
+    for component in tail.iter().rev() {
+        let component_path = Path::new(component);
+        let mut parts = component_path.components();
+        match (parts.next(), parts.next()) {
+            (Some(Component::Normal(_)), None) => resolved.push(component_path),
+            _ => return Err(outside_root()),
+        }
+    }
+    if !resolved.starts_with(canonical_root) {
+        return Err(outside_root_with_hint());
+    }
+    Ok(resolved)
 }
 
 /// Resolves `path` under `root`: relative to the root or already

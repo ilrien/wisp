@@ -280,6 +280,60 @@ fn escapes_are_refused_and_relative_paths_resolve_under_the_root() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn absolute_paths_through_symlinked_ancestors_resolve_under_the_root() {
+    let parent = workspace("alias-parent");
+    let root = parent.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("note.txt"), b"before\n").unwrap();
+    let alias = parent.join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let mut supervised = spawn(&root);
+    // macOS temp roots are symlinks (/var -> /private/var), so an absolute
+    // path can name the canonical root through a symlinked ancestor.
+    let through_alias = alias.join("note.txt");
+    assert_eq!(
+        call(
+            &mut supervised,
+            "fs/read",
+            &format!(r#"{{"path": "{}"}}"#, json_path(&through_alias)),
+        )
+        .expect("absolute path through a symlinked ancestor reads"),
+        b"before\n".to_vec()
+    );
+    let edit = call(
+        &mut supervised,
+        "fs/edit",
+        &format!(
+            r#"{{"path": "{}", "expected": "before", "replacement": "after"}}"#,
+            json_path(&through_alias)
+        ),
+    )
+    .expect("absolute path through a symlinked ancestor edits");
+    assert_eq!(edit, b"replaced 1 occurrence");
+    assert_eq!(read_file(&root, "note.txt"), b"after\n");
+    let created = alias.join("created.txt");
+    call(
+        &mut supervised,
+        "fs/write",
+        &format!(r#"{{"path": "{}", "content": "new"}}"#, json_path(&created)),
+    )
+    .expect("absolute path through a symlinked ancestor writes");
+    assert_eq!(read_file(&root, "created.txt"), b"new");
+    let outside = workspace("alias-outside");
+    std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+    let escape = parent.join("escape");
+    std::os::unix::fs::symlink(&outside, &escape).unwrap();
+    let failure = call_failure(
+        &mut supervised,
+        "fs/read",
+        &format!(r#"{{"path": "{}"}}"#, json_path(&escape.join("secret.txt"))),
+    )
+    .expect_err("symlinked absolute path outside the root is refused");
+    assert_eq!(failure.code, -32011);
+}
+
 #[test]
 fn denied_write_never_reaches_the_plugin() {
     let root = workspace("deny");

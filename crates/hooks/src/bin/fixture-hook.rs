@@ -13,13 +13,16 @@
 //! - turn: `continue` | `note:TEXT` | `stop` |
 //!   `steer:N:TEXT` (continue + note for N boundaries, then
 //!   stop) | `hang` | `die` | `garbage`.
-//! - session: `ok` | `note:TEXT` | `hang` | `die` | `garbage`.
+//! - session: `ok` | `note:TEXT` | `retire[:REASON]` | `retire-on:EVENT:REASON`
+//!   | `hang` | `die` | `garbage`. `retire-on` retires only when the
+//!   `hook/session` params name that event, and answers `{}` otherwise.
 //! - `--blackhole`: handshake, then never read stdin again
 //!   (proves observer delivery never blocks dispatch).
 //!
-//! `hook/observe` events bump a counter; lifecycle event names are
-//! retained in order for `hook/events`; `hook/observed` reports the
-//! total and `hook/calls` reports per-point call counts.
+//! `hook/observe` events bump a counter; event names from observer
+//! notifications and advisory `hook/session` calls are retained in order
+//! for `hook/events`; `hook/observed` reports the total and `hook/calls`
+//! reports per-point call counts.
 
 use hooks::wire;
 use pluginapi::{decode_frame, encode_frame, Frame, FrameKind, Payload, RpcError};
@@ -61,6 +64,10 @@ enum Turn {
 enum Session {
     Ok,
     Note(String),
+    Retire {
+        event: Option<String>,
+        reason: String,
+    },
     Hang,
     Die,
     Garbage,
@@ -109,6 +116,22 @@ fn parse_session(mode: &str) -> Session {
         Session::Die
     } else if mode == "garbage" {
         Session::Garbage
+    } else if mode == "retire" {
+        Session::Retire {
+            event: None,
+            reason: String::new(),
+        }
+    } else if let Some(text) = mode.strip_prefix("retire:") {
+        Session::Retire {
+            event: None,
+            reason: text.to_string(),
+        }
+    } else if let Some(rest) = mode.strip_prefix("retire-on:") {
+        let (event, reason) = rest.split_once(':').expect("retire-on:EVENT:REASON");
+        Session::Retire {
+            event: Some(event.to_string()),
+            reason: reason.to_string(),
+        }
     } else if let Some(text) = mode.strip_prefix("note:") {
         Session::Note(text.to_string())
     } else {
@@ -188,10 +211,34 @@ impl Fixture {
         }
     }
 
-    fn session_hook(&mut self) -> Result<Vec<u8>, RpcError> {
+    fn session_hook(&mut self, params: &[u8]) -> Result<Vec<u8>, RpcError> {
+        if let Ok(event) = wire::parse_session_event_name(params) {
+            if self.events.len() < 128 {
+                self.events.push(event);
+            }
+        }
         match &self.session {
             Session::Ok => Ok(b"{}".to_vec()),
             Session::Note(text) => Ok(format!("{{\"note\":{}}}", wire::esc(text)).into_bytes()),
+            Session::Retire { event, reason } => {
+                let matches = match (event.as_deref(), wire::parse_session_event_name(params)) {
+                    (None, _) => true,
+                    (Some(wanted), Ok(actual)) => actual == wanted,
+                    (Some(_), Err(_)) => false,
+                };
+                if !matches {
+                    return Ok(b"{}".to_vec());
+                }
+                if reason.is_empty() {
+                    Ok(b"{\"verdict\":\"retire\"}".to_vec())
+                } else {
+                    Ok(format!(
+                        "{{\"verdict\":\"retire\",\"reason\":{}}}",
+                        wire::esc(reason)
+                    )
+                    .into_bytes())
+                }
+            }
             Session::Hang => {
                 std::thread::park();
                 unreachable!("hang never unparks");
@@ -326,15 +373,11 @@ fn main() {
         };
         let frame = decode_frame(&line).unwrap_or_else(|_| std::process::exit(64));
         match frame.payload {
-            Payload::Call {
-                id,
-                method,
-                params: _,
-            } => match method.as_str() {
+            Payload::Call { id, method, params } => match method.as_str() {
                 "hook/pre_tool" => reply(&mut out, id, fixture.pre_tool()),
                 "hook/post_tool" => reply(&mut out, id, fixture.post_tool()),
                 "hook/turn" => reply(&mut out, id, fixture.turn_hook()),
-                "hook/session" => reply(&mut out, id, fixture.session_hook()),
+                "hook/session" => reply(&mut out, id, fixture.session_hook(&params)),
                 "hook/observed" => reply(&mut out, id, Ok(wire::observed_reply(fixture.observed))),
                 "hook/events" => reply(&mut out, id, Ok(wire::events_reply(&fixture.events))),
                 "hook/calls" => reply(

@@ -1,7 +1,15 @@
-//! Hook wire contract (v0): strict flat-object JSON, padded
+//! Hook wire contract (v0/v1): strict flat-object JSON, padded
 //! base64 for byte payloads, exact-keys shapes with a small set
 //! of optional keys. Shared by the host dispatcher and the
 //! scripted fixture so the two can never drift apart.
+//!
+//! v1 adds fact frames (`fact_event`), the extended `hook/session`
+//! reply parser (`parse_session_reply`, which accepts v0 note-only
+//! replies and the optional retire verdict), and the `eve/hook-retire-v0`
+//! journal payload codec.
+
+use crate::fact::{FactName, HookFact};
+use crate::retire::Retirement;
 
 /// Base64 alphabet (padded; the encoder always emits canonical
 /// output).
@@ -340,6 +348,21 @@ pub enum TurnReply {
     Stop { note: Option<String> },
 }
 
+/// `hook/session` reply from an advisory hook.
+///
+/// v0's `{}` and `{"note":s}` remain valid and mean continue; v1 adds
+/// `{"verdict":"continue"}` and `{"verdict":"retire","reason"?:s,"note"?:s}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionReply {
+    Continue {
+        note: Option<String>,
+    },
+    Retire {
+        reason: Option<String>,
+        note: Option<String>,
+    },
+}
+
 /// Builds `hook/pre_tool` params.
 pub fn pre_tool_params(tool: &str, args: &[u8]) -> Vec<u8> {
     format!(
@@ -535,6 +558,121 @@ fn bounded_text(text: &str, max: usize) -> Result<String, String> {
         return Err("session event field exceeds its bound".to_string());
     }
     Ok(esc(text))
+}
+
+/// Builds one v1 fact frame: flat object with `event` first, `session`
+/// second, optional `channel`, and bounded flat string fields. Field
+/// names are lowercase `[a-z0-9_]`, at most 32 bytes, unique, and not
+/// `event`, `session`, or `channel`.
+pub fn fact_event(fact: &HookFact) -> Result<Vec<u8>, String> {
+    let mut out = format!(
+        "{{\"event\":{},\"session\":{}",
+        esc(fact.event.as_str()),
+        bounded_text(fact.session.as_str(), crate::MAX_SESSION_FIELD_BYTES)?,
+    );
+    if let Some(channel) = &fact.channel {
+        out.push_str(",\"channel\":");
+        out.push_str(&bounded_text(channel, crate::MAX_SESSION_FIELD_BYTES)?);
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for (key, value) in &fact.fields {
+        if key.is_empty()
+            || key.len() > 32
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        {
+            return Err(format!("malformed fact field name {key:?}"));
+        }
+        if matches!(key.as_str(), "event" | "session" | "channel") {
+            return Err(format!("fact field {key:?} is reserved"));
+        }
+        if seen.contains(&key.as_str()) {
+            return Err(format!("duplicate fact field {key:?}"));
+        }
+        seen.push(key.as_str());
+        out.push(',');
+        out.push_str(&esc(key));
+        out.push(':');
+        out.push_str(&bounded_text(value, crate::MAX_SESSION_FIELD_BYTES)?);
+    }
+    out.push('}');
+    Ok(out.into_bytes())
+}
+
+/// Parses a `hook/session` reply. v0 note-only shapes stay valid; the
+/// retire verdict carries an optional non-empty reason and note, and no
+/// other keys are accepted.
+pub fn parse_session_reply(input: &[u8]) -> Result<SessionReply, String> {
+    let pairs = parse_flat(input)?;
+    if get(&pairs, "verdict").is_none() {
+        exact_keys_opt(&pairs, &[], &["note"])?;
+        return Ok(SessionReply::Continue {
+            note: opt_str(&pairs, "note")?,
+        });
+    }
+    exact_keys_opt(&pairs, &["verdict"], &["reason", "note"])?;
+    match take_str(&pairs, "verdict")?.as_str() {
+        "continue" => {
+            if get(&pairs, "reason").is_some() {
+                return Err("malformed hook frame: reason".to_string());
+            }
+            Ok(SessionReply::Continue {
+                note: opt_str(&pairs, "note")?,
+            })
+        }
+        "retire" => {
+            let reason = opt_str(&pairs, "reason")?;
+            if reason.as_deref() == Some("") {
+                return Err("malformed hook frame: reason".to_string());
+            }
+            Ok(SessionReply::Retire {
+                reason,
+                note: opt_str(&pairs, "note")?,
+            })
+        }
+        _ => Err("malformed hook frame: verdict".to_string()),
+    }
+}
+
+/// Encodes one retirement as the flat JSON payload body stored after
+/// the `eve/hook-retire-v0` schema line. Empty optional fields encode as
+/// empty strings; the decoder maps empty back to `None`.
+pub fn retire_payload(record: &Retirement) -> Vec<u8> {
+    format!(
+        "{{\"v\":1,\"hook\":{},\"reason\":{},\"note\":{},\"event\":{}}}",
+        esc(&record.hook),
+        esc(record.reason.as_deref().unwrap_or("")),
+        esc(record.note.as_deref().unwrap_or("")),
+        esc(record.event.as_str()),
+    )
+    .into_bytes()
+}
+
+/// Parses one retirement payload body (exact keys, version 1, event
+/// from the closed vocabulary).
+pub fn parse_retire_payload(input: &[u8]) -> Result<Retirement, String> {
+    let pairs = parse_flat(input)?;
+    exact_keys_opt(&pairs, &["v", "hook", "reason", "note", "event"], &[])?;
+    if take_int(&pairs, "v")? != 1 {
+        return Err("malformed retire record: version".to_string());
+    }
+    let hook = take_str(&pairs, "hook")?;
+    if hook.is_empty() {
+        return Err("malformed retire record: hook".to_string());
+    }
+    let reason = take_str(&pairs, "reason")?;
+    let note = take_str(&pairs, "note")?;
+    let event_text = take_str(&pairs, "event")?;
+    let Some(event) = FactName::parse(&event_text) else {
+        return Err("malformed retire record: event".to_string());
+    };
+    Ok(Retirement {
+        hook,
+        reason: (!reason.is_empty()).then_some(reason),
+        note: (!note.is_empty()).then_some(note),
+        event,
+    })
 }
 
 /// Parses a `hook/observed` reply (fixture test seam).
@@ -986,5 +1124,95 @@ mod tests {
             b64decode(&take_str(&pairs, "args").expect("args")).expect("b64"),
             vec![0u8, 255u8]
         );
+    }
+
+    #[test]
+    fn session_reply_accepts_v0_and_retire_and_refuses_other_shapes() {
+        assert_eq!(
+            parse_session_reply(b"{}"),
+            Ok(SessionReply::Continue { note: None })
+        );
+        assert_eq!(
+            parse_session_reply(br#"{"note":"seen"}"#),
+            Ok(SessionReply::Continue {
+                note: Some("seen".to_string())
+            })
+        );
+        assert_eq!(
+            parse_session_reply(br#"{"verdict":"continue","note":"n"}"#),
+            Ok(SessionReply::Continue {
+                note: Some("n".to_string())
+            })
+        );
+        assert_eq!(
+            parse_session_reply(br#"{"verdict":"retire"}"#),
+            Ok(SessionReply::Retire {
+                reason: None,
+                note: None
+            })
+        );
+        assert_eq!(
+            parse_session_reply(br#"{"verdict":"retire","reason":"policy","note":"n"}"#),
+            Ok(SessionReply::Retire {
+                reason: Some("policy".to_string()),
+                note: Some("n".to_string())
+            })
+        );
+        for bad in [
+            r#"{"verdict":"retire","reason":""}"#,
+            r#"{"verdict":"continue","reason":"x"}"#,
+            r#"{"verdict":"maybe"}"#,
+            r#"{"verdict":"retire","reason":"r","extra":1}"#,
+            r#"{"verdict":1}"#,
+            r#"{"reason":"x"}"#,
+        ] {
+            assert!(
+                parse_session_reply(bad.as_bytes()).is_err(),
+                "a session reply of {bad} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn retire_payload_round_trips_and_fact_frames_are_flat_and_bounded() {
+        use corelib::SessionId;
+        let sid = SessionId::new("s").expect("session id");
+        let fact = HookFact::new(FactName::ChannelTurn, sid.clone())
+            .with_channel("slack:dm:C1")
+            .with_field("receipt", "slack:E1");
+        let body = fact_event(&fact).expect("fact frame");
+        let text = String::from_utf8(body).expect("utf8");
+        assert_eq!(
+            text,
+            r#"{"event":"channel_turn","session":"s","channel":"slack:dm:C1","receipt":"slack:E1"}"#
+        );
+        assert!(fact_event(
+            &HookFact::new(FactName::ChannelTurn, sid.clone()).with_field("event", "x")
+        )
+        .is_err());
+        assert!(fact_event(
+            &HookFact::new(FactName::ChannelTurn, sid.clone())
+                .with_field("receipt", "r".repeat(crate::MAX_SESSION_FIELD_BYTES + 1))
+        )
+        .is_err());
+        let record = Retirement {
+            hook: "audit".to_string(),
+            reason: Some("why".to_string()),
+            note: None,
+            event: FactName::ToolCompleted,
+        };
+        let payload = retire_payload(&record);
+        assert_eq!(parse_retire_payload(&payload), Ok(record));
+        for bad in [
+            r#"{"v":2,"hook":"a","reason":"","note":"","event":"tool_completed"}"#,
+            r#"{"v":1,"hook":"","reason":"","note":"","event":"tool_completed"}"#,
+            r#"{"v":1,"hook":"a","reason":"","note":"","event":"nope"}"#,
+            r#"{"v":1,"hook":"a","reason":"","note":""}"#,
+        ] {
+            assert!(
+                parse_retire_payload(bad.as_bytes()).is_err(),
+                "a retire payload of {bad} must be refused"
+            );
+        }
     }
 }

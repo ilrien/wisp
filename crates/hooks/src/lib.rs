@@ -21,9 +21,20 @@ pub use tasks::{
     TaskCancelled, TaskContext, TaskError, TaskId, TaskLimits, TaskManager, TaskReport, TaskStatus,
 };
 
-use crate::wire::PreVerdict;
+use crate::wire::{PreVerdict, SessionReply};
 
+pub mod declaration;
+pub mod fact;
+pub mod retire;
 pub mod wire;
+
+pub use declaration::{
+    class_word, discover_all, parse_declaration, read_declaration, DeclError, HookDeclaration,
+    HookDiscovery, HookSet, HOOKS_DIR, MAX_BODY_BYTES, MAX_DESCRIPTION_BYTES, MAX_HOOK_FILE_BYTES,
+    MAX_NAME_BYTES,
+};
+pub use fact::{ChannelScope, ChannelScopeKind, EventMap, FactName, HookFact};
+pub use retire::{read_retirements, RetireJournal, Retirement, RETIRE_PLUGIN, RETIRE_SCHEMA};
 
 /// First error records kept; overflow is counted, never grown.
 pub const MAX_HOOK_ERRORS: usize = 128;
@@ -101,6 +112,11 @@ pub enum BuildError {
     /// A permission hook cannot fail closed on hangs without a
     /// deadline.
     PermissionWithoutDeadline(String),
+    /// Two declarations in one set claim the same hook name.
+    DuplicateHook(String),
+    /// A declaration tried to make a permission hook an event-map
+    /// subscriber; permission hooks are admission gates only.
+    EventMapPermission(String),
 }
 
 impl fmt::Display for BuildError {
@@ -118,13 +134,23 @@ impl fmt::Display for BuildError {
             BuildError::PermissionWithoutDeadline(name) => {
                 write!(f, "permission hook {name} requires a nonzero hook_deadline")
             }
+            BuildError::DuplicateHook(name) => {
+                write!(f, "duplicate hook declaration: {name}")
+            }
+            BuildError::EventMapPermission(name) => {
+                write!(
+                    f,
+                    "hook {name}: permission hooks are admission gates and cannot be \
+                     declared as event-map hooks"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for BuildError {}
 
-fn head(text: &str) -> String {
+pub(crate) fn head(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars() {
         if out.len() >= MAX_HOOK_TEXT_CHARS {
@@ -138,10 +164,46 @@ fn head(text: &str) -> String {
     out
 }
 
+fn resolve_entry(
+    registry: &Registry,
+    name: &str,
+    declared: HookClass,
+    config: HookConfig,
+    events: EventMap,
+    channel: ChannelScope,
+) -> Result<HookEntry, BuildError> {
+    let plugin = registry
+        .hook_owner(name)
+        .cloned()
+        .ok_or_else(|| BuildError::UnknownHook(name.to_string()))?;
+    let registered = registry
+        .hook_class(name)
+        .ok_or_else(|| BuildError::UnknownHook(name.to_string()))?;
+    if declared != registered {
+        return Err(BuildError::ClassMismatch {
+            name: name.to_string(),
+            declared,
+            registered,
+        });
+    }
+    if declared == HookClass::Permission && config.hook_deadline.is_zero() {
+        return Err(BuildError::PermissionWithoutDeadline(name.to_string()));
+    }
+    Ok(HookEntry {
+        name: name.to_string(),
+        class: declared,
+        plugin,
+        events,
+        channel,
+    })
+}
+
 struct HookEntry {
     name: String,
     class: HookClass,
     plugin: PluginId,
+    events: EventMap,
+    channel: ChannelScope,
 }
 
 impl fmt::Debug for HookEntry {
@@ -150,6 +212,8 @@ impl fmt::Debug for HookEntry {
             .field("name", &self.name)
             .field("class", &self.class)
             .field("plugin", &self.plugin)
+            .field("events", &self.events)
+            .field("channel", &self.channel)
             .finish()
     }
 }
@@ -210,6 +274,17 @@ pub struct HookNote {
     pub note: String,
 }
 
+/// Outcome of one fact dispatch: advisory notes in chain order plus the
+/// retirement verdict, when a hook retired the session.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FactOutcome {
+    pub notes: Vec<HookNote>,
+    pub retirement: Option<Retirement>,
+}
+
+/// Alias for the six v0 session-event dispatch outcome.
+pub type SessionEventOutcome = FactOutcome;
+
 /// Pre-tool verdict for one dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreDecision {
@@ -236,6 +311,7 @@ pub struct HookChain<'a> {
     entries: Vec<HookEntry>,
     config: HookConfig,
     session: Option<SessionId>,
+    retirement: Option<Retirement>,
     errors: Vec<HookError>,
     dropped_errors: u64,
 }
@@ -253,34 +329,65 @@ impl<'a> HookChain<'a> {
     ) -> Result<Self, BuildError> {
         let mut entries = Vec::with_capacity(hooks.len());
         for (name, declared) in hooks {
-            let plugin = registry
-                .hook_owner(name)
-                .cloned()
-                .ok_or_else(|| BuildError::UnknownHook(name.clone()))?;
-            let registered = registry
-                .hook_class(name)
-                .ok_or_else(|| BuildError::UnknownHook(name.clone()))?;
-            if *declared != registered {
-                return Err(BuildError::ClassMismatch {
-                    name: name.clone(),
-                    declared: *declared,
-                    registered,
-                });
-            }
-            if *declared == HookClass::Permission && config.hook_deadline.is_zero() {
-                return Err(BuildError::PermissionWithoutDeadline(name.clone()));
-            }
-            entries.push(HookEntry {
-                name: name.clone(),
-                class: *declared,
-                plugin,
-            });
+            entries.push(resolve_entry(
+                registry,
+                name,
+                *declared,
+                config,
+                EventMap::any(),
+                ChannelScope::Any,
+            )?);
         }
         Ok(HookChain {
             supervisor,
             entries,
             config,
             session: None,
+            retirement: None,
+            errors: Vec::new(),
+            dropped_errors: 0,
+        })
+    }
+
+    /// Builds a chain from declared hook files (v1 event maps and channel
+    /// scopes). Disabled declarations are skipped; duplicate names and
+    /// permission-class declarations refuse before any spawn or call.
+    /// Every enabled name must hold a committed hook contribution of the
+    /// declared class, exactly like [`HookChain::build`].
+    pub fn build_declared(
+        supervisor: &'a mut Supervisor,
+        registry: &Registry,
+        declarations: &[HookDeclaration],
+        config: HookConfig,
+    ) -> Result<Self, BuildError> {
+        let mut entries = Vec::with_capacity(declarations.len());
+        let mut seen: Vec<&str> = Vec::with_capacity(declarations.len());
+        for declaration in declarations {
+            if declaration.class == HookClass::Permission {
+                return Err(BuildError::EventMapPermission(declaration.name.clone()));
+            }
+            if seen.contains(&declaration.name.as_str()) {
+                return Err(BuildError::DuplicateHook(declaration.name.clone()));
+            }
+            seen.push(declaration.name.as_str());
+            if !declaration.enabled {
+                continue;
+            }
+            entries.push(resolve_entry(
+                registry,
+                &declaration.name,
+                declaration.class,
+                config,
+                declaration.events.clone(),
+                declaration.channel.clone(),
+            )?);
+        }
+        Ok(HookChain {
+            supervisor,
+            entries,
+            config,
+            session: None,
+            retirement: None,
             errors: Vec::new(),
             dropped_errors: 0,
         })
@@ -296,6 +403,17 @@ impl<'a> HookChain<'a> {
     /// The bound lifecycle session, if this chain was configured for one.
     pub fn session(&self) -> Option<&SessionId> {
         self.session.as_ref()
+    }
+
+    /// The latched retirement verdict, if an advisory hook returned one.
+    pub fn retirement(&self) -> Option<&Retirement> {
+        self.retirement.as_ref()
+    }
+
+    /// Takes the latched retirement verdict, leaving the chain active (the
+    /// runtime owns enforcing the retired state).
+    pub fn take_retirement(&mut self) -> Option<Retirement> {
+        self.retirement.take()
     }
 
     /// Recorded hook failures (at most [`MAX_HOOK_ERRORS`]).
@@ -537,45 +655,138 @@ impl<'a> HookChain<'a> {
     }
 
     /// Projects one session lifecycle fact. Advisory hooks receive a
-    /// bounded `hook/session` call and may attach a note; observer hooks
-    /// receive the same body through the existing non-blocking
-    /// `hook/observe` notification. Permission hooks are intentionally not
-    /// invoked: lifecycle facts are observations, not post-effect gates.
+    /// bounded `hook/session` call and may attach a note or return a
+    /// retire verdict; observer hooks receive the same body through the
+    /// existing non-blocking `hook/observe` notification. Permission hooks
+    /// are intentionally not invoked: lifecycle facts are observations,
+    /// not post-effect gates.
+    ///
+    /// This v0 signature still returns notes only; a retire verdict is
+    /// latched on the chain ([`HookChain::retirement`]) and returned by
+    /// [`HookChain::session_event_outcome`].
     pub fn session_event(&mut self, event: &SessionEvent) -> Vec<HookNote> {
+        self.session_event_outcome(event).notes
+    }
+
+    /// Projects one session lifecycle fact, returning notes and any
+    /// retirement verdict. Event maps and channel scopes filter which
+    /// subscriptions receive the fact; chains built through v0
+    /// [`HookChain::build`] carry the implicit `*` / any-scope defaults.
+    pub fn session_event_outcome(&mut self, event: &SessionEvent) -> SessionEventOutcome {
         if self
             .session
             .as_ref()
             .is_some_and(|session| session != event.session())
         {
             self.record_session_malformed();
-            return Vec::new();
+            return FactOutcome::default();
         }
         let body = match wire::session_event(event) {
             Ok(body) => body,
             Err(_) => {
                 self.record_session_malformed();
-                return Vec::new();
+                return FactOutcome::default();
             }
         };
+        let name = FactName::from_session_event(event);
+        self.dispatch_fact_body(name, None, &body)
+    }
+
+    /// Dispatches one v1 fact: advisory hooks whose event map and channel
+    /// scope match receive `hook/session`; matching observers receive the
+    /// fire-and-forget `hook/observe` notification. The first retire
+    /// verdict short-circuits the remaining advisory hooks; observers of
+    /// the triggering fact are still notified.
+    pub fn fact(&mut self, fact: &HookFact) -> FactOutcome {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session != &fact.session)
+        {
+            self.record_session_malformed();
+            return FactOutcome::default();
+        }
+        let body = match wire::fact_event(fact) {
+            Ok(body) => body,
+            Err(_) => {
+                self.record_session_malformed();
+                return FactOutcome::default();
+            }
+        };
+        self.dispatch_fact_body(fact.event, fact.channel.as_deref(), &body)
+    }
+
+    fn dispatch_fact_body(
+        &mut self,
+        event: FactName,
+        channel: Option<&str>,
+        body: &[u8],
+    ) -> FactOutcome {
         let mut notes = Vec::new();
+        let mut retirement: Option<Retirement> = None;
         for index in 0..self.entries.len() {
             if self.entries[index].class != HookClass::Advisory {
                 continue;
             }
-            let bytes = match self.call_hook(index, HookPoint::Session, "hook/session", &body) {
+            if !self.entries[index].events.matches(event) {
+                continue;
+            }
+            if !self.entries[index].channel.matches_conversation(channel) {
+                continue;
+            }
+            let hook = self.entries[index].name.clone();
+            let bytes = match self.call_hook(index, HookPoint::Session, "hook/session", body) {
                 Ok(bytes) => bytes,
                 Err(_) => continue,
             };
-            match wire::parse_post_reply(&bytes) {
-                Ok(Some(note)) => notes.push(self.note(index, note)),
-                Ok(None) => {}
+            match wire::parse_session_reply(&bytes) {
+                Ok(SessionReply::Continue { note }) => {
+                    if let Some(note) = note {
+                        notes.push(self.note(index, note));
+                    }
+                }
+                Ok(SessionReply::Retire { reason, note }) => {
+                    let retirement_note = note.clone();
+                    if let Some(note) = note {
+                        notes.push(self.note(index, note));
+                    }
+                    retirement = Some(Retirement::new(hook, reason, retirement_note, event));
+                    break;
+                }
                 Err(_) => {
                     self.malformed(index, HookPoint::Session);
                 }
             }
         }
-        self.notify_observers(HookPoint::Session, &body);
-        notes
+        for index in 0..self.entries.len() {
+            if self.entries[index].class != HookClass::Observer {
+                continue;
+            }
+            if !self.entries[index].events.matches(event) {
+                continue;
+            }
+            if !self.entries[index].channel.matches_conversation(channel) {
+                continue;
+            }
+            let name = self.entries[index].name.clone();
+            let plugin = self.entries[index].plugin.clone();
+            let sent = self
+                .supervisor
+                .control_for(&plugin)
+                .map(|control| control.try_notify("hook/observe", body))
+                .unwrap_or(false);
+            if !sent {
+                self.record(HookError {
+                    hook: name,
+                    point: HookPoint::Session,
+                    kind: ErrorKind::Transport,
+                });
+            }
+        }
+        if self.retirement.is_none() {
+            self.retirement = retirement.clone();
+        }
+        FactOutcome { notes, retirement }
     }
 
     fn record_session_malformed(&mut self) {
@@ -624,6 +835,7 @@ impl fmt::Debug for HookChain<'_> {
             .field("entries", &self.entries)
             .field("config", &self.config)
             .field("session", &self.session)
+            .field("retirement", &self.retirement)
             .field("errors", &self.errors)
             .field("dropped_errors", &self.dropped_errors)
             .finish()
@@ -644,6 +856,10 @@ pub enum SessionError {
     OutstandingTasks(usize),
     /// The caller's bounded wait elapsed before all tasks reported.
     TaskWaitTimeout { active: usize },
+    /// A hook retired the session; it accepts no further work or facts.
+    Retired,
+    /// Recording the retirement cause in the session journal failed.
+    RetireJournal(String),
 }
 
 impl fmt::Display for SessionError {
@@ -661,6 +877,10 @@ impl fmt::Display for SessionError {
                     "session task wait timed out with {active} active task(s)"
                 )
             }
+            Self::Retired => write!(f, "session is retired"),
+            Self::RetireJournal(reason) => {
+                write!(f, "session retirement journal failed: {reason}")
+            }
         }
     }
 }
@@ -676,6 +896,8 @@ pub struct SessionRuntime<'a> {
     session: SessionId,
     started: bool,
     finished: bool,
+    retired: Option<Retirement>,
+    retire_journal: Option<RetireJournal>,
 }
 
 impl fmt::Debug for SessionRuntime<'_> {
@@ -727,7 +949,80 @@ impl<'a> SessionRuntime<'a> {
             session,
             started: false,
             finished: false,
+            retired: None,
+            retire_journal: None,
         })
+    }
+
+    /// Like [`SessionRuntime::new`], but builds the chain from declared
+    /// hook files so event maps and channel scopes apply to the runtime's
+    /// fact stream.
+    pub fn new_declared(
+        supervisor: &'a mut Supervisor,
+        registry: &Registry,
+        declarations: &[HookDeclaration],
+        hook_config: HookConfig,
+        session: SessionId,
+        task_limits: TaskLimits,
+    ) -> Result<Self, SessionError> {
+        let chain = HookChain::build_declared(supervisor, registry, declarations, hook_config)
+            .map_err(SessionError::Build)?
+            .for_session(session.clone());
+        let tasks = TaskManager::new(session.as_str(), task_limits).map_err(SessionError::Task)?;
+        Ok(Self {
+            chain,
+            tasks,
+            session,
+            started: false,
+            finished: false,
+            retired: None,
+            retire_journal: None,
+        })
+    }
+
+    /// Attaches the durable retirement journal (the session's `segments/`
+    /// directory as a [`RetireJournal`]). A retire verdict then appends
+    /// `eve/hook-retire-v0` before the runtime reports the retirement.
+    pub fn with_retire_journal(mut self, journal: RetireJournal) -> Self {
+        self.retire_journal = Some(journal);
+        self
+    }
+
+    /// The retirement verdict that ended this session, if any.
+    pub fn retirement(&self) -> Option<&Retirement> {
+        self.retired.as_ref()
+    }
+
+    /// Whether a hook has retired this session.
+    pub fn is_retired(&self) -> bool {
+        self.retired.is_some()
+    }
+
+    fn refuse_retired(&self) -> Result<(), SessionError> {
+        if self.retired.is_some() {
+            Err(SessionError::Retired)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn apply_outcome(&mut self, outcome: FactOutcome) -> Result<Vec<HookNote>, SessionError> {
+        let mut journal_error = None;
+        if let Some(retirement) = outcome.retirement {
+            if self.retired.is_none() && !self.finished {
+                self.retired = Some(retirement.clone());
+                self.tasks.cancel_all();
+                if let Some(journal) = self.retire_journal.as_mut() {
+                    if let Err(reason) = journal.append(&retirement) {
+                        journal_error = Some(reason);
+                    }
+                }
+            }
+        }
+        if let Some(reason) = journal_error {
+            return Err(SessionError::RetireJournal(reason));
+        }
+        Ok(outcome.notes)
     }
 
     /// Starts the session and projects `session_started` once.
@@ -739,9 +1034,11 @@ impl<'a> SessionRuntime<'a> {
             return Err(SessionError::Lifecycle("session already finished"));
         }
         self.started = true;
-        Ok(self.chain.session_event(&SessionEvent::Started {
+        let event = SessionEvent::Started {
             session: self.session.clone(),
-        }))
+        };
+        let outcome = self.chain.session_event_outcome(&event);
+        self.apply_outcome(outcome)
     }
 
     fn require_started(&self) -> Result<(), SessionError> {
@@ -754,24 +1051,33 @@ impl<'a> SessionRuntime<'a> {
         }
     }
 
+    fn require_active(&self) -> Result<(), SessionError> {
+        self.require_started()?;
+        self.refuse_retired()
+    }
+
     /// Projects a turn-start fact before the host begins polling a provider.
     pub fn turn_started(&mut self, turn: u32) -> Result<Vec<HookNote>, SessionError> {
-        self.require_started()?;
-        Ok(self.chain.session_event(&SessionEvent::TurnStarted {
+        self.require_active()?;
+        let event = SessionEvent::TurnStarted {
             session: self.session.clone(),
             turn,
-        }))
+        };
+        let outcome = self.chain.session_event_outcome(&event);
+        self.apply_outcome(outcome)
     }
 
     /// Projects a host-known terminal tool result. `HookExecutor` calls the
     /// same projection automatically when a chain is session-bound.
     pub fn tool_completed(&mut self, tool: &str, ok: bool) -> Result<Vec<HookNote>, SessionError> {
-        self.require_started()?;
-        Ok(self.chain.session_event(&SessionEvent::ToolCompleted {
+        self.require_active()?;
+        let event = SessionEvent::ToolCompleted {
             session: self.session.clone(),
             tool: tool.to_string(),
             ok,
-        }))
+        };
+        let outcome = self.chain.session_event_outcome(&event);
+        self.apply_outcome(outcome)
     }
 
     /// Projects a turn boundary. `SteeringProvider` also emits this event
@@ -781,12 +1087,23 @@ impl<'a> SessionRuntime<'a> {
         turn: u32,
         outcome: &str,
     ) -> Result<Vec<HookNote>, SessionError> {
-        self.require_started()?;
-        Ok(self.chain.session_event(&SessionEvent::TurnCompleted {
+        self.require_active()?;
+        let event = SessionEvent::TurnCompleted {
             session: self.session.clone(),
             turn,
             outcome: outcome.to_string(),
-        }))
+        };
+        let outcome = self.chain.session_event_outcome(&event);
+        self.apply_outcome(outcome)
+    }
+
+    /// Dispatches one v1 fact through the runtime. A retire verdict ends
+    /// the session exactly as a session-event verdict does; a retired
+    /// session refuses further facts with [`SessionError::Retired`].
+    pub fn dispatch_fact(&mut self, fact: &HookFact) -> Result<Vec<HookNote>, SessionError> {
+        self.require_active()?;
+        let outcome = self.chain.fact(fact);
+        self.apply_outcome(outcome)
     }
 
     /// Admits one background task under this session's owner.
@@ -794,7 +1111,7 @@ impl<'a> SessionRuntime<'a> {
     where
         F: FnOnce(TaskContext) -> Result<Vec<u8>, String> + Send + 'static,
     {
-        self.require_started()?;
+        self.require_active()?;
         self.tasks.submit(label, work).map_err(SessionError::Task)
     }
 
@@ -803,22 +1120,32 @@ impl<'a> SessionRuntime<'a> {
     pub fn poll_tasks(&mut self) -> Result<Vec<TaskReport>, SessionError> {
         self.require_started()?;
         let reports = self.tasks.poll_completed();
-        self.project_reports(&reports);
+        if self.retired.is_none() {
+            self.project_reports(&reports)?;
+        }
         Ok(reports)
     }
 
     /// Projects each drained report to exactly one `task_completed` event.
-    fn project_reports(&mut self, reports: &[TaskReport]) {
+    /// After retirement reports are still reaped but not dispatched as new
+    /// facts, so a retired session emits no further hook traffic.
+    fn project_reports(&mut self, reports: &[TaskReport]) -> Result<(), SessionError> {
         for report in reports {
-            self.chain.session_event(&SessionEvent::TaskCompleted {
+            if self.retired.is_some() {
+                break;
+            }
+            let event = SessionEvent::TaskCompleted {
                 session: self.session.clone(),
                 task: report.id.clone(),
                 label: report.label.clone(),
                 status: report.status,
                 output_bytes: report.output_bytes(),
                 error: clamp_session_error(report.error.as_deref()),
-            });
+            };
+            let outcome = self.chain.session_event_outcome(&event);
+            self.apply_outcome(outcome)?;
         }
+        Ok(())
     }
 
     /// Polls until all owned tasks have reported or the caller's deadline
@@ -839,7 +1166,9 @@ impl<'a> SessionRuntime<'a> {
         self.require_started()?;
         match self.tasks.wait_for_all(timeout) {
             Ok(reports) => {
-                self.project_reports(&reports);
+                if self.retired.is_none() {
+                    self.project_reports(&reports)?;
+                }
                 Ok(reports)
             }
             Err(TaskError::WaitTimeout { active }) => Err(SessionError::TaskWaitTimeout { active }),
@@ -848,6 +1177,9 @@ impl<'a> SessionRuntime<'a> {
     }
 
     /// Finishes only after every owned task has been reaped and observed.
+    /// A retired session's terminal event always carries outcome `retired`;
+    /// a retire verdict returned on the terminal fact itself is ignored
+    /// because the session is already ending.
     pub fn finish(&mut self, outcome: &str) -> Result<Vec<HookNote>, SessionError> {
         self.require_started()?;
         let _ = self.poll_tasks()?;
@@ -855,12 +1187,18 @@ impl<'a> SessionRuntime<'a> {
             return Err(SessionError::OutstandingTasks(self.tasks.active_count()));
         }
         self.tasks.close();
-        let notes = self.chain.session_event(&SessionEvent::Finished {
+        let terminal = if self.retired.is_some() {
+            "retired"
+        } else {
+            outcome
+        };
+        let event = SessionEvent::Finished {
             session: self.session.clone(),
-            outcome: outcome.to_string(),
-        });
+            outcome: terminal.to_string(),
+        };
+        let outcome = self.chain.session_event_outcome(&event);
         self.finished = true;
-        Ok(notes)
+        Ok(outcome.notes)
     }
 
     /// Read-only access to task ownership for host status displays.

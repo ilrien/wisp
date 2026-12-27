@@ -89,24 +89,25 @@ Operator notes only; this prose is never executed.
    one broken file refuses rather than running a partial set.
 4. Two files declaring the same `name` is a discovery error naming both
    paths. The name is the subscription identity.
-5. The file stem (without `.md`) must equal the declared `name`, so
-   renaming a file without editing the declaration is a visible error
-   rather than two names for one hook. This follows the command-asset
-   stem rule and eve's name-is-path-sans-extension convention.
-6. Frontmatter grammar: `key: value` lines between a leading `---"`
+5. Frontmatter grammar: `key: value` lines between a leading `---`
    line and a closing line that is exactly `---`; blank lines and
    `#` comment lines are ignored; duplicate keys, unknown fields, a
    line without `:`, invalid field names, and unterminated quotes are
    refused; single- and double-quoted scalar values are unquoted with
    backslash/`''` escapes. CRLF is normalised to LF.
-7. Body: operator notes, bounded at 8192 bytes. It is never parsed as
+6. Body: operator notes, bounded at 8192 bytes. It is never parsed as
    code and never affects dispatch.
+
+The file name is a convention (naming `audit.md` for `name: audit`), not
+a second identity: like schedules, the declared `name` is the identity
+and the file name is free, so two files can collide on `name` and be
+refused by the duplicate rule.
 
 ### Fields
 
 | field | required | rule |
 | --- | --- | --- |
-| `name` | yes | 1..=64 bytes of `[A-Za-z0-9._-]`; equal to file stem; unique in the project |
+| `name` | yes | 1..=64 bytes of `[A-Za-z0-9._-]`; unique in the project |
 | `class` | yes | `advisory` or `observer`; `permission` is refused (see below) |
 | `events` | yes | comma-separated fact names from [the vocabulary](#hookable-facts), or `*`; at least one token; duplicates refused; unknown names refused naming the token |
 | `channel` | no | `*`, `<adapter>`, or `<adapter>:<scope>`; adapter `[a-z0-9][a-z0-9._-]{0,31}`; scope `dm`, `channel`, or `thread`; omitted or `*` means any fact |
@@ -365,10 +366,11 @@ to `MAX_HOOK_TEXT_CHARS` 300) and are stored bounded.
   retirement and answers the same verdict through
   `FactOutcome`/`SessionEventOutcome`.
 - No fact is dispatched for a retired session after the triggering
-  fact: the runtime refuses further projections with
-  `SessionError::Retired`. A retire verdict returned while handling
-  `session_finished` is ignored — the session is already terminal and
-  has no later fact to affect.
+  fact except the terminal `session_finished` projected by `finish`;
+  the runtime refuses further projections with `SessionError::Retired`.
+  A retire verdict returned while handling `session_finished` is
+  ignored — the session is already terminal and has no later fact to
+  affect.
 
 ### What the session records
 
@@ -513,11 +515,13 @@ wisp hooks list [project-dir] [--json]
   `ChannelScope` parsing and key matching, `HookFact` builders for the
   channel seam.
 - `crates/hooks/src/declaration.rs` — frontmatter parser, field
-  bounds, file discovery, stem/name rule, duplicate detection,
-  permission-class refusal, disabled files.
+  bounds, file discovery, free file names with duplicate-name
+  detection, permission-class refusal, disabled files.
 - `crates/hooks/src/wire.rs` — fact frame encoder, extended
   `hook/session` reply parser (`SessionReply`), retirement payload
   codec round-trips.
+- `crates/hooks/src/retire.rs` — `RetireJournal` locked append,
+  `read_retirements` lock-free replay, and malformed-record refusal.
 - `crates/hooks/tests/hooks_v1.rs` — event-map matching (named,
   wildcard, non-matching), channel-scoped binding only on its channel's
   facts, declarative discovery/parse/refusal rules, retire verdict
@@ -525,5 +529,7 @@ wisp hooks list [project-dir] [--json]
   active task and refused post-retire turns/tasks, and negative
   fixtures keeping fail-closed permission pre-dispatch intact.
 - `crates/cli/src/hooks_cli.rs` and `crates/cli/tests/hooks_decl.rs` —
-  the `wisp hooks list` surface, JSON shape, exit codes, completion
-  entry, and the pinned command counts.
+  the `wisp hooks list` surface, JSON shape, exit codes, and
+  read-only discovery; `crates/cli/src/argv_spec.rs` and the registry
+  tests pin the argv-only entry and completion, and the comparison and
+  Pi-gap claim tests pin the updated command counts.

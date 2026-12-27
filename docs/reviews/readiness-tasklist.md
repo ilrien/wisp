@@ -19,6 +19,30 @@ lower-level goldens for rendering and failure isolation. An operator should
 be able to run the acceptance matrix without manually checking individual
 commands.
 
+## Exit-gate declaration · 2026-12-27
+
+The operator-runnable acceptance matrix (`dist/acceptance.sh`, dispatched
+through `.github/workflows/acceptance.yml`) built both documented install
+channels on `ubuntu-24.04` from commit `b19c68dc` — the native archive from
+`dist/package.sh` and the local source install from `dist/install-local.sh`
+— and ran the gate probes as suites from those installed binaries with
+offline loopback providers. Acceptance run `52037011961` passed all 34
+suites across the four gates (artifact `wisp-acceptance-52037011961-1`:
+`summary.md`, `results.tsv`, and per-suite logs). On the same commit, verify
+run `52036942791` passed fmt, check, clippy, the MSRV floor, the crate-lint
+manifest, and all 18 negative gate fixtures; tests run `52036942779` passed
+the workspace suite with 225 `test result: ok` lines and zero
+`test result: FAILED`. No paid or live provider ran; the matrix refuses
+`WISP_LIVE_TEST` and those checks stay opt-in in
+`.github/workflows/live-provider.yml`.
+
+| Gate | Status | Evidence on `b19c68dc` | Remaining gap |
+| --- | --- | --- | --- |
+| **Install** | **Closed** | Both layouts ship `wisp`, `wisp-fs`, `wisp-bash`, and `wisp-git`, report `wisp 0.1.0`, resolve the `core`/`fs`/`bash`/`git`/`provider`/`skills` loadout with no `MISSING` member, pass `wisp doctor --format json`, and the native manifest stamps `x86_64-unknown-linux-gnu` as `validated: true` (`install-probes`). `install-smoke` verifies checksums, notices coverage, the WASM preamble, both channels, and the loopback edit, verification, review, recovery, interruption, resume, and provider-failure journeys from both layouts with terminal captures and separate file/Git-index assertions. Bare `wisp` on a PTY opens the local browser companion with a private loopback URL, matching the current documented default (`install-bare-wisp-native/source`, 16 tests each); the 20-test browser-companion `web` suite also passes from both installed binaries (`install-web-native/source`), including loopback prompts with `tool/edit`, shell approvals, reload, and restart persistence. The fullscreen terminal journeys explicitly launch `wisp tui`. | None. |
+| **Daily use** | **Closed** | Both layouts pass the 27-test installed-binary `pty_surface` suite (`daily-pty-native/source`), covering first setup and masked login, model picker and provider recovery, ranked command/file completion and search, approved edit, failed check then recovery and successful check, review, interruption, resume, selective recovery, and reopening at 44×16 and 80×24; it asserts pane captures, file contents, Git index bytes, and journal stages. `authority_matrix` and `policy_trust_matrix` pass from both layouts (project trust, policy persistence, approval replay), `changes` passes (dirty-tree review, staged/unstaged/conflicted views, repository search), the clean-repository probe verifies clean `changes`/`review`/`staged` output, `frontend` and `tuilib` cover ranked search and render goldens, and `resize-matrix.sh` walks 12 named sizes in a real `wisp tui` pane (3 refused by tmux's floor) and exits 0 cleanly. The `TMUX_BIN` ordering bug that stopped `resize-matrix.sh` under `set -u` was fixed in this change. | None. |
+| **Unattended use** | **Closed** | The unattended suites pass from both installed layouts. `exec` (32 tests) covers text, NDJSON, and final-json contracts, with exit statuses and journal boundaries distinguishing model success, demo mode, failed shell verification, missing credentials, refusal, and SIGINT interruption. `provider_failures` covers 429 retry/exhaustion, 401 rejection, model switch, OAuth refresh failure, and custom-endpoint failures; `queue` and `fleet` cover cancellation and resume; `events`, `state`, `report`, and `usage` agree on journal boundaries and incomplete-usage reporting; `coding_session` (14 tests) covers edit/verify/replay/resume, review path selection, configured deny, partial/interrupted provider runs, SIGINT cleanup, and selective recovery. | None. |
+| **Supported surface** | **Open** | Host probe records Linux x86_64, target `x86_64-unknown-linux-gnu`, the validated manifest, and offline-only execution. Offline `provider` tests (126), `config` credentials and trust tests (27), and `auth` plus `oauth` tests (17) pass from both installed layouts. The locked/offline workspace gates and deterministic fixture runs reproduced on `b19c68dc` (verify `52036942791`, tests `52036942779`). | Current-host packaged layout and offline provider conformance are proven, but fresh native evidence on `b19c68dc` is missing for the other advertised hosts: Linux arm64 passed on older `025d1287` (run `51633207081`), Windows x64 has partial build/install/provider/credential evidence on `025d1287` with no terminal/PTY path and unverified owner-only ACL, and macOS arm64 remains blocked on GitHub `macos-15` runner availability. Paid/live provider flows remain opt-in in `.github/workflows/live-provider.yml` and unverified here; quiet-host measurement remains separate. |
+
 ## Installed CLI audit · 2026-11-29
 
 The stock Linux x86-64 development install can open a coding session,

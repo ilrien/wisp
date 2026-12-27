@@ -18,6 +18,7 @@ mod authority;
 mod branch;
 mod callargs;
 mod channel_cli;
+mod channel_host;
 mod cmd;
 mod command_contrib;
 mod complete;
@@ -107,6 +108,7 @@ fn usage() -> ! {
     eprintln!("       wisp web [workspace-root] [--port <port>] [--demo]");
     eprintln!("       wisp serve [project-root] [--port <port>] [--demo]");
     eprintln!("       wisp channels list");
+    eprintln!("       wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]");
     eprintln!("       {}", EXEC_USAGE);
     eprintln!("       {}", doctor::USAGE);
     eprintln!("       wisp usage [session-root]");

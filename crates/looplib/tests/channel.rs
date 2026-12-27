@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use looplib::channel::Channel;
+use looplib::channel::{Channel, ChannelReply};
 use pluginapi::registry::Disposable;
 
 #[derive(Debug)]
@@ -28,6 +28,12 @@ impl Channel for DummyChannel {
     }
     fn describe(&self) -> String {
         "dummy channel".to_string()
+    }
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        if reply.text.is_empty() {
+            return Err("an empty reply is not a send".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -63,6 +69,9 @@ fn a_channel_reports_start_failure() {
         fn describe(&self) -> String {
             "broken channel".to_string()
         }
+        fn deliver(&mut self, _reply: &ChannelReply) -> Result<(), String> {
+            Err("cannot send".to_string())
+        }
     }
     let mut b = Broken;
     assert_eq!(
@@ -70,4 +79,24 @@ fn a_channel_reports_start_failure() {
         Err("cannot run".to_string())
     );
     let _ = Ordering::Relaxed;
+}
+
+#[test]
+fn a_channel_reports_an_undeliverable_reply() {
+    let mut c = DummyChannel { started: false };
+    let reply = ChannelReply {
+        conversation: "discord:dm:c1".to_string(),
+        session_id: "discord-dm-00000000000000000000000000000000".to_string(),
+        route: "c1".to_string(),
+        text: "hello".to_string(),
+    };
+    assert!(c.deliver(&reply).is_ok());
+    let empty = ChannelReply {
+        text: String::new(),
+        ..reply
+    };
+    assert_eq!(
+        c.deliver(&empty),
+        Err("an empty reply is not a send".to_string())
+    );
 }

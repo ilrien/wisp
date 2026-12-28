@@ -47,6 +47,8 @@ pub struct CategoryUsage {
     pub caches: u64,
     pub inbox: u64,
     pub assets: u64,
+    /// Offloaded tool results under `<root>/tool-results/`.
+    pub tool_results: u64,
 }
 
 /// Which of the eight accounted categories one file belongs to.

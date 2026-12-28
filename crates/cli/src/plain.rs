@@ -4097,4 +4097,73 @@ mod tests {
             .expect("secret reads");
         assert_eq!(key.as_deref(), Some("partrest"));
     }
+
+    #[test]
+    fn question_prompts_take_text_and_closed_stdin_waits_on_the_answer_file() {
+        use crate::session::{PromptAnswer, PromptKind};
+        let root = testsupport::scratch::scratch("wisp-plain-question");
+        let mut diagnostics = Vec::new();
+        let answer = answer_prompt(
+            &mut Cursor::new(b"\n  typed answer  \n"),
+            &mut diagnostics,
+            "q-1",
+            PromptKind::Question,
+            "Which branch?",
+            &root,
+            "s-1",
+        )
+        .expect("a question takes text");
+        assert_eq!(answer, PromptAnswer::Answer("typed answer".to_string()));
+        let printed = String::from_utf8(diagnostics).expect("diagnostics utf8");
+        assert!(printed.contains("Which branch?"), "{printed:?}");
+
+        {
+            let _serial = UI_WAIT_SERIAL
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let previous = std::env::var("WISP_UI_ANSWER_WAIT_SECS").ok();
+            std::env::remove_var("WISP_UI_ANSWER_WAIT_SECS");
+            let error = answer_prompt(
+                &mut Cursor::new(b""),
+                &mut Vec::new(),
+                "q-1",
+                PromptKind::Question,
+                "Which branch?",
+                &root,
+                "s-1",
+            )
+            .expect_err("EOF without a wait refuses");
+            assert!(
+                error.contains("input ended while an answer was required"),
+                "{error}"
+            );
+            match previous {
+                Some(value) => std::env::set_var("WISP_UI_ANSWER_WAIT_SECS", value),
+                None => std::env::remove_var("WISP_UI_ANSWER_WAIT_SECS"),
+            }
+        }
+
+        let _wait = ScopedUiWait::set("10");
+        let answers = root.join(corelib::inbox::UI_ANSWER_FILE);
+        corelib::inbox::append_ui_answer(
+            &answers,
+            &corelib::inbox::InboxMessage {
+                token: "q-2".to_string(),
+                session: "s-1".to_string(),
+                text: "green".to_string(),
+            },
+        )
+        .expect("the answer appends");
+        let answer = answer_prompt(
+            &mut Cursor::new(b""),
+            &mut Vec::new(),
+            "q-2",
+            PromptKind::Question,
+            "Which colour?",
+            &root,
+            "s-1",
+        )
+        .expect("the supervisor answered the question");
+        assert_eq!(answer, PromptAnswer::Answer("green".to_string()));
+    }
 }

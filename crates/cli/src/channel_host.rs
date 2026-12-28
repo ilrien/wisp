@@ -942,6 +942,65 @@ mod tests {
     }
 
     #[test]
+    fn decide_settles_a_question_park_with_answer_text_and_refuses_missing_answer() {
+        let f = fixture("decide-question");
+        let turn = slack_turn("C1", "slack:EvDecideQuestion", "hello");
+        let session_id = turn.session_id;
+        let root = f.scratch.path().join(&session_id);
+        std::fs::create_dir_all(&root).expect("session root");
+        let outbox = root.join(inbox::UI_FILE);
+        for (token, text) in [
+            ("q-c", "confirm\nrun `cargo test`?"),
+            ("q-q", "question\nPick one\n- A — first\n- B — second"),
+        ] {
+            inbox::append_ui(
+                &outbox,
+                &InboxMessage {
+                    token: token.to_string(),
+                    session: session_id.clone(),
+                    text: text.to_string(),
+                },
+            )
+            .expect("outbox append");
+        }
+
+        let missing = decision(&session_id, "q-q", false, "slack:i1");
+        let error = f
+            .host
+            .decide(&missing)
+            .expect_err("a question needs an answer text");
+        assert!(error.contains("requires an answer text"), "{error}");
+
+        let mut confirm_with_text = decision(&session_id, "q-c", true, "slack:i2");
+        confirm_with_text.answer = Some("not a consent word".to_string());
+        let error = f
+            .host
+            .decide(&confirm_with_text)
+            .expect_err("a confirm takes allow, not answer text");
+        assert!(error.contains("confirmation"), "{error}");
+
+        let mut answer = decision(&session_id, "q-q", false, "slack:i3");
+        answer.answer = Some("  Beta  ".to_string());
+        f.host
+            .decide(&answer)
+            .expect("a question answer writes the answer file");
+        let answers_path = root.join(inbox::UI_ANSWER_FILE);
+        let (answers, _) = inbox::read_ui_answers_from(&answers_path, 0).expect("answers read");
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0].token, "q-q");
+        assert_eq!(answers[0].session, session_id);
+        assert_eq!(answers[0].text, "Beta");
+
+        let mut duplicate = decision(&session_id, "q-q", false, "slack:i4");
+        duplicate.answer = Some("Other".to_string());
+        f.host
+            .decide(&duplicate)
+            .expect("the already-answered question is idempotent");
+        let (answers, _) = inbox::read_ui_answers_from(&answers_path, 0).expect("answers read");
+        assert_eq!(answers.len(), 1, "no duplicate question answer line");
+    }
+
+    #[test]
     fn invalid_prompts_sessions_receipts_and_conversations_write_nothing() {
         let f = fixture("validate");
         let base = slack_turn("C1", "slack:EvVal", "hello");

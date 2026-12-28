@@ -1,6 +1,7 @@
 //! RD-38: optional built-in diagnostics/code navigation validated through
 //! the shipped binary and the same coding workflow as the default loadout.
 
+use corelib::inbox;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -151,7 +152,7 @@ impl Fixture {
         command
     }
 
-    fn exec_with_provider(&self, root: &Path, prompt: &str, base_url: &str) -> Output {
+    fn exec_command_with_provider(&self, root: &Path, prompt: &str, base_url: &str) -> Command {
         let mut command = self.command();
         command
             .args([
@@ -167,6 +168,11 @@ impl Fixture {
             ])
             .env("WISP_PROVIDER_MOCK_API_KEY", "loopback-key")
             .env("WISP_PROVIDER_MOCK_BASE_URL", base_url);
+        command
+    }
+
+    fn exec_with_provider(&self, root: &Path, prompt: &str, base_url: &str) -> Output {
+        let command = self.exec_command_with_provider(root, prompt, base_url);
         run_wisp_command(command, PROCESS_TIMEOUT, &format!("wisp exec {prompt}"))
     }
 }
@@ -479,6 +485,27 @@ fn serve_request(mut stream: TcpStream, route: &Router, recorded: &Mutex<Vec<Str
 
 fn tool_rounds(body: &str) -> usize {
     body.matches("\"role\":\"tool\"").count()
+}
+
+fn wait_for_ui_request(root: &Path, method: &str, timeout: Duration) -> inbox::InboxMessage {
+    let outbox = root.join(inbox::UI_FILE);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok((requests, _)) = inbox::read_ui_from(&outbox, 0) {
+            if let Some(request) = requests
+                .iter()
+                .find(|request| request.text.starts_with(&format!("{method}\n")))
+            {
+                return request.clone();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for a {method} request in {}",
+            outbox.display()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn write_real_project(project: &Path) {
@@ -886,5 +913,213 @@ fn optional_diagnostics_obeys_user_layer_deny_ask_and_fallback() {
         !invalid_requests[0].contains("\"name\":\"tool/diagnostics\""),
         "invalid optional setting falls back to disabled: {}",
         invalid_requests[0]
+    );
+}
+
+#[test]
+fn optional_ask_question_is_opt_in_and_returns_unavailable_headless() {
+    ensure_loadout_binaries();
+    let fixture = Fixture::new("askq-headless");
+
+    // The tool is offered only when the user layer enables it.
+    fixture.set_user_config("tools.builtins = ask_question\n");
+    let server = MockServer::start(|body| {
+        if !body.contains("ASKQ-HEADLESS") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response(
+                "askq-1",
+                "tool/ask_question",
+                r#"{"question":"Which branch?","options":[{"label":"main","description":"ship it"},{"label":"feature","description":"try it"}]}"#,
+            ),
+            1 => text_response("ASKQ-HEADLESS-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let root = fixture.temp.path().join("sess-askq-headless");
+    let output = fixture.exec_with_provider(&root, "ASKQ-HEADLESS", server.base_url());
+    assert_success("ask_question headless", &output);
+    assert!(stdout_text(&output).contains("ASKQ-HEADLESS-DONE"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].contains("\"name\":\"tool/ask_question\""),
+        "the enabled built-in is offered: {}",
+        requests[0]
+    );
+    assert!(
+        requests[1].contains("unavailable"),
+        "a headless surface returns the unavailable result: {}",
+        requests[1]
+    );
+
+    // Project config cannot enable the optional built-in.
+    fixture.set_user_config("# user enables nothing\n");
+    fixture.set_project_config("tools.builtins = ask_question\n");
+    let project_server = MockServer::start(|body| {
+        if body.contains("ASKQ-PROJECT") {
+            text_response("ASKQ-PROJECT-DONE")
+        } else {
+            text_response("UNRELATED")
+        }
+    });
+    let project_root = fixture.temp.path().join("sess-askq-project");
+    let project_output =
+        fixture.exec_with_provider(&project_root, "ASKQ-PROJECT", project_server.base_url());
+    assert_success("project ask_question suggestion", &project_output);
+    let project_requests = project_server.requests();
+    assert_eq!(project_requests.len(), 1);
+    assert!(
+        !project_requests[0].contains("\"name\":\"tool/ask_question\""),
+        "project tools.builtins is ignored: {}",
+        project_requests[0]
+    );
+    fixture.set_project_config("# empty project config\n");
+
+    // Exact hard denial withholds the offered tool.
+    fixture
+        .set_user_config("tools.builtins = ask_question\npolicy.deny_tools = tool/ask_question\n");
+    let deny_server = MockServer::start(|body| {
+        if body.contains("ASKQ-DENY") {
+            text_response("ASKQ-DENY-DONE")
+        } else {
+            text_response("UNRELATED")
+        }
+    });
+    let deny_root = fixture.temp.path().join("sess-askq-deny");
+    let deny_output = fixture.exec_with_provider(&deny_root, "ASKQ-DENY", deny_server.base_url());
+    assert_success("denied ask_question", &deny_output);
+    let deny_requests = deny_server.requests();
+    assert_eq!(deny_requests.len(), 1);
+    assert!(
+        !deny_requests[0].contains("\"name\":\"tool/ask_question\""),
+        "policy.deny_tools withholds ask_question: {}",
+        deny_requests[0]
+    );
+}
+
+#[test]
+fn optional_ask_question_wait_path_and_configured_shapes_answer_through_the_binary() {
+    ensure_loadout_binaries();
+    let fixture = Fixture::new("askq-wait");
+
+    // Headless exec with the web/channel answer wait parks the question
+    // on ui.outbox; `wisp answer --text` settles it and the model reads
+    // the normalized option label.
+    fixture.set_user_config("tools.builtins = ask_question\n");
+    let ask_server = MockServer::start(|body| {
+        if !body.contains("ASKQ-WAIT") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response(
+                "askq-wait-1",
+                "tool/ask_question",
+                r#"{"question":"Which branch?","options":[{"label":"main","description":"ship it"},{"label":"feature","description":"try it"}]}"#,
+            ),
+            1 => text_response("ASKQ-WAIT-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let wait_root = fixture.temp.path().join("sess-askq-wait");
+    let child = fixture
+        .exec_command_with_provider(&wait_root, "ASKQ-WAIT", ask_server.base_url())
+        .env("WISP_WEB_UI_APPROVAL", "1")
+        .env("WISP_UI_ANSWER_WAIT_SECS", "20")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ask_question wait");
+    let request = wait_for_ui_request(&wait_root, "question", Duration::from_secs(15));
+    assert!(
+        request.text.contains("- feature — try it"),
+        "the question body carries the choices: {}",
+        request.text
+    );
+    let answer = fixture
+        .command()
+        .args([
+            "answer",
+            "--dir",
+            wait_root.to_str().expect("root"),
+            "--session",
+            &request.session,
+            "--text",
+            "2",
+            &request.token,
+        ])
+        .output()
+        .expect("wisp answer --text runs");
+    assert_success("wisp answer --text", &answer);
+    let output = collect_output(child, Duration::from_secs(30), "ask_question wait exec");
+    assert_success("ask_question wait exec", &output);
+    assert!(stdout_text(&output).contains("ASKQ-WAIT-DONE"));
+    let requests = ask_server.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[1].contains("answered") && requests[1].contains("feature"),
+        "the option number normalizes to its label for the model: {}",
+        requests[1]
+    );
+
+    // A configured approval shape parks a tool call in headless exec and
+    // is answered through the same outbox/answer file when the wait is on.
+    fixture.set_user_config("policy.approval.tool/shell = always\n");
+    let shape_server = MockServer::start(|body| {
+        if !body.contains("SHAPE-ALWAYS") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response("shape-1", "tool/shell", r#"{"command":"printf SHAPE-RAN"}"#),
+            _ => text_response("SHAPE-DONE"),
+        }
+    });
+    let headless_root = fixture.temp.path().join("sess-shape-headless");
+    let headless =
+        fixture.exec_with_provider(&headless_root, "SHAPE-ALWAYS", shape_server.base_url());
+    assert!(
+        !headless.status.success(),
+        "an always shape refuses a headless call without a wait: {}",
+        stdout_text(&headless)
+    );
+    assert!(
+        stderr_text(&headless).contains("approval required"),
+        "the refusal names the missing approval: {}",
+        stderr_text(&headless)
+    );
+    let wait_shape_root = fixture.temp.path().join("sess-shape-wait");
+    let shape_child = fixture
+        .exec_command_with_provider(&wait_shape_root, "SHAPE-ALWAYS", shape_server.base_url())
+        .env("WISP_WEB_UI_APPROVAL", "1")
+        .env("WISP_UI_ANSWER_WAIT_SECS", "20")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn shape wait");
+    let shape_request = wait_for_ui_request(&wait_shape_root, "confirm", Duration::from_secs(15));
+    let shape_answer = fixture
+        .command()
+        .args([
+            "answer",
+            "--dir",
+            wait_shape_root.to_str().expect("root"),
+            "--session",
+            &shape_request.session,
+            &shape_request.token,
+            "y",
+        ])
+        .output()
+        .expect("wisp answer y runs");
+    assert_success("wisp answer y", &shape_answer);
+    let shape_output = collect_output(shape_child, Duration::from_secs(30), "shape wait exec");
+    assert_success("shape wait exec", &shape_output);
+    assert!(stdout_text(&shape_output).contains("SHAPE-DONE"));
+    let shape_requests = shape_server.requests();
+    assert_eq!(shape_requests.len(), 3, "{shape_requests:?}");
+    assert!(
+        shape_requests[2].contains("SHAPE-RAN"),
+        "the approved tool call ran and its output reached the model: {}",
+        shape_requests[2]
     );
 }

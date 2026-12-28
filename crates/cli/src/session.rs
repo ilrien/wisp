@@ -5147,12 +5147,51 @@ impl ChatSession {
         )
     }
 
+    #[cfg(test)]
+    fn open_with_test_builtins(
+        root: &Path,
+        live: Option<LiveProvider>,
+        approval_shapes: config::ApprovalShapes,
+        ask_question: bool,
+    ) -> Result<Self, String> {
+        Self::open_with_policy_builtins(
+            root,
+            live,
+            BTreeSet::new(),
+            None,
+            approval_shapes,
+            Some(crate::diagnostics::BuiltinSetting {
+                diagnostics: false,
+                ask_question,
+                notices: Vec::new(),
+            }),
+        )
+    }
+
     fn open_with_policy(
         root: &Path,
         live: Option<LiveProvider>,
         hard_deny_tools: BTreeSet<String>,
         policy_notice: Option<String>,
         approval_shapes: config::ApprovalShapes,
+    ) -> Result<Self, String> {
+        Self::open_with_policy_builtins(
+            root,
+            live,
+            hard_deny_tools,
+            policy_notice,
+            approval_shapes,
+            None,
+        )
+    }
+
+    fn open_with_policy_builtins(
+        root: &Path,
+        live: Option<LiveProvider>,
+        hard_deny_tools: BTreeSet<String>,
+        policy_notice: Option<String>,
+        approval_shapes: config::ApprovalShapes,
+        builtin_setting: Option<crate::diagnostics::BuiltinSetting>,
     ) -> Result<Self, String> {
         // A hard kill leaves the CLI's own scratch trees behind, and the
         // quota walk charges the staged copy of the journal as journal
@@ -5195,10 +5234,10 @@ impl ChatSession {
         });
         let (completion_rows, completion_rows_notice) = Self::read_completion_rows();
         let (local_plugins, local_plugin_notice) = Self::read_local_plugin_config();
-        let builtin_setting = if cfg!(test) {
-            crate::diagnostics::BuiltinSetting::default()
-        } else {
-            crate::diagnostics::read_setting()
+        let builtin_setting = match builtin_setting {
+            Some(setting) => setting,
+            None if cfg!(test) => crate::diagnostics::BuiltinSetting::default(),
+            None => crate::diagnostics::read_setting(),
         };
         // Unit tests read no host files: defaults, like the
         // host-only catalog. Production loads the operator's table;
@@ -21945,6 +21984,32 @@ pub(crate) mod tests {
         let start = std::time::Instant::now();
         loop {
             match ChatSession::open_without_hard_denies(dir, live.clone()) {
+                Ok(session) => return session,
+                Err(error)
+                    if error.contains("lock held")
+                        && start.elapsed() < std::time::Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("session opens: {error}"),
+            }
+        }
+    }
+
+    fn test_session(
+        dir: &Path,
+        live: Option<LiveProvider>,
+        shapes: config::ApprovalShapes,
+        ask_question: bool,
+    ) -> ChatSession {
+        let start = std::time::Instant::now();
+        loop {
+            match ChatSession::open_with_test_builtins(
+                dir,
+                live.clone(),
+                shapes.clone(),
+                ask_question,
+            ) {
                 Ok(session) => return session,
                 Err(error)
                     if error.contains("lock held")
@@ -44259,5 +44324,553 @@ pub(crate) mod tests {
             Some(v) => std::env::set_var(config::credentials::CREDENTIALS_FILE_ENV, v),
             None => std::env::remove_var(config::credentials::CREDENTIALS_FILE_ENV),
         }
+    }
+
+    #[test]
+    fn configured_always_shape_asks_on_every_call() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-1", SHELL_TOOL, "{\"command\":\"printf one\"}"),
+            sse_text_turn("first answered"),
+            sse_tool_turn("", "call-2", SHELL_TOOL, "{\"command\":\"printf two\"}"),
+            sse_text_turn("second answered"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut shapes = config::ApprovalShapes::default();
+        shapes
+            .tools
+            .insert(SHELL_TOOL.to_string(), pluginapi::approval::always());
+        let mut session = test_session(&dir, Some(mock_live_on("m1", &base_url)), shapes, false);
+        let _project = bare_project(&mut session);
+        // `/policy allow` reapplies the user-layer shapes: always still
+        // adds its gate beside an Allow base rule.
+        session.apply_policy_rule(PolicyRule::Allow);
+        let mut draw = |_: &ChatView| {};
+        type_line(&mut session, "run one");
+        assert!(
+            session.pending_tool.is_some(),
+            "always parks the first call"
+        );
+        session.handle_key_with_pump(InputKey::Char('y'), &mut draw, &mut NullPump);
+        type_line(&mut session, "run two");
+        assert!(
+            session.pending_tool.is_some(),
+            "always parks the second call"
+        );
+        session.handle_key_with_pump(InputKey::Char('y'), &mut draw, &mut NullPump);
+        server.join().expect("server drains");
+        let log = session.agent_loop.approval_log();
+        let shell: Vec<_> = log.iter().filter(|r| r.tool == SHELL_TOOL).collect();
+        assert_eq!(shell.len(), 2, "{shell:?}");
+        assert!(
+            shell
+                .iter()
+                .all(|r| r.decision == pluginapi::approval::ApprovalDecision::AllowedByAsk),
+            "every always call was approved by ask: {shell:?}"
+        );
+        assert_eq!(bodies.lock().expect("bodies").len(), 4);
+    }
+
+    #[test]
+    fn once_shape_remembers_the_approval_for_the_session() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-1", SHELL_TOOL, "{\"command\":\"printf once1\"}"),
+            sse_text_turn("first once"),
+            sse_tool_turn("", "call-2", SHELL_TOOL, "{\"command\":\"printf once2\"}"),
+            sse_text_turn("second once"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut shapes = config::ApprovalShapes::default();
+        shapes
+            .tools
+            .insert(SHELL_TOOL.to_string(), pluginapi::approval::once());
+        let mut session = test_session(&dir, Some(mock_live_on("m1", &base_url)), shapes, false);
+        let _project = bare_project(&mut session);
+        let mut draw = |_: &ChatView| {};
+        type_line(&mut session, "run once");
+        assert!(session.pending_tool.is_some(), "once parks the first call");
+        session.handle_key_with_pump(InputKey::Char('y'), &mut draw, &mut NullPump);
+        type_line(&mut session, "run once again");
+        assert!(
+            session.pending_tool.is_none(),
+            "the remembered grant covers the second call"
+        );
+        server.join().expect("server drains");
+        let log = session.agent_loop.approval_log();
+        let shell: Vec<_> = log.iter().filter(|r| r.tool == SHELL_TOOL).collect();
+        assert_eq!(shell.len(), 2, "{shell:?}");
+        assert_eq!(
+            shell[0].decision,
+            pluginapi::approval::ApprovalDecision::AllowedByAsk
+        );
+        assert_eq!(
+            shell[1].decision,
+            pluginapi::approval::ApprovalDecision::AllowedBySession
+        );
+        assert_eq!(
+            shell[1].detail, "session approval",
+            "the remembered once grant decides the second call"
+        );
+        assert_eq!(bodies.lock().expect("bodies").len(), 4);
+    }
+
+    #[test]
+    fn auto_shape_uses_the_classifier_and_asks_without_one() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-1", SHELL_TOOL, "{\"command\":\"printf auto1\"}"),
+            sse_text_turn("auto first"),
+            sse_tool_turn("", "call-2", SHELL_TOOL, "{\"command\":\"printf auto2\"}"),
+            sse_text_turn("auto second"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut shapes = config::ApprovalShapes::default();
+        shapes
+            .tools
+            .insert(SHELL_TOOL.to_string(), pluginapi::approval::auto());
+        let mut session = test_session(&dir, Some(mock_live_on("m1", &base_url)), shapes, false);
+        let _project = bare_project(&mut session);
+        session
+            .agent_loop
+            .set_approval_classifier(Box::new(pluginapi::approval::ScriptedClassifier::caution()));
+        let mut draw = |_: &ChatView| {};
+        type_line(&mut session, "run auto caution");
+        assert!(session.pending_tool.is_some(), "caution asks");
+        session.handle_key_with_pump(InputKey::Char('y'), &mut draw, &mut NullPump);
+        session
+            .agent_loop
+            .set_approval_classifier(Box::new(pluginapi::approval::ScriptedClassifier::clear()));
+        type_line(&mut session, "run auto clear");
+        assert!(
+            session.pending_tool.is_none(),
+            "a clear classifier verdict runs without a prompt"
+        );
+        server.join().expect("server drains");
+        let log = session.agent_loop.approval_log();
+        let shell: Vec<_> = log.iter().filter(|r| r.tool == SHELL_TOOL).collect();
+        assert_eq!(shell.len(), 2, "{shell:?}");
+        assert_eq!(
+            shell[0].decision,
+            pluginapi::approval::ApprovalDecision::AllowedByAsk
+        );
+        assert_eq!(
+            shell[1].decision,
+            pluginapi::approval::ApprovalDecision::AllowedByPolicy
+        );
+        assert!(
+            shell[1].detail.contains("auto classifier clear"),
+            "the audit names the classifier: {:?}",
+            shell[1].detail
+        );
+        assert_eq!(bodies.lock().expect("bodies").len(), 4);
+
+        let absent_dir = scratch();
+        let absent_turns = vec![
+            sse_tool_turn("", "call-3", SHELL_TOOL, "{\"command\":\"printf auto3\"}"),
+            sse_text_turn("auto absent"),
+        ];
+        let (absent_url, absent_bodies, absent_server) = script_server(absent_turns);
+        let mut absent_shapes = config::ApprovalShapes::default();
+        absent_shapes
+            .tools
+            .insert(SHELL_TOOL.to_string(), pluginapi::approval::auto());
+        let mut absent = test_session(
+            &absent_dir,
+            Some(mock_live_on("m1", &absent_url)),
+            absent_shapes,
+            false,
+        );
+        let _absent_project = bare_project(&mut absent);
+        type_line(&mut absent, "run auto absent");
+        assert!(
+            absent.pending_tool.is_some(),
+            "auto without a classifier asks instead of allowing"
+        );
+        absent.handle_key_with_pump(InputKey::Char('n'), &mut draw, &mut NullPump);
+        absent_server.join().expect("server drains");
+        let absent_log = absent.agent_loop.approval_log();
+        assert!(
+            absent_log.iter().any(|r| r.tool == SHELL_TOOL
+                && r.decision == pluginapi::approval::ApprovalDecision::DeniedByAsk),
+            "the refusal is audited: {absent_log:?}"
+        );
+        assert_eq!(absent_bodies.lock().expect("bodies").len(), 2);
+    }
+
+    #[test]
+    fn steered_shape_refuses_a_supervisor_answer_and_headless_prompts() {
+        let dir = scratch();
+        let marker = std::env::temp_dir().join(format!(
+            "wisp-steered-interactive-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let command = format!("touch {}", marker.display());
+        let args = format!("{{\"command\":{}}}", provider::esc(&command));
+        let turns = vec![
+            sse_tool_turn("", "call-1", SHELL_TOOL, &args),
+            sse_text_turn("steered denied"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut shapes = config::ApprovalShapes::default();
+        shapes
+            .tools
+            .insert(SHELL_TOOL.to_string(), pluginapi::approval::steered());
+        let mut session = test_session(&dir, Some(mock_live_on("m1", &base_url)), shapes, false);
+        let _project = bare_project(&mut session);
+        session
+            .agent_loop
+            .mark_approval_steered("steer-1".to_string());
+        let mut seen = Vec::new();
+        let reply = session
+            .prompt_turn(
+                "run steered",
+                &mut NullPump,
+                &mut |_: &str, kind, _: &str| {
+                    seen.push(matches!(kind, PromptKind::Approval));
+                    Ok(PromptAnswer::Approved {
+                        allowed: true,
+                        caller: false,
+                    })
+                },
+            )
+            .expect("the turn settles");
+        server.join().expect("server drains");
+        assert_eq!(seen, vec![true], "the steered call asked once");
+        assert!(
+            !marker.exists(),
+            "a supervisor answer must not run the call"
+        );
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("steered denied")),
+            "the model reads the denial: {reply:?}"
+        );
+        let log = session.agent_loop.approval_log();
+        assert!(
+            log.iter().any(|r| r.tool == SHELL_TOOL
+                && r.decision == pluginapi::approval::ApprovalDecision::DeniedBySteered),
+            "the refusal is DeniedBySteered: {log:?}"
+        );
+        assert!(
+            !session.agent_loop.approval_steered_by().is_empty(),
+            "a non-caller denial keeps the steer list"
+        );
+        assert_eq!(bodies.lock().expect("bodies").len(), 2);
+
+        let headless_dir = scratch();
+        let headless_marker = std::env::temp_dir().join(format!(
+            "wisp-steered-headless-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_file(&headless_marker);
+        let headless_command = format!("touch {}", headless_marker.display());
+        let headless_args = format!("{{\"command\":{}}}", provider::esc(&headless_command));
+        let headless_turns = vec![
+            sse_tool_turn("", "call-2", SHELL_TOOL, &headless_args),
+            sse_text_turn("headless denied"),
+        ];
+        let (headless_url, headless_bodies, headless_server) = script_server(headless_turns);
+        let mut headless_shapes = config::ApprovalShapes::default();
+        headless_shapes
+            .tools
+            .insert(SHELL_TOOL.to_string(), pluginapi::approval::steered());
+        let mut headless = test_session(
+            &headless_dir,
+            Some(mock_live_on("m1", &headless_url)),
+            headless_shapes,
+            false,
+        );
+        let _headless_project = bare_project(&mut headless);
+        headless
+            .agent_loop
+            .mark_approval_steered("steer-2".to_string());
+        let headless_reply = headless
+            .exec_turn("run headless steered")
+            .expect("headless turn settles");
+        headless_server.join().expect("server drains");
+        assert!(
+            headless_reply.contains("headless denied"),
+            "the model reads the denial: {headless_reply:?}"
+        );
+        assert!(
+            !headless_marker.exists(),
+            "a no-caller surface denies instead of asking"
+        );
+        let _ = std::fs::remove_file(&headless_marker);
+        assert!(
+            headless.agent_loop.approval_log().iter().any(|r| {
+                r.tool == SHELL_TOOL
+                    && r.decision == pluginapi::approval::ApprovalDecision::DeniedBySteered
+            }),
+            "the no-caller path denies by steered"
+        );
+        let outbox = headless_dir.join(corelib::inbox::UI_FILE);
+        let (requests, _) = corelib::inbox::read_ui_from(&outbox, 0).unwrap_or_default();
+        assert!(
+            !requests.iter().any(|r| r.text.starts_with("confirm\n")),
+            "no approval prompt is published without a caller: {requests:?}"
+        );
+        assert_eq!(headless_bodies.lock().expect("bodies").len(), 2);
+    }
+
+    #[test]
+    fn ask_question_parks_publishes_and_returns_the_answer_to_the_model() {
+        let dir = scratch();
+        let args = r#"{"question":"Which branch?","options":[{"label":"main","description":"ship it"},{"label":"feature","description":"try it"}]}"#;
+        let turns = vec![
+            sse_tool_turn("", "call-ask", "tool/ask_question", args),
+            sse_text_turn("question answered"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            config::ApprovalShapes::default(),
+            true,
+        );
+        let _project = bare_project(&mut session);
+        let mut kinds = Vec::new();
+        let mut bodies_seen = Vec::new();
+        let reply = session
+            .prompt_turn(
+                "ask me",
+                &mut NullPump,
+                &mut |_id: &str, kind: PromptKind, body: &str| {
+                    kinds.push(matches!(kind, PromptKind::Question));
+                    bodies_seen.push(body.to_string());
+                    Ok(PromptAnswer::Answer("2".to_string()))
+                },
+            )
+            .expect("the question turn settles");
+        server.join().expect("server drains");
+        assert_eq!(kinds, vec![true], "one question prompt");
+        assert!(
+            bodies_seen[0].contains("Which branch?")
+                && bodies_seen[0].contains("- main — ship it")
+                && bodies_seen[0].contains("- feature — try it"),
+            "the prompt carries the question and choices: {bodies_seen:?}"
+        );
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("question answered")),
+            "the model's follow-up settles: {reply:?}"
+        );
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[1].contains("answered") && sent[1].contains("feature"),
+            "option number 2 normalizes to its label: {}",
+            sent[1]
+        );
+        let (requests, _) =
+            corelib::inbox::read_ui_from(&dir.join(corelib::inbox::UI_FILE), 0).expect("outbox");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let (method, body) = requests[0].text.split_once('\n').expect("method line");
+        assert_eq!(method, "question");
+        assert!(body.contains("- feature — try it"), "{body:?}");
+    }
+
+    #[test]
+    fn ask_question_is_confirmed_before_the_question_parks_under_ask() {
+        let dir = scratch();
+        let args = r#"{"question":"Proceed?","options":[{"label":"Yes","description":"go on"},{"label":"No","description":"stop"}]}"#;
+        let turns = vec![
+            sse_tool_turn("", "call-gated", "tool/ask_question", args),
+            sse_text_turn("gated answered"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            config::ApprovalShapes::default(),
+            true,
+        );
+        let _project = bare_project(&mut session);
+        session.apply_policy_rule(PolicyRule::Ask);
+        let mut events = Vec::new();
+        let reply = session
+            .prompt_turn(
+                "ask gated",
+                &mut NullPump,
+                &mut |_id: &str, kind: PromptKind, _body: &str| match kind {
+                    PromptKind::Approval => {
+                        events.push("approval".to_string());
+                        Ok(PromptAnswer::Approved {
+                            allowed: true,
+                            caller: true,
+                        })
+                    }
+                    PromptKind::Question => {
+                        events.push("question".to_string());
+                        Ok(PromptAnswer::Answer("Yes".to_string()))
+                    }
+                },
+            )
+            .expect("the gated question settles");
+        server.join().expect("server drains");
+        assert_eq!(events, vec!["approval", "question"]);
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("gated answered")),
+            "{reply:?}"
+        );
+        let sent = bodies.lock().expect("bodies");
+        assert!(
+            sent[1].contains("answered") && sent[1].contains("Yes"),
+            "the answer reaches the model: {}",
+            sent[1]
+        );
+        let (requests, _) =
+            corelib::inbox::read_ui_from(&dir.join(corelib::inbox::UI_FILE), 0).expect("outbox");
+        let methods: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| request.text.split('\n').next())
+            .collect();
+        assert_eq!(methods, vec!["confirm", "question"]);
+    }
+
+    #[test]
+    fn ask_question_returns_unavailable_headless_and_interrupted_on_dismiss() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn(
+                "",
+                "call-headless",
+                "tool/ask_question",
+                r#"{"question":"Anyone?"}"#,
+            ),
+            sse_text_turn("headless done"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            config::ApprovalShapes::default(),
+            true,
+        );
+        let _project = bare_project(&mut session);
+        let reply = session.exec_turn("ask headless").expect("exec settles");
+        server.join().expect("server drains");
+        assert!(reply.contains("headless done"), "{reply:?}");
+        let sent = bodies.lock().expect("bodies");
+        assert!(
+            sent[1].contains("unavailable"),
+            "a headless surface returns the unavailable result: {}",
+            sent[1]
+        );
+
+        let dismiss_dir = scratch();
+        let dismiss_turns = vec![
+            sse_tool_turn(
+                "",
+                "call-dismiss",
+                "tool/ask_question",
+                r#"{"question":"Continue?"}"#,
+            ),
+            sse_text_turn("after interrupt"),
+        ];
+        let (dismiss_url, dismiss_bodies, dismiss_server) = script_server(dismiss_turns);
+        let mut dismiss = test_session(
+            &dismiss_dir,
+            Some(mock_live_on("m1", &dismiss_url)),
+            config::ApprovalShapes::default(),
+            true,
+        );
+        let _dismiss_project = bare_project(&mut dismiss);
+        let mut draw = |_: &ChatView| {};
+        type_line(&mut dismiss, "ask dismiss");
+        assert!(dismiss.pending_question.is_some(), "the question parked");
+        assert!(dismiss.view.question().is_some(), "the prompt is visible");
+        dismiss.handle_key_with_pump(InputKey::Esc, &mut draw, &mut NullPump);
+        dismiss_server.join().expect("server drains");
+        assert!(dismiss.pending_question.is_none());
+        assert!(dismiss.view.question().is_none());
+        let sent = dismiss_bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[1].contains("interrupted") && sent[1].contains("true"),
+            "dismissing the question returns interrupted: {}",
+            sent[1]
+        );
+        assert!(
+            dismiss
+                .view
+                .lines()
+                .iter()
+                .any(|line| line.text.contains("after interrupt")),
+            "the model continues after the interruption"
+        );
+    }
+
+    #[test]
+    fn ask_question_answer_file_settles_an_exec_wait_park() {
+        let dir = scratch();
+        let args = r#"{"question":"Pick a colour","options":[{"label":"Blue","description":"cool"},{"label":"Green","description":"calm"}]}"#;
+        let turns = vec![
+            sse_tool_turn("", "call-file", "tool/ask_question", args),
+            sse_text_turn("answer file done"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            config::ApprovalShapes::default(),
+            true,
+        );
+        let _project = bare_project(&mut session);
+        let outbox = dir.join(corelib::inbox::UI_FILE);
+        let answers = dir.join(corelib::inbox::UI_ANSWER_FILE);
+        let answer_thread = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if let Ok((requests, _)) = corelib::inbox::read_ui_from(&outbox, 0) {
+                    if let Some(request) = requests
+                        .iter()
+                        .find(|request| request.text.starts_with("question\n"))
+                    {
+                        corelib::inbox::append_ui_answer(
+                            &answers,
+                            &corelib::inbox::InboxMessage {
+                                token: request.token.clone(),
+                                session: request.session.clone(),
+                                text: "Green".to_string(),
+                            },
+                        )
+                        .expect("answer appends");
+                        return Some(request.token.clone());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            None
+        });
+        let reply = session
+            .exec_turn_with_approvals("ask with file", false, Some(15))
+            .expect("the exec wait turn settles");
+        let answered = answer_thread.join().expect("answer thread joins");
+        server.join().expect("server drains");
+        assert!(answered.is_some(), "the question request was published");
+        assert!(reply.contains("answer file done"), "{reply:?}");
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[1].contains("answered") && sent[1].contains("Green"),
+            "the answer-file text reaches the model: {}",
+            sent[1]
+        );
     }
 }

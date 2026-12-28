@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn text_answers_parse_and_refuse_empty_or_mixed_forms() {
-        let plan = plan(&words(&[
+        let parsed = plan(&words(&[
             "--dir",
             "r",
             "--session",
@@ -257,8 +257,8 @@ mod tests {
             "q-1",
         ]))
         .expect("--text parses");
-        assert_eq!(plan.qid, "q-1");
-        assert_eq!(plan.answer, AnswerKind::Text("option two".to_string()));
+        assert_eq!(parsed.qid, "q-1");
+        assert_eq!(parsed.answer, AnswerKind::Text("option two".to_string()));
         assert!(plan(&words(&["--dir", "r", "--session", "s-1", "--text"])).is_err());
         assert!(plan(&words(&[
             "--dir",

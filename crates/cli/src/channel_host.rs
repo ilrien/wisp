@@ -242,8 +242,9 @@ fn validate_receipt(receipt: &str) -> Result<(), String> {
 }
 
 /// Derives the adapter's outbound route from the conversation key:
-/// `<adapter>:<scope>:<id>`, with Slack threads
-/// `slack:thread:<channel>.<thread_ts>` becoming `<channel>:<thread_ts>`.
+/// `<adapter>:<scope>:<id>`, with Slack and Telegram threads
+/// `slack:thread:<channel>.<thread_ts>` / `telegram:thread:<chat>.<topic>`
+/// becoming `<channel>:<thread_ts>` / `<chat>:<topic>`.
 pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, String> {
     let mut parts = conversation.splitn(3, ':');
     let Some(adapter) = parts.next() else {
@@ -255,7 +256,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
     let Some(id) = parts.next() else {
         return Err(format!("conversation {conversation:?} has no id"));
     };
-    if !matches!(adapter, "discord" | "slack") {
+    if !matches!(adapter, "discord" | "slack" | "telegram" | "github") {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
         ));
@@ -274,10 +275,10 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
             }
             Ok(id.to_string())
         }
-        "thread" if adapter == "slack" => {
+        "thread" if matches!(adapter, "slack" | "telegram") => {
             let Some((channel, marker)) = id.split_once('.') else {
                 return Err(format!(
-                    "conversation {conversation:?} names no Slack thread marker"
+                    "conversation {conversation:?} names no thread marker"
                 ));
             };
             if !valid_id(channel)
@@ -291,12 +292,15 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
             }
             Ok(format!("{channel}:{marker}"))
         }
-        "thread" => {
+        "thread" if adapter == "discord" => {
             if !valid_id(id) || id.contains(':') {
                 return Err(format!("conversation {conversation:?} has an unusable id"));
             }
             Ok(id.to_string())
         }
+        "thread" => Err(format!(
+            "conversation {conversation:?} names no thread for adapter {adapter}"
+        )),
         other => Err(format!(
             "conversation {conversation:?} names unknown scope {other:?}"
         )),
@@ -1066,6 +1070,24 @@ mod tests {
                     .expect("thread key"),
                 "C1:1700000000.000100",
             ),
+            (
+                ConversationKey::new(Adapter::Telegram, Scope::Dm, "12345").expect("key"),
+                "12345",
+            ),
+            (
+                ConversationKey::new(Adapter::Telegram, Scope::Channel, "-100123").expect("key"),
+                "-100123",
+            ),
+            (
+                ConversationKey::new_thread(Adapter::Telegram, "-100123", "77")
+                    .expect("thread key"),
+                "-100123:77",
+            ),
+            (
+                ConversationKey::new(Adapter::Github, Scope::Channel, "owner/wisp#42")
+                    .expect("key"),
+                "owner/wisp#42",
+            ),
         ];
         for (key, route) in cases {
             assert_eq!(
@@ -1084,12 +1106,66 @@ mod tests {
             "slack:channel",
             "slack:unknown:C1",
             "slack:thread:C1",
+            "telegram:thread:-100123",
+            "github:thread:owner/wisp#42",
             "discord:channel:a:b",
             "bogus:dm:C1",
             "slack:channel:C 1",
         ] {
             assert!(route_for_conversation(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn telegram_and_github_turns_start_sessions_and_queue_their_routes() {
+        let f = fixture("v1-adapters");
+        let telegram_key =
+            ConversationKey::new_thread(Adapter::Telegram, "-100123", "77").expect("key");
+        let telegram_turn = ChannelTurn {
+            conversation: "telegram:thread:-100123.77".to_string(),
+            session_id: telegram_key.session_id().to_string(),
+            receipt: "telegram:9001".to_string(),
+            prompt: "telegram prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&telegram_turn).expect("telegram starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(0).release(TurnOutcome {
+            reply: Some("TELEGRAM".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("telegram reply queued");
+        assert_eq!(reply.route, "-100123:77");
+        assert_eq!(reply.conversation, "telegram:thread:-100123.77");
+        assert_eq!(reply.text, "TELEGRAM");
+
+        let github_key =
+            ConversationKey::new(Adapter::Github, Scope::Channel, "owner/wisp#42").expect("key");
+        let github_turn = ChannelTurn {
+            conversation: "github:channel:owner/wisp#42".to_string(),
+            session_id: github_key.session_id().to_string(),
+            receipt: "github:delivery-1".to_string(),
+            prompt: "github prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&github_turn).expect("github starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(1).release(TurnOutcome {
+            reply: Some("GITHUB".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("github reply queued");
+        assert_eq!(reply.route, "owner/wisp#42");
+        assert_eq!(reply.session_id, github_key.session_id());
+        assert_eq!(reply.text, "GITHUB");
+        assert!(f.scratch.path().join(&telegram_turn.session_id).is_dir());
+        assert!(f.scratch.path().join(&github_turn.session_id).is_dir());
     }
 
     #[test]

@@ -7,8 +7,10 @@ mod common;
 
 use channels::address::{self, Adapter, ConversationKey, Scope};
 use channels::gateway;
+use channels::github;
 use channels::sign;
 use channels::slack;
+use channels::telegram;
 
 fn discord_message(channel_id: &str, channel_type: i64, content: &str) -> serde_json::Value {
     serde_json::json!({
@@ -44,6 +46,61 @@ fn slack_config() -> slack::ReceiverConfig {
         log: None,
         now: None,
     }
+}
+
+fn telegram_config() -> telegram::ReceiverConfig {
+    telegram::ReceiverConfig {
+        owner_id: "4242".to_string(),
+        bot_username: "wisp_bot".to_string(),
+        secret: "secret".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+    }
+}
+
+fn github_config() -> github::ReceiverConfig {
+    github::ReceiverConfig {
+        owner_id: "own".to_string(),
+        bot_login: "wisp-bot".to_string(),
+        secret: "secret".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+    }
+}
+
+fn telegram_message(
+    chat_id: i64,
+    chat_type: &str,
+    text: &str,
+    update_id: i64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "update_id": update_id,
+        "message": {
+            "message_id": 10,
+            "from": {"id": 4242, "is_bot": false},
+            "chat": {"id": chat_id, "type": chat_type},
+            "date": 1_700_000_000_u64,
+            "text": text
+        }
+    })
+}
+
+fn github_comment(repo: &str, number: i64, login: &str, body: &str) -> serde_json::Value {
+    serde_json::json!({
+        "action": "created",
+        "issue": {"number": number},
+        "comment": {
+            "id": 55,
+            "body": body,
+            "user": {"login": login, "type": "User"},
+            "created_at": "2023-11-14T22:13:20Z"
+        },
+        "repository": {"full_name": repo},
+        "sender": {"login": login, "type": "User"}
+    })
 }
 
 #[test]
@@ -208,7 +265,12 @@ fn both_adapters_meter_unsigned_and_stale_requests_the_same_way() {
 
 #[test]
 fn receipts_are_adapter_scoped_for_every_event_kind() {
-    for (adapter, id) in [(Adapter::Discord, "111"), (Adapter::Slack, "Ev0ABC")] {
+    for (adapter, id) in [
+        (Adapter::Discord, "111"),
+        (Adapter::Slack, "Ev0ABC"),
+        (Adapter::Telegram, "9001"),
+        (Adapter::Github, "72d3162e-cc78-11e3-81ab-4c9367dc0958"),
+    ] {
         let first = address::receipt(adapter, id).expect("an id makes a receipt");
         let second = address::receipt(adapter, id).expect("an id makes a receipt");
         assert_eq!(first, second, "the receipt is the event identity");
@@ -220,4 +282,186 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
     }
     assert_eq!(address::receipt(Adapter::Slack, ""), None);
     assert_eq!(address::receipt(Adapter::Discord, "a b"), None);
+    assert_eq!(address::receipt(Adapter::Telegram, ""), None);
+    assert_eq!(address::receipt(Adapter::Github, "a b"), None);
+}
+
+#[test]
+fn all_four_adapters_share_the_key_session_and_digest_shape() {
+    for (adapter, name) in [
+        (Adapter::Discord, "discord"),
+        (Adapter::Slack, "slack"),
+        (Adapter::Telegram, "telegram"),
+        (Adapter::Github, "github"),
+    ] {
+        let key = ConversationKey::new(adapter, Scope::Channel, "SAME").expect("key");
+        assert_eq!(key.key(), format!("{name}:channel:SAME"));
+        assert_eq!(key.key().split(':').count(), 3);
+        let prefix = format!("{name}-channel-");
+        let digest = key
+            .session_id()
+            .strip_prefix(&prefix)
+            .expect("the adapter prefix");
+        let expected = address::digest_hex(key.key());
+        assert_eq!(digest, expected);
+        assert_eq!(digest.len(), 32);
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+}
+
+#[test]
+fn telegram_and_github_structural_events_match_the_v0_derivation() {
+    let telegram_turn = telegram::message_turn(
+        &telegram_message(1001, "private", "hi", 9001),
+        &telegram_config(),
+    )
+    .expect("a private chat is a turn");
+    let slack_dm = slack::event_turn(&slack_event("1001", "im", "hi", "Ev1"), &slack_config())
+        .expect("a slack dm is a turn");
+    assert_eq!(telegram_turn.conversation, "telegram:dm:1001");
+    assert_eq!(slack_dm.conversation, "slack:dm:1001");
+    assert_eq!(telegram_turn.receipt, "telegram:9001");
+    assert!(telegram_turn.session_id.starts_with("telegram-dm-"));
+    assert_eq!(
+        telegram_turn.session_id.len() - "telegram-dm-".len(),
+        slack_dm.session_id.len() - "slack-dm-".len()
+    );
+
+    let github_turn = github::event_turn(
+        &github_comment("owner/wisp", 42, "own", "@wisp-bot hi"),
+        "issue_comment",
+        "delivery-1",
+        &github_config(),
+    )
+    .expect("an issue mention is a turn");
+    let slack_channel = slack::event_turn(
+        &slack_event("owner/wisp#42", "channel", "hi", "Ev2"),
+        &slack_config(),
+    )
+    .expect("a slack channel turn");
+    assert_eq!(github_turn.conversation, "github:channel:owner/wisp#42");
+    assert_eq!(slack_channel.conversation, "slack:channel:owner/wisp#42");
+    assert!(github_turn.session_id.starts_with("github-channel-"));
+    assert_eq!(
+        github_turn.session_id.len() - "github-channel-".len(),
+        slack_channel.session_id.len() - "slack-channel-".len()
+    );
+    assert_eq!(github_turn.receipt, "github:delivery-1");
+    assert_eq!(github_turn.prompt, "hi");
+}
+
+#[test]
+fn all_four_adapters_read_the_same_approval_grammar_and_drop_strangers() {
+    let approve = address::approval_custom_id("q-7", true).expect("a qid");
+
+    let telegram_callback = serde_json::json!({
+        "update_id": 55,
+        "callback_query": {
+            "id": "cbq-1",
+            "from": {"id": 4242, "is_bot": false},
+            "message": {"message_id": 1, "chat": {"id": 4242, "type": "private"}},
+            "data": approve
+        }
+    });
+    let decision = telegram::callback_decision(&telegram_callback, &telegram_config())
+        .expect("an owner callback is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert_eq!(decision.receipt, "telegram:cbq-1");
+
+    let github_reply = github_comment("owner/wisp", 42, "own", &format!("@wisp-bot {approve}"));
+    let decision = github::event_decision(
+        &github_reply,
+        "issue_comment",
+        "delivery-1",
+        &github_config(),
+    )
+    .expect("an owner comment reply is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert_eq!(decision.receipt, "github:delivery-1");
+    assert!(
+        github::event_turn(
+            &github_reply,
+            "issue_comment",
+            "delivery-1",
+            &github_config()
+        )
+        .is_none(),
+        "the approval grammar is never also a prompt"
+    );
+
+    let mut stranger_callback = telegram_callback.clone();
+    stranger_callback["callback_query"]["from"]["id"] = serde_json::json!(9999);
+    assert!(telegram::callback_decision(&stranger_callback, &telegram_config()).is_none());
+    let stranger_comment = github_comment(
+        "owner/wisp",
+        42,
+        "stranger",
+        &format!("@wisp-bot {approve}"),
+    );
+    assert!(github::event_decision(
+        &stranger_comment,
+        "issue_comment",
+        "delivery-2",
+        &github_config()
+    )
+    .is_none());
+}
+
+#[test]
+fn telegram_and_github_drop_strangers_and_unaddressed_events() {
+    let mut telegram_stranger = telegram_message(1001, "private", "hi", 1);
+    telegram_stranger["message"]["from"]["id"] = serde_json::json!(9999);
+    assert!(telegram::message_turn(&telegram_stranger, &telegram_config()).is_none());
+
+    let telegram_unmentioned = telegram_message(-1001, "supergroup", "hi", 2);
+    assert!(telegram::message_turn(&telegram_unmentioned, &telegram_config()).is_none());
+    let telegram_mentioned = telegram_message(-1001, "supergroup", "@wisp_bot hi", 3);
+    let turn = telegram::message_turn(&telegram_mentioned, &telegram_config())
+        .expect("a group mention is a turn");
+    assert_eq!(turn.conversation, "telegram:channel:-1001");
+    assert_eq!(turn.prompt, "hi");
+
+    let mut github_stranger = github_comment("owner/wisp", 42, "own", "@wisp-bot hi");
+    github_stranger["comment"]["user"]["login"] = serde_json::json!("stranger");
+    github_stranger["sender"]["login"] = serde_json::json!("stranger");
+    assert!(github::event_turn(
+        &github_stranger,
+        "issue_comment",
+        "delivery-1",
+        &github_config()
+    )
+    .is_none());
+    let github_unmentioned = github_comment("owner/wisp", 42, "own", "hi");
+    assert!(github::event_turn(
+        &github_unmentioned,
+        "issue_comment",
+        "delivery-2",
+        &github_config()
+    )
+    .is_none());
+    let github_mentioned = github_comment("owner/wisp", 42, "own", "@wisp-bot hi");
+    let turn = github::event_turn(
+        &github_mentioned,
+        "issue_comment",
+        "delivery-3",
+        &github_config(),
+    )
+    .expect("an issue mention is a turn");
+    assert_eq!(turn.conversation, "github:channel:owner/wisp#42");
+}
+
+#[test]
+fn a_self_comment_is_dropped_even_when_the_owner_and_bot_are_the_same_login() {
+    let config = github::ReceiverConfig {
+        owner_id: "wisp-bot".to_string(),
+        bot_login: "wisp-bot".to_string(),
+        secret: "secret".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+    };
+    let self_comment = github_comment("owner/wisp", 42, "wisp-bot", "@wisp-bot hi");
+    assert!(github::event_turn(&self_comment, "issue_comment", "delivery-1", &config).is_none());
 }

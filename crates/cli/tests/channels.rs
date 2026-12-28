@@ -7,7 +7,7 @@
 //! drives a real signed event through a loopback mock Web API — no test
 //! opens an internet socket.
 use channels::address::{Adapter, ConversationKey, Scope};
-use channels::sign::slack_signature;
+use channels::sign::{github_signature, slack_signature};
 use provider::{parse_json, JVal};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LIST_USAGE: &str = "usage: wisp channels list";
-const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 struct Scratch(PathBuf);
 
@@ -196,12 +196,39 @@ fn spawn_mock_api(
     (format!("http://127.0.0.1:{port}"), rx, stop, handle)
 }
 
+fn rfc3339_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        (rem % 3_600) / 60,
+        rem % 60
+    )
+}
+
 #[test]
-fn channels_list_prints_both_adapters_with_env_state_and_never_a_value() {
+fn channels_list_prints_all_four_adapters_with_env_state_and_never_a_value() {
     let output = listing(
         &[
             ("WISP_DISCORD_TOKEN", "super-secret-discord-value"),
             ("WISP_SLACK_SIGNING_SECRET", "super-secret-slack-value"),
+            ("WISP_TELEGRAM_SECRET_TOKEN", "super-secret-telegram-value"),
+            ("WISP_GITHUB_WEBHOOK_SECRET", "super-secret-github-value"),
         ],
         &["channels", "list"],
     );
@@ -213,7 +240,7 @@ fn channels_list_prints_both_adapters_with_env_state_and_never_a_value() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 2, "{stdout}");
+    assert_eq!(lines.len(), 4, "{stdout}");
     assert!(
         lines[0].starts_with("discord discord gateway channel "),
         "{stdout}"
@@ -236,6 +263,30 @@ fn channels_list_prints_both_adapters_with_env_state_and_never_a_value() {
     );
     assert!(
         lines[1].contains("bot_token=WISP_SLACK_BOT_TOKEN:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[2].starts_with("telegram telegram webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[2].contains("secret_token=WISP_TELEGRAM_SECRET_TOKEN:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[2].contains("bot_username=WISP_TELEGRAM_BOT_USERNAME:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[3].starts_with("github github webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[3].contains("webhook_secret=WISP_GITHUB_WEBHOOK_SECRET:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[3].contains("bot_login=WISP_GITHUB_BOT_LOGIN:unset"),
         "{stdout}"
     );
     assert!(!stdout.contains("super-secret"), "{stdout}");
@@ -356,6 +407,48 @@ fn serve_missing_environment_exits_2_naming_only_variables_and_creates_nothing()
         "an empty variable's sibling value is never printed: {stderr}"
     );
     assert!(!channels_dir.exists());
+
+    let mut telegram_cmd = isolated_cmd(dir, &creds, &state);
+    telegram_cmd
+        .env("WISP_TELEGRAM_OWNER_ID", "4242")
+        .env("WISP_TELEGRAM_SECRET_TOKEN", "super-secret-telegram-secret")
+        .args([
+            "channels",
+            "serve",
+            "telegram",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
+    let output = telegram_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_TELEGRAM_BOT_TOKEN"), "{stderr}");
+    assert!(
+        !stderr.contains("super-secret-telegram-secret"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
+
+    let mut github_cmd = isolated_cmd(dir, &creds, &state);
+    github_cmd
+        .env("WISP_GITHUB_OWNER_ID", "owner")
+        .env("WISP_GITHUB_WEBHOOK_SECRET", "super-secret-github-secret")
+        .args([
+            "channels",
+            "serve",
+            "github",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
+    let output = github_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_GITHUB_TOKEN"), "{stderr}");
+    assert!(
+        !stderr.contains("super-secret-github-secret"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
 }
 
 #[test]
@@ -376,7 +469,7 @@ fn serve_flag_and_adapter_refusals_exit_2_before_creating_anything() {
         (
             "discord port",
             &["discord", "--dir", channels_arg, "--port", "0"],
-            "--port applies only to slack",
+            "--port applies only to slack, telegram, and github",
         ),
         (
             "bad api base",
@@ -520,6 +613,287 @@ fn serve_slack_demo_receives_a_signed_event_and_posts_the_reply_over_loopback_ht
     assert_eq!(field("thread_ts"), None);
 
     let key = ConversationKey::new(Adapter::Slack, Scope::Channel, "C1").expect("slack key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_telegram_demo_receives_a_secret_header_event_and_posts_send_message_over_loopback_http() {
+    let scratch = Scratch::new("telegram-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api(r#"{"ok":true,"result":{}}"#);
+    let api_base_arg = api_base.as_str();
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_TELEGRAM_OWNER_ID", "4242")
+        .env("WISP_TELEGRAM_SECRET_TOKEN", "telegram-secret-value")
+        .env("WISP_TELEGRAM_BOT_TOKEN", "telegram-bot-token-value")
+        .env("WISP_TELEGRAM_BOT_USERNAME", "wisp_bot")
+        .args([
+            "channels",
+            "serve",
+            "telegram",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            "0",
+            "--api-base",
+            api_base_arg,
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("Telegram receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "telegram/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let body = serde_json::json!({
+        "update_id": 9001,
+        "message": {
+            "message_id": 1,
+            "from": {"id": 4242, "is_bot": false},
+            "chat": {"id": 4242, "type": "private"},
+            "date": now,
+            "text": "hello telegram"
+        }
+    })
+    .to_string();
+    let request = format!(
+        "POST /telegram/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Telegram-Bot-Api-Secret-Token: telegram-secret-value\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("secret-header event writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("mock API hears the outbound reply")
+        .expect("mock API captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(
+        head.starts_with("POST /bottelegram-bot-token-value/sendMessage HTTP/1.1\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Content-Type: application/json\r\n"),
+        "{head}"
+    );
+    let parsed = parse_json(sent_body.as_bytes()).expect("json response body");
+    let field = |key: &str| parsed.get(key).and_then(JVal::as_str);
+    assert_eq!(field("chat_id"), Some("4242"));
+    assert_eq!(
+        field("text"),
+        Some("demo: echo: hello telegram (no model called)")
+    );
+
+    let key = ConversationKey::new(Adapter::Telegram, Scope::Dm, "4242").expect("telegram key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_github_demo_receives_a_signed_comment_and_posts_an_issue_comment_over_loopback_http() {
+    let scratch = Scratch::new("github-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api("{}");
+    let api_base_arg = api_base.as_str();
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_GITHUB_OWNER_ID", "owner")
+        .env("WISP_GITHUB_WEBHOOK_SECRET", "github-webhook-secret-value")
+        .env("WISP_GITHUB_TOKEN", "github-token-value")
+        .env("WISP_GITHUB_BOT_LOGIN", "wisp-bot")
+        .args([
+            "channels",
+            "serve",
+            "github",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            "0",
+            "--api-base",
+            api_base_arg,
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("GitHub receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "github/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
+
+    let body = serde_json::json!({
+        "action": "created",
+        "issue": {"number": 42},
+        "comment": {
+            "id": 1,
+            "body": "@wisp-bot hello github",
+            "user": {"login": "owner", "type": "User"},
+            "created_at": rfc3339_now()
+        },
+        "repository": {"full_name": "owner/wisp"},
+        "sender": {"login": "owner", "type": "User"}
+    })
+    .to_string();
+    let signature = github_signature("github-webhook-secret-value", body.as_bytes());
+    let request = format!(
+        "POST /github/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Hub-Signature-256: {signature}\r\nX-GitHub-Event: issue_comment\r\nX-GitHub-Delivery: delivery-cli-1\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("signed event writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("mock API hears the outbound reply")
+        .expect("mock API captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(
+        head.starts_with("POST /repos/owner/wisp/issues/42/comments HTTP/1.1\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.split("\r\n")
+            .any(|line| line == "Authorization: Bearer github-token-value"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Accept: application/vnd.github+json\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("User-Agent: wisp-channels\r\n"), "{head}");
+    assert!(
+        head.contains("Content-Type: application/json\r\n"),
+        "{head}"
+    );
+    let parsed = parse_json(sent_body.as_bytes()).expect("json response body");
+    let field = |key: &str| parsed.get(key).and_then(JVal::as_str);
+    assert_eq!(
+        field("body"),
+        Some("demo: echo: hello github (no model called)")
+    );
+
+    let key =
+        ConversationKey::new(Adapter::Github, Scope::Channel, "owner/wisp#42").expect("github key");
     let session_root = channels_dir.join(key.session_id());
     assert!(
         session_root.is_dir(),

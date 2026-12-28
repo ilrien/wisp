@@ -1,7 +1,8 @@
 # Channels host v0 — SessionSink, outbound sender, and `wisp channels serve`
 
 Status: implemented contract. This is the host half of
-[`channels-v0.md`](channels-v0.md): `crates/cli` implements the
+[`channels-v0.md`](channels-v0.md) and
+[`channels-v1.md`](channels-v1.md): `crates/cli` implements the
 `looplib::channel::SessionSink` the adapters deliver into, compiles the
 real outbound `HttpTransport`, and starts one adapter foreground with
 `wisp channels serve`. The adapter crate still holds no `corelib`
@@ -28,20 +29,21 @@ dependency and decides no session policy.
   settled replies for the foreground loop; an outbound failure is logged
   and never retried or spooled. A long turn is silent on the platform
   until it settles.
-- **No multi-tenant hosting.** One owner, one adapter process. The Slack
-  receiver remains loopback-only; exposing it is the operator's tunnel
-  or proxy, and the host adds no TLS, request logging, or rate limiting.
+- **No multi-tenant hosting.** One owner, one adapter process. The Slack,
+  Telegram, and GitHub receivers remain loopback-only; exposing one is
+  the operator's tunnel or proxy, and the host adds no TLS, request
+  logging, or rate limiting.
 - **No live network in tests.** Host tests inject a scripted turn runner
   and loopback HTTP receivers only. No gate opens an internet socket.
 
 ## The command
 
 ```
-wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
+wisp channels serve <discord|slack|telegram|github> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
 ```
 
-- `discord` or `slack` selects the adapter. It is required; another word
-  is a usage error (exit `2`).
+- `discord`, `slack`, `telegram`, or `github` selects the adapter. It is
+  required; another word is a usage error (exit `2`).
 - `--dir <channels-dir>` is required. It is the **channel sessions
   directory**: each conversation's session root is
   `<channels-dir>/<session_id>/` (created on the first turn), where
@@ -55,12 +57,13 @@ wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--p
   `<root>/ui.inbox`. `wisp steer`, `wisp answer`, `wisp ui`, and
   `wisp events` address the same root and session id.
 - `--api-base <url>` overrides the outbound REST origin for Discord
-  (`https://discord.com` default) or Slack (`https://slack.com`
-  default). It exists for proxies and loopback fixtures; the URL must be
-  absolute `http://` or `https://`.
-- `--port <port>` bounds the Slack receiver port (`0`, the default, asks
-  for an ephemeral loopback port). Passing `--port` with `discord` is a
-  usage error.
+  (`https://discord.com` default), Slack (`https://slack.com` default),
+  Telegram (`https://api.telegram.org` default), or GitHub
+  (`https://api.github.com` default). It exists for proxies and loopback
+  fixtures; the URL must be absolute `http://` or `https://`.
+- `--port <port>` bounds the webhook receiver port for Slack, Telegram, or
+  GitHub (`0`, the default, asks for an ephemeral loopback port). Passing
+  `--port` with `discord` is a usage error.
 - `--demo` runs turn children with `wisp exec --demo` (local echo, no
   provider, no network). Without it children resolve the operator's
   configured provider exactly as `wisp exec` does.
@@ -76,6 +79,8 @@ session directory is touched:
 |---|---|---|
 | discord | `WISP_DISCORD_OWNER_ID`, `WISP_DISCORD_TOKEN` | `WISP_DISCORD_BOT_ID` |
 | slack | `WISP_SLACK_OWNER_ID`, `WISP_SLACK_SIGNING_SECRET`, `WISP_SLACK_BOT_TOKEN` | `WISP_SLACK_BOT_ID` |
+| telegram | `WISP_TELEGRAM_OWNER_ID`, `WISP_TELEGRAM_SECRET_TOKEN`, `WISP_TELEGRAM_BOT_TOKEN` | `WISP_TELEGRAM_BOT_USERNAME` |
+| github | `WISP_GITHUB_OWNER_ID`, `WISP_GITHUB_WEBHOOK_SECRET`, `WISP_GITHUB_TOKEN` | `WISP_GITHUB_BOT_LOGIN` |
 
 - A missing or empty required variable refuses with exit `2` and a
   message naming the variable(s) only — never a value. The adapter's own
@@ -90,6 +95,8 @@ On start the host prints one line to stdout and flushes it:
 - Slack: `Slack receiver listening at http://127.0.0.1:<port>/slack/events`
   with the actual bound port (useful when `--port 0` chose an ephemeral
   port).
+- Telegram: `Telegram receiver listening at http://127.0.0.1:<port>/telegram/webhook`.
+- GitHub: `GitHub receiver listening at http://127.0.0.1:<port>/github/webhook`.
 - Discord: `Wisp channels serve: discord gateway adapter running`.
 
 Adapter diagnostics go to stderr prefixed `channels: `; a log line never
@@ -199,9 +206,11 @@ answer file `wisp answer` writes:
    with control characters other than newline and tab refused — and
    ignores `allow`. A `confirm` with answer text or a `question` without
    an answer text is refused before anything is written. The adapters
-   currently map button clicks (`allow`, `answer: None`); a question
-   answer is seam work for platform question prompts, not a shipped
-   Slack/Discord question UI.
+   currently map button clicks and comment replies to consent
+   (`allow`, `answer: None`): Discord/Slack components, Telegram
+   `callback_query` presses, and the GitHub comment-reply approval
+   grammar; a question answer is seam work for platform question
+   prompts, not a shipped question UI.
 4. Read `<root>/ui.inbox`. If a well-formed answer for that session and
    qid is already present (`y`/`n` for `confirm`; any non-empty text for
    `question`), return `Ok(())` without appending (idempotent, and the
@@ -249,11 +258,14 @@ ChannelReply {
 **Route derivation.** `ChannelTurn` carries no route, so the host
 derives it from the conversation key contract:
 
-- `slack:thread:<channel>.<thread_ts>` becomes `<channel>:<thread_ts>`
-  (split at the first `.`);
+- `slack:thread:<channel>.<thread_ts>` and
+  `telegram:thread:<chat id>.<message_thread_id>` become
+  `<channel>:<thread_ts>` / `<chat id>:<message_thread_id>` (split at the
+  first `.`);
 - every other key (`discord:dm:<id>`, `discord:channel:<id>`,
-  `discord:thread:<id>`, `slack:dm:<id>`, `slack:channel:<id>`) becomes
-  `<id>`.
+  `discord:thread:<id>`, `slack:dm:<id>`, `slack:channel:<id>`,
+  `telegram:dm:<chat id>`, `telegram:channel:<chat id>`, and
+  `github:channel:<owner>/<repo>#<number>`) becomes `<id>`.
 
 This is the inverse of `channels::address::ConversationKey::route()` and
 is pinned by a unit test against the address constructor, so a third
@@ -304,9 +316,10 @@ are reused; no new crate is added.
   connection-failed response is `Err(String)`.
 - **Three outcomes stay distinct.** A connect/TLS/timeout/oversized/
   malformed failure is `Err(String)`; a non-2xx status is
-  `Ok(HttpResponse { status, body })`; a `2xx` with Slack's
-  `{"ok":false}` is `Ok(HttpResponse)` that fails `json_ok()`. The
-  adapters report each in their own words and never retry.
+  `Ok(HttpResponse { status, body })`; a `2xx` with Slack's or
+  Telegram's `{"ok":false}` is `Ok(HttpResponse)` that fails `json_ok()`
+  (Telegram's refusal reports its `description`). The adapters report
+  each in their own words and never retry.
 
 `--api-base` can point the adapter at a loopback HTTP server for tests
 and for an operator's proxy; the transport itself never retries or
@@ -324,10 +337,11 @@ queues.
 - **Not streaming.** No partial tokens, progress edits, or typing
   indicators go out; one settled reply per turn is all the host sends.
 - **Not a button poster.** The adapters parse approval components and
-  the host settles a valid `qid` from the session's outbox, but v0 does
-  not automatically post an approval card with `wisp-approve:<qid>` /
-  `wisp-deny:<qid>` components; the turn output is text only. Posting
-  approval prompts to the platform is not shipped.
+  the host settles a valid `qid` from the session's outbox, but v0/v1
+  do not automatically post an approval card with
+  `wisp-approve:<qid>` / `wisp-deny:<qid>` components or Telegram inline
+  keyboards; the turn output is text only. Posting approval prompts to
+  the platform is not shipped.
 - **Not cross-restart exactly-once for started turns.** Only steered
   receipts are journal-checkable; a duplicate of a turn that started a
   fresh child is deduplicated in process only.
@@ -352,7 +366,9 @@ queues.
   `read_ui_answers_from`; unknown, foreign-session, and `notify` qids
   are refused; a duplicate decision is idempotent; final-result text
   selection and 16 KiB truncation; route derivation round-trips every
-  `ConversationKey` shape.
+  `ConversationKey` shape including Telegram DM/channel/topic threads and
+  GitHub repository-issue routes; Telegram and GitHub turns start
+  sessions and queue their routes.
 - `crates/cli/src/channel_http.rs` (module tests) — loopback std
   `TcpListener` checks for 2xx, non-2xx, `{"ok":false}`, malformed and
   oversized responses, a short injected deadline, a body over the
@@ -364,10 +380,12 @@ queues.
   adapter/flag refusals, per-adapter required variable names checked
   through an injected lookup (never values), and the existing listing
   checks.
-- `crates/cli/tests/channels.rs` — the shipped binary: `channels list`
-  unchanged, `channels --help` / serve usage, missing-environment
+- `crates/cli/tests/channels.rs` — the shipped binary: four-adapter
+  `channels list`, `channels --help` / serve usage, missing-environment
   refusals exit `2` naming only the variables (no value ever printed),
-  discord-only flag refusals, and an end-to-end `channels serve slack
-  --demo` run receiving a signed Slack event and posting
-  `chat.postMessage` through the real HTTP transport to a loopback
-  receiver, with the derived session root created on disk.
+  discord-only `--port` refusal, and end-to-end `channels serve
+  slack|telegram|github --demo` runs receiving a signed Slack event, a
+  Telegram secret-header update, or a signed GitHub issue comment and
+  posting `chat.postMessage`, `sendMessage`, or the issue comment through
+  the real HTTP transport to a loopback receiver, with the derived
+  session root created on disk.

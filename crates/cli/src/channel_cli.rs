@@ -10,7 +10,7 @@
 //! directory, listener, or gateway is touched.
 use crate::channel_host::{ChannelHost, ExecRunner, LogFn, TurnRunner};
 use crate::channel_http::RealHttpTransport;
-use channels::{DiscordChannel, SlackChannel};
+use channels::{DiscordChannel, GithubChannel, SlackChannel, TelegramChannel};
 use looplib::channel::{Channel, ChannelReply, SessionSink};
 use std::io::Write;
 use std::path::PathBuf;
@@ -20,12 +20,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const USAGE: &str = "usage: wisp channels list";
-pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServeAdapter {
     Discord,
     Slack,
+    Telegram,
+    Github,
 }
 
 impl ServeAdapter {
@@ -33,6 +35,8 @@ impl ServeAdapter {
         match word {
             "discord" => Some(Self::Discord),
             "slack" => Some(Self::Slack),
+            "telegram" => Some(Self::Telegram),
+            "github" => Some(Self::Github),
             _ => None,
         }
     }
@@ -41,6 +45,8 @@ impl ServeAdapter {
         match self {
             Self::Discord => "discord",
             Self::Slack => "slack",
+            Self::Telegram => "telegram",
+            Self::Github => "github",
         }
     }
 
@@ -51,6 +57,16 @@ impl ServeAdapter {
                 "WISP_SLACK_OWNER_ID",
                 "WISP_SLACK_SIGNING_SECRET",
                 "WISP_SLACK_BOT_TOKEN",
+            ],
+            Self::Telegram => &[
+                "WISP_TELEGRAM_OWNER_ID",
+                "WISP_TELEGRAM_SECRET_TOKEN",
+                "WISP_TELEGRAM_BOT_TOKEN",
+            ],
+            Self::Github => &[
+                "WISP_GITHUB_OWNER_ID",
+                "WISP_GITHUB_WEBHOOK_SECRET",
+                "WISP_GITHUB_TOKEN",
             ],
         }
     }
@@ -109,7 +125,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
     };
     let Some(adapter) = ServeAdapter::parse(first) else {
         return Err(format!(
-            "unknown serve adapter {first:?}; expected discord or slack; {SERVE_USAGE}"
+            "unknown serve adapter {first:?}; expected discord, slack, telegram, or github; {SERVE_USAGE}"
         ));
     };
     let mut dir: Option<PathBuf> = None;
@@ -144,7 +160,9 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
             }
             "--port" => {
                 if adapter == ServeAdapter::Discord {
-                    return Err(format!("--port applies only to slack; {SERVE_USAGE}"));
+                    return Err(format!(
+                        "--port applies only to slack, telegram, and github; {SERVE_USAGE}"
+                    ));
                 }
                 index += 1;
                 let Some(value) = args.get(index) else {
@@ -153,9 +171,9 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
                 if port.is_some() {
                     return Err(format!("--port given twice; {SERVE_USAGE}"));
                 }
-                let parsed = value.parse::<u16>().map_err(|_| {
-                    format!("--port expects a port number for slack; {SERVE_USAGE}")
-                })?;
+                let parsed = value
+                    .parse::<u16>()
+                    .map_err(|_| format!("--port expects a port number; {SERVE_USAGE}"))?;
                 port = Some(parsed);
             }
             "--demo" => demo = true,
@@ -246,6 +264,32 @@ fn serve(plan: ServePlan) -> Result<(), String> {
             bound_port = Some(slot);
             Box::new(slack)
         }
+        ServeAdapter::Telegram => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut telegram = TelegramChannel::new();
+            telegram.port = port;
+            telegram.sink = Some(Arc::clone(&sink));
+            telegram.post = Some(Arc::clone(&post));
+            telegram.api_base =
+                Some(api_base.unwrap_or_else(|| channels::DEFAULT_TELEGRAM_API.to_string()));
+            telegram.log = Some(Arc::clone(&log));
+            telegram.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(telegram)
+        }
+        ServeAdapter::Github => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut github = GithubChannel::new();
+            github.port = port;
+            github.sink = Some(Arc::clone(&sink));
+            github.post = Some(Arc::clone(&post));
+            github.api_base =
+                Some(api_base.unwrap_or_else(|| channels::DEFAULT_GITHUB_API.to_string()));
+            github.log = Some(Arc::clone(&log));
+            github.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(github)
+        }
     };
     adapter
         .start(stop.shared())
@@ -254,15 +298,30 @@ fn serve(plan: ServePlan) -> Result<(), String> {
         ServeAdapter::Discord => {
             println!("Wisp channels serve: discord gateway adapter running");
         }
-        ServeAdapter::Slack => {
+        ServeAdapter::Slack | ServeAdapter::Telegram | ServeAdapter::Github => {
             let Some(slot) = bound_port else {
-                return Err("slack receiver bound no port".to_string());
+                return Err(format!("{} receiver bound no port", kind.word()));
             };
             let actual = slot.load(Ordering::SeqCst);
             if actual == 0 {
-                return Err("slack receiver bound no port".to_string());
+                return Err(format!("{} receiver bound no port", kind.word()));
             }
-            println!("Slack receiver listening at http://127.0.0.1:{actual}/slack/events");
+            match kind {
+                ServeAdapter::Slack => {
+                    println!("Slack receiver listening at http://127.0.0.1:{actual}/slack/events");
+                }
+                ServeAdapter::Telegram => {
+                    println!(
+                        "Telegram receiver listening at http://127.0.0.1:{actual}/telegram/webhook"
+                    );
+                }
+                ServeAdapter::Github => {
+                    println!(
+                        "GitHub receiver listening at http://127.0.0.1:{actual}/github/webhook"
+                    );
+                }
+                ServeAdapter::Discord => {}
+            }
         }
     }
     std::io::stdout()
@@ -302,6 +361,8 @@ struct AdapterLine {
 fn adapters() -> Vec<AdapterLine> {
     let discord = DiscordChannel::new();
     let slack = SlackChannel::new();
+    let telegram = TelegramChannel::new();
+    let github = GithubChannel::new();
     vec![
         AdapterLine {
             name: "discord",
@@ -320,6 +381,26 @@ fn adapters() -> Vec<AdapterLine> {
                 ("bot_token", slack.bot_token_env),
                 ("owner", slack.owner_id_env),
                 ("bot", slack.bot_id_env),
+            ],
+        },
+        AdapterLine {
+            name: "telegram",
+            describe: Channel::describe(&telegram),
+            vars: vec![
+                ("secret_token", telegram.secret_token_env),
+                ("bot_token", telegram.bot_token_env),
+                ("owner", telegram.owner_id_env),
+                ("bot_username", telegram.bot_username_env),
+            ],
+        },
+        AdapterLine {
+            name: "github",
+            describe: Channel::describe(&github),
+            vars: vec![
+                ("webhook_secret", github.webhook_secret_env),
+                ("token", github.bot_token_env),
+                ("owner", github.owner_id_env),
+                ("bot_login", github.bot_login_env),
             ],
         },
     ]
@@ -413,7 +494,7 @@ mod tests {
     #[test]
     fn the_listing_names_each_adapter_its_env_vars_and_no_values() {
         let lines = render_list(&|name| name == "WISP_DISCORD_TOKEN");
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(lines[0].contains("discord gateway channel"), "{lines:?}");
         assert!(
             lines[0].contains("token=WISP_DISCORD_TOKEN:set"),
@@ -432,6 +513,24 @@ mod tests {
             lines[1].contains("bot_token=WISP_SLACK_BOT_TOKEN:unset"),
             "{lines:?}"
         );
+        assert!(lines[2].contains("telegram webhook channel"), "{lines:?}");
+        assert!(
+            lines[2].contains("secret_token=WISP_TELEGRAM_SECRET_TOKEN:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[2].contains("bot_username=WISP_TELEGRAM_BOT_USERNAME:unset"),
+            "{lines:?}"
+        );
+        assert!(lines[3].contains("github webhook channel"), "{lines:?}");
+        assert!(
+            lines[3].contains("webhook_secret=WISP_GITHUB_WEBHOOK_SECRET:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[3].contains("bot_login=WISP_GITHUB_BOT_LOGIN:unset"),
+            "{lines:?}"
+        );
         let joined = lines.join("\n");
         assert!(!joined.contains("Bearer"), "{joined}");
     }
@@ -440,16 +539,26 @@ mod tests {
     fn the_listing_reads_the_adapters_own_default_variable_names() {
         let discord = DiscordChannel::new();
         let slack = SlackChannel::new();
+        let telegram = TelegramChannel::new();
+        let github = GithubChannel::new();
         let lines = render_list(&|_| false);
         assert!(lines[0].contains(&discord.token_env), "{lines:?}");
         assert!(lines[0].contains(&discord.owner_id_env), "{lines:?}");
         assert!(lines[1].contains(&slack.signing_secret_env), "{lines:?}");
         assert!(lines[1].contains(&slack.bot_token_env), "{lines:?}");
         assert!(lines[1].contains(&slack.owner_id_env), "{lines:?}");
+        assert!(lines[2].contains(&telegram.secret_token_env), "{lines:?}");
+        assert!(lines[2].contains(&telegram.bot_token_env), "{lines:?}");
+        assert!(lines[2].contains(&telegram.owner_id_env), "{lines:?}");
+        assert!(lines[2].contains(&telegram.bot_username_env), "{lines:?}");
+        assert!(lines[3].contains(&github.webhook_secret_env), "{lines:?}");
+        assert!(lines[3].contains(&github.bot_token_env), "{lines:?}");
+        assert!(lines[3].contains(&github.owner_id_env), "{lines:?}");
+        assert!(lines[3].contains(&github.bot_login_env), "{lines:?}");
     }
 
     #[test]
-    fn serve_plan_parses_both_adapters_and_their_flags() {
+    fn serve_plan_parses_all_adapters_and_their_flags() {
         let request = parse_serve(&strings(&[
             "slack",
             "--dir",
@@ -483,6 +592,23 @@ mod tests {
                 demo: false,
             })
         );
+        for (word, adapter) in [
+            ("telegram", ServeAdapter::Telegram),
+            ("github", ServeAdapter::Github),
+        ] {
+            let request = parse_serve(&strings(&[word, "--dir", "/tmp/channels", "--port", "0"]))
+                .expect("receiver plan");
+            assert_eq!(
+                request,
+                ServeRequest::Plan(ServePlan {
+                    adapter,
+                    dir: PathBuf::from("/tmp/channels"),
+                    api_base: None,
+                    port: 0,
+                    demo: false,
+                })
+            );
+        }
         assert_eq!(
             parse_serve(&strings(&["--help"])).expect("serve help"),
             ServeRequest::Help
@@ -513,6 +639,8 @@ mod tests {
             &["slack", "--dir", "/a", "--bogus"],
             &["slack", "extra", "--dir", "/a"],
             &["slack", "--dir", "/a", "--help"],
+            &["telegram", "--dir", "/a", "--port", "not-a-port"],
+            &["github", "--dir", "/a", "--port", "70000"],
         ];
         for case in cases {
             assert!(
@@ -543,6 +671,32 @@ mod tests {
         );
         assert!(!partial.contains("super-secret"), "{partial}");
         assert!(check_required_env(ServeAdapter::Slack, &|_: &str| true).is_ok());
+
+        let telegram = check_required_env(ServeAdapter::Telegram, &|name| {
+            name == "WISP_TELEGRAM_OWNER_ID"
+        })
+        .expect_err("telegram needs the rest");
+        assert!(
+            telegram.contains("WISP_TELEGRAM_SECRET_TOKEN"),
+            "{telegram}"
+        );
+        assert!(telegram.contains("WISP_TELEGRAM_BOT_TOKEN"), "{telegram}");
+        assert!(
+            !telegram.contains("WISP_TELEGRAM_OWNER_ID"),
+            "satisfied variables are not named as missing: {telegram}"
+        );
+        assert!(check_required_env(ServeAdapter::Telegram, &|_: &str| true).is_ok());
+
+        let github =
+            check_required_env(ServeAdapter::Github, &|name| name == "WISP_GITHUB_OWNER_ID")
+                .expect_err("github needs the rest");
+        assert!(github.contains("WISP_GITHUB_WEBHOOK_SECRET"), "{github}");
+        assert!(github.contains("WISP_GITHUB_TOKEN"), "{github}");
+        assert!(
+            !github.contains("WISP_GITHUB_OWNER_ID"),
+            "satisfied variables are not named as missing: {github}"
+        );
+        assert!(check_required_env(ServeAdapter::Github, &|_: &str| true).is_ok());
     }
 
     #[test]
@@ -556,5 +710,17 @@ mod tests {
         assert!(vars.contains(&slack.owner_id_env.as_str()));
         assert!(vars.contains(&slack.signing_secret_env.as_str()));
         assert!(vars.contains(&slack.bot_token_env.as_str()));
+        let telegram = TelegramChannel::new();
+        let vars = ServeAdapter::Telegram.required_vars();
+        assert!(vars.contains(&telegram.owner_id_env.as_str()));
+        assert!(vars.contains(&telegram.secret_token_env.as_str()));
+        assert!(vars.contains(&telegram.bot_token_env.as_str()));
+        assert!(!vars.contains(&telegram.bot_username_env.as_str()));
+        let github = GithubChannel::new();
+        let vars = ServeAdapter::Github.required_vars();
+        assert!(vars.contains(&github.owner_id_env.as_str()));
+        assert!(vars.contains(&github.webhook_secret_env.as_str()));
+        assert!(vars.contains(&github.bot_token_env.as_str()));
+        assert!(!vars.contains(&github.bot_login_env.as_str()));
     }
 }

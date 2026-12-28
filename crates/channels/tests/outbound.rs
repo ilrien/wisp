@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use channels::http::{Header, HttpTransport};
-use channels::{DiscordChannel, SlackChannel};
+use channels::{DiscordChannel, GithubChannel, SlackChannel, TelegramChannel};
 use common::{EnvGuard, RecordingTransport};
 use looplib::channel::{Channel, ChannelReply};
 use pluginapi::registry::Disposable;
@@ -39,6 +39,40 @@ fn slack(token_env: &str, post: Arc<RecordingTransport>, api_base: Option<&str>)
         bot_id_env: "WISP_TEST_UNSET_SLACK_BOT_ID".to_string(),
         sink: None,
         post: Some(post as Arc<dyn HttpTransport>),
+        api_base: api_base.map(|base| base.to_string()),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn telegram(
+    bot_token_env: &str,
+    post: Arc<dyn HttpTransport>,
+    api_base: Option<&str>,
+) -> TelegramChannel {
+    TelegramChannel {
+        secret_token_env: "WISP_TEST_UNSET_TG_SECRET".to_string(),
+        bot_token_env: bot_token_env.to_string(),
+        owner_id_env: "WISP_TEST_UNSET_TG_OWNER".to_string(),
+        bot_username_env: "WISP_TEST_UNSET_TG_BOT_USERNAME".to_string(),
+        sink: None,
+        post: Some(post),
+        api_base: api_base.map(|base| base.to_string()),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn github(token_env: &str, post: Arc<dyn HttpTransport>, api_base: Option<&str>) -> GithubChannel {
+    GithubChannel {
+        webhook_secret_env: "WISP_TEST_UNSET_GH_SECRET".to_string(),
+        bot_token_env: token_env.to_string(),
+        owner_id_env: "WISP_TEST_UNSET_GH_OWNER".to_string(),
+        bot_login_env: "WISP_TEST_UNSET_GH_BOT_LOGIN".to_string(),
+        sink: None,
+        post: Some(post),
         api_base: api_base.map(|base| base.to_string()),
         port: 0,
         log: None,
@@ -118,6 +152,181 @@ fn a_slack_reply_posts_to_the_channel_and_sets_thread_ts_from_the_route() {
     assert_eq!(second["channel"], "C1");
     assert_eq!(second["thread_ts"], "1700000000.000001");
     assert_eq!(second["text"], "in the thread");
+}
+
+#[test]
+fn a_telegram_reply_posts_send_message_with_chat_and_thread_routing() {
+    let _guard = EnvGuard::set("WISP_TEST_TELEGRAM_SEND_TOKEN", "tg-tok");
+    let post = RecordingTransport::answering(200, "{\"ok\":true}");
+    let mut channel = telegram(
+        "WISP_TEST_TELEGRAM_SEND_TOKEN",
+        post.clone(),
+        Some("http://127.0.0.1:9/"),
+    );
+    channel
+        .deliver(&reply("12345", "hello"))
+        .expect("a 200 ok is delivered");
+    channel
+        .deliver(&reply("-100123:77", "in the topic"))
+        .expect("a topic reply is delivered");
+    let long = "x".repeat(5000);
+    channel
+        .deliver(&reply("12345", &long))
+        .expect("a long reply is clipped");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[0].url, "http://127.0.0.1:9/bottg-tok/sendMessage");
+    let first: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json body");
+    assert_eq!(first["chat_id"], "12345");
+    assert_eq!(first["text"], "hello");
+    assert!(first.get("message_thread_id").is_none(), "{first}");
+    let second: serde_json::Value = serde_json::from_str(&sent[1].body).expect("json body");
+    assert_eq!(second["chat_id"], "-100123");
+    assert_eq!(second["message_thread_id"], 77);
+    assert_eq!(second["text"], "in the topic");
+    let third: serde_json::Value = serde_json::from_str(&sent[2].body).expect("json body");
+    let text = third["text"].as_str().expect("bounded text");
+    assert!(text.ends_with("\n…[truncated]"), "{text:?}");
+    assert!(text.encode_utf16().count() <= 4096, "{}", text.len());
+
+    let error = channel
+        .deliver(&reply("12345:not-a-number", "hi"))
+        .expect_err("a non-numeric thread is refused");
+    assert!(error.contains("names no Telegram thread id"), "{error}");
+    let error = channel
+        .deliver(&reply("12345\r\nX-Injected: 1", "hi"))
+        .expect_err("a newline route is refused");
+    assert!(error.contains("names no chat"), "{error}");
+    assert_eq!(post.recorded().len(), 3, "refused routes send nothing");
+}
+
+#[test]
+fn a_github_reply_posts_an_issue_comment_to_the_repository_issue() {
+    let _guard = EnvGuard::set("WISP_TEST_GITHUB_SEND_TOKEN", "gh-tok");
+    let post = RecordingTransport::answering(201, "{\"id\":1}");
+    let mut channel = github(
+        "WISP_TEST_GITHUB_SEND_TOKEN",
+        post.clone(),
+        Some("https://api.github.test/"),
+    );
+    channel
+        .deliver(&reply("owner/wisp#42", "hello"))
+        .expect("201 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0].url,
+        "https://api.github.test/repos/owner/wisp/issues/42/comments"
+    );
+    for (name, value) in [
+        ("Authorization", "Bearer gh-tok"),
+        ("Accept", "application/vnd.github+json"),
+        ("X-GitHub-Api-Version", "2026-03-10"),
+        ("User-Agent", "wisp-channels"),
+    ] {
+        assert!(
+            sent[0]
+                .headers
+                .iter()
+                .any(|header| header.name == name && header.value == value),
+            "{name} missing: {:?}",
+            sent[0].headers
+        );
+    }
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json body");
+    assert_eq!(body["body"], "hello");
+    for bad in [
+        "owner/wisp",
+        "owner/wisp#abc",
+        "owner/wisp#0",
+        "owner/wisp#1/2",
+        "../x/y#1",
+        "owner/wisp#42\r\nX-Injected: 1",
+    ] {
+        let error = channel
+            .deliver(&reply(bad, "hi"))
+            .expect_err("route refused");
+        assert!(error.contains("names no issue"), "{bad:?}: {error}");
+    }
+    assert_eq!(post.recorded().len(), 1, "refused routes send nothing");
+}
+
+#[derive(Debug)]
+struct EchoingTransport;
+
+impl HttpTransport for EchoingTransport {
+    fn post_json(
+        &self,
+        url: &str,
+        _headers: &[Header],
+        _body: &str,
+    ) -> Result<channels::http::HttpResponse, String> {
+        Err(format!("cannot reach {url}"))
+    }
+}
+
+#[test]
+fn telegram_and_github_send_failures_are_distinct_and_never_echo_the_token() {
+    let _tg = EnvGuard::set("WISP_TEST_TG_FAIL_TOKEN", "tg-secret-token");
+    let _gh = EnvGuard::set("WISP_TEST_GH_FAIL_TOKEN", "gh-secret-token");
+
+    let refused = RecordingTransport::answering(403, "{}");
+    let mut tg = telegram(
+        "WISP_TEST_TG_FAIL_TOKEN",
+        refused,
+        Some("http://127.0.0.1:9"),
+    );
+    let error = tg
+        .deliver(&reply("12345", "hi"))
+        .expect_err("403 is a refusal");
+    assert!(error.contains("403"), "{error}");
+    assert!(!error.contains("tg-secret-token"), "{error}");
+
+    let ok_false =
+        RecordingTransport::answering(200, "{\"ok\":false,\"description\":\"chat not found\"}");
+    let mut tg = telegram(
+        "WISP_TEST_TG_FAIL_TOKEN",
+        ok_false,
+        Some("http://127.0.0.1:9"),
+    );
+    let error = tg
+        .deliver(&reply("12345", "hi"))
+        .expect_err("ok:false is a refusal");
+    assert!(error.contains("chat not found"), "{error}");
+
+    let mut echoing = telegram(
+        "WISP_TEST_TG_FAIL_TOKEN",
+        Arc::new(EchoingTransport),
+        Some("http://127.0.0.1:9"),
+    );
+    let error = echoing
+        .deliver(&reply("12345", "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("tg-secret-token"), "{error}");
+
+    let gh_refused = RecordingTransport::answering(422, "{}");
+    let mut gh = github(
+        "WISP_TEST_GH_FAIL_TOKEN",
+        gh_refused,
+        Some("https://api.github.test"),
+    );
+    let error = gh
+        .deliver(&reply("owner/wisp#42", "hi"))
+        .expect_err("422 is a refusal");
+    assert!(error.contains("422"), "{error}");
+    assert!(!error.contains("gh-secret-token"), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut gh = github(
+        "WISP_TEST_GH_FAIL_TOKEN",
+        down,
+        Some("https://api.github.test"),
+    );
+    let error = gh
+        .deliver(&reply("owner/wisp#42", "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
 }
 
 #[test]
@@ -252,7 +461,47 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     let error = slack_channel.start(stop.clone()).expect_err("secret unset");
     assert!(error.contains("refuses unsigned requests"), "{error}");
     slack_channel.signing_secret_env = "WISP_TEST_START_SLACK_SECRET".to_string();
-    let error = slack_channel.start(stop).expect_err("no sink");
+    let error = slack_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+
+    let _tg_secret = EnvGuard::set("WISP_TEST_START_TG_SECRET", "s");
+    let _tg_owner = EnvGuard::set("WISP_TEST_START_TG_OWNER", "4242");
+    let mut tg_channel = TelegramChannel {
+        secret_token_env: "WISP_TEST_UNSET_TG_SECRET_X".to_string(),
+        bot_token_env: "WISP_TEST_START_TG_TOKEN".to_string(),
+        owner_id_env: "WISP_TEST_START_TG_OWNER".to_string(),
+        bot_username_env: "WISP_TEST_UNSET_TG_BOT_USERNAME".to_string(),
+        sink: None,
+        post: None,
+        api_base: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = tg_channel.start(stop.clone()).expect_err("secret unset");
+    assert!(error.contains("refuses unverified requests"), "{error}");
+    tg_channel.secret_token_env = "WISP_TEST_START_TG_SECRET".to_string();
+    let error = tg_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+
+    let _gh_secret = EnvGuard::set("WISP_TEST_START_GH_SECRET", "s");
+    let _gh_owner = EnvGuard::set("WISP_TEST_START_GH_OWNER", "own");
+    let mut gh_channel = GithubChannel {
+        webhook_secret_env: "WISP_TEST_UNSET_GH_SECRET_X".to_string(),
+        bot_token_env: "WISP_TEST_START_GH_TOKEN".to_string(),
+        owner_id_env: "WISP_TEST_START_GH_OWNER".to_string(),
+        bot_login_env: "WISP_TEST_UNSET_GH_BOT_LOGIN".to_string(),
+        sink: None,
+        post: None,
+        api_base: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = gh_channel.start(stop.clone()).expect_err("secret unset");
+    assert!(error.contains("refuses unsigned requests"), "{error}");
+    gh_channel.webhook_secret_env = "WISP_TEST_START_GH_SECRET".to_string();
+    let error = gh_channel.start(stop).expect_err("no sink");
     assert!(error.contains("no session sink"), "{error}");
 }
 
@@ -270,5 +519,21 @@ fn describing_an_adapter_names_it_and_never_touches_the_network() {
     assert!(
         slack_printed.contains("WISP_SLACK_SIGNING_SECRET"),
         "{slack_printed}"
+    );
+    let telegram = TelegramChannel::new();
+    assert_eq!(Disposable::describe(&telegram), "telegram");
+    assert_eq!(Channel::describe(&telegram), "telegram webhook channel");
+    let telegram_printed = format!("{telegram:?}");
+    assert!(
+        telegram_printed.contains("WISP_TELEGRAM_SECRET_TOKEN"),
+        "{telegram_printed}"
+    );
+    let github = GithubChannel::new();
+    assert_eq!(Disposable::describe(&github), "github");
+    assert_eq!(Channel::describe(&github), "github webhook channel");
+    let github_printed = format!("{github:?}");
+    assert!(
+        github_printed.contains("WISP_GITHUB_WEBHOOK_SECRET"),
+        "{github_printed}"
     );
 }

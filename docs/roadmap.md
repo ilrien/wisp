@@ -404,18 +404,22 @@ under "The adjustment: scale first, not ergonomics".
   overlap and restart recovery, ManualClock fixtures offline. Foreground
   only; no hosted scheduler, distributed locks, or dynamic
   creator-owned schedules yet.
-- Messaging channels (see `docs/design/channels-v0.md` and
-  `docs/design/channels-host-v0.md`): Discord gateway and Slack loopback
-  receiver adapters behind one `looplib::channel` seam. `wisp channels
-  list` reports env-name configuration; `wisp channels serve
-  <discord|slack> --dir <channels-dir>` starts one adapter foreground with
-  the host `SessionSink` (idle starts a headless turn child, busy appends
-  to `steer.inbox`, approval decisions settle the parked qid through
-  `ui.inbox`) and the real outbound HTTP transport (std TCP plus rustls,
-  10-second deadline, no retry) posting settled replies. Foreground only;
-  ambient operator authority; no delivery queue or backoff, outbound
-  streaming, approval-card posting, slash commands, attachments, or
-  multi-tenant hosting yet.
+- Messaging channels (see `docs/design/channels-v0.md`,
+  `docs/design/channels-v1.md`, and `docs/design/channels-host-v0.md`):
+  Discord gateway, Slack loopback receiver, Telegram webhook receiver, and
+  GitHub mention webhook receiver adapters behind one `looplib::channel`
+  seam. `wisp channels list` reports env-name configuration; `wisp channels
+  serve <discord|slack|telegram|github> --dir <channels-dir>` starts one
+  adapter foreground with the host `SessionSink` (idle starts a headless
+  turn child, busy appends to `steer.inbox`, approval decisions settle the
+  parked qid through `ui.inbox`) and the real outbound HTTP transport (std
+  TCP plus rustls, 10-second deadline, no retry) posting settled replies.
+  Telegram and GitHub are loopback-only receivers with secret-token/HMAC
+  verification and the same owner gate; GitHub's HITL path is a mention
+  comment with the approval grammar, not a button. Foreground only; ambient
+  operator authority; no delivery queue or backoff, outbound streaming,
+  approval-card posting, slash commands, attachments, or multi-tenant
+  hosting yet.
 - Skills system (EVE-64 implemented in `skills`: directory-scoped
   capabilities, bounded frontmatter manifests, local atomic install,
   and approval-catalog projection).

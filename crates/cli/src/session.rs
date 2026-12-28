@@ -45299,13 +45299,15 @@ pub(crate) mod tests {
         let mut noop = |_: &ChatView| {};
         session.submit_with_pump("call the hidden tool", &mut noop, &mut NullPump);
         std::env::remove_var("WISP_SESSION_STUBS");
-        let recorded = bodies.lock().expect("bodies");
-        assert_eq!(recorded.len(), 2, "round 0 plus one follow-up");
-        assert!(
-            !recorded[0].contains("tool/big"),
-            "the deferred tool is not advertised: {}",
-            recorded[0]
-        );
+        {
+            let recorded = bodies.lock().expect("bodies");
+            assert_eq!(recorded.len(), 2, "round 0 plus one follow-up");
+            assert!(
+                !recorded[0].contains("tool/big"),
+                "the deferred tool is not advertised: {}",
+                recorded[0]
+            );
+        }
         session.surfaced_tools.insert("tool/big".to_string());
         session.sync_agent_profile();
         session.submit_with_pump("surface it", &mut noop, &mut NullPump);

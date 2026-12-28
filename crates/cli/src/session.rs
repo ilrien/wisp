@@ -44993,3 +44993,380 @@ pub(crate) mod tests {
         );
     }
 }
+
+/// The stubbed shaping fixture: `tool/big` carries the given shaping,
+/// `tool/plain` stays default so sibling behavior is unchanged.
+fn shaping_fixture_catalog(
+    big: pluginapi::approval::ToolShaping,
+) -> pluginapi::approval::ToolCatalog {
+    use pluginapi::approval::{ParamSchema, ToolDescriptor};
+    use pluginapi::registry::{Contribution, ContributionKind, Registry};
+    let mut registry = Registry::new();
+    let id = corelib::ids::PluginId::new("fixture").expect("plugin id");
+    let contributions = vec![
+        Contribution {
+            models: Vec::new(),
+            kind: ContributionKind::Tool,
+            name: "tool/big".to_string(),
+        },
+        Contribution {
+            models: Vec::new(),
+            kind: ContributionKind::Tool,
+            name: "tool/plain".to_string(),
+        },
+    ];
+    let staged = registry.stage(id, contributions).expect("stages");
+    let activators: Vec<pluginapi::registry::Activator> = (0..2)
+        .map(|_| {
+            Box::new(|| Ok(Box::new(FixtureHandle) as Box<dyn pluginapi::registry::Disposable>))
+                as pluginapi::registry::Activator
+        })
+        .collect();
+    registry.activate(staged, activators).expect("activates");
+    let descriptors = vec![
+        ToolDescriptor {
+            name: "tool/big".to_string(),
+            description: "shaped fixture".to_string(),
+            params: ParamSchema::default(),
+            shaping: big,
+        },
+        ToolDescriptor {
+            name: "tool/plain".to_string(),
+            description: "plain fixture".to_string(),
+            params: ParamSchema::default(),
+            shaping: pluginapi::approval::ToolShaping::default(),
+        },
+    ];
+    pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("builds")
+}
+
+struct FixtureHandle;
+impl pluginapi::registry::Disposable for FixtureHandle {
+    fn describe(&self) -> String {
+        "fixture".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Every journaled message frame's payload joined, so a test can
+/// assert what the durable record kept without decoding wire forms.
+fn journaled_message_text(chat: &ChatSession) -> String {
+    let mut out = String::new();
+    let segments = chat.root.join("segments");
+    let session = chat.agent_loop.session_id().clone();
+    corelib::segments::replay_session_dir(&segments, &session, |item| {
+        let corelib::journal::ReplayItem::Record(record) = item else {
+            return true;
+        };
+        let event = record.event();
+        if event.kind == corelib::EventKind::Message {
+            out.push_str(&String::from_utf8_lossy(&event.payload));
+        }
+        true
+    })
+    .expect("the journal replays");
+    out
+}
+
+/// Tool result shaping walks the real dispatch path: a stubbed
+/// oversized tool output offloads to a pointer in the model-facing
+/// message while the journal record keeps the full text.
+#[test]
+fn tool_result_shaping_offloads_pointer_and_journal_keeps_full_text() {
+    let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = scratch();
+    let marker = "JOURNAL_KEEPS_THIS_FULL_TEXT";
+    let big = format!("{marker} {}", "x".repeat(40_000));
+    let stub = format!(
+        r#"[{{"tool":"tool/big","output":{}}}]"#,
+        provider::esc(&big)
+    );
+    std::env::set_var("WISP_SESSION_STUBS", &stub);
+    let turns = vec![
+        sse_tool_turn("planning", "call-1", "tool/big", "{}"),
+        sse_silent_turn(),
+    ];
+    let (base_url, bodies, server) = script_server(turns);
+    let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+    session.apply_policy_rule(PolicyRule::Allow);
+    session
+        .agent_loop
+        .merge_catalog(&shaping_fixture_catalog(pluginapi::approval::ToolShaping {
+            offload: Some(pluginapi::approval::OffloadContent {
+                max_bytes: 1000,
+                fallback: pluginapi::approval::OffloadFallback::Inline,
+            }),
+            ..pluginapi::approval::ToolShaping::default()
+        }))
+        .expect("fixture merges");
+    session.sync_agent_profile();
+    let mut noop = |_: &ChatView| {};
+    session.submit_with_pump("use the big tool", &mut noop, &mut NullPump);
+    server.join().expect("the scripted turns drain");
+    std::env::remove_var("WISP_SESSION_STUBS");
+    let recorded = bodies.lock().expect("bodies");
+    assert_eq!(recorded.len(), 2, "round 0 plus one follow-up");
+    let follow_up = &recorded[1];
+    assert!(
+        follow_up.contains("tool-results"),
+        "the model reads the pointer: {follow_up}"
+    );
+    assert!(
+        !follow_up.contains(marker),
+        "the full text never reaches the model: {follow_up}"
+    );
+    let saved = dir.join("tool-results").join("tool_big-call-1.txt");
+    assert!(saved.exists(), "the candidate is offloaded");
+    assert_eq!(
+        std::fs::read_to_string(&saved).expect("read"),
+        big,
+        "the file holds the shaped candidate"
+    );
+    let journal = journaled_message_text(&session);
+    assert!(
+        journal.contains(marker),
+        "the journal record keeps the full output"
+    );
+}
+
+/// `toModelOutput` projects the model-facing message while the
+/// journal keeps the full JSON, removed fields included.
+#[test]
+fn tool_result_shaping_json_fields_shape_the_model_message_only() {
+    let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = scratch();
+    let output = r#"{"secret":"s3cret-value","summary":"fine summary"}"#;
+    let stub = format!(
+        r#"[{{"tool":"tool/big","output":{}}}]"#,
+        provider::esc(output)
+    );
+    std::env::set_var("WISP_SESSION_STUBS", &stub);
+    let turns = vec![
+        sse_tool_turn("planning", "call-1", "tool/big", "{}"),
+        sse_silent_turn(),
+    ];
+    let (base_url, bodies, server) = script_server(turns);
+    let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+    session.apply_policy_rule(PolicyRule::Allow);
+    session
+        .agent_loop
+        .merge_catalog(&shaping_fixture_catalog(pluginapi::approval::ToolShaping {
+            model_output: pluginapi::approval::ModelOutputShape::JsonFields(vec![
+                "summary".to_string()
+            ]),
+            ..pluginapi::approval::ToolShaping::default()
+        }))
+        .expect("fixture merges");
+    session.sync_agent_profile();
+    let mut noop = |_: &ChatView| {};
+    session.submit_with_pump("project the summary", &mut noop, &mut NullPump);
+    server.join().expect("the scripted turns drain");
+    std::env::remove_var("WISP_SESSION_STUBS");
+    let recorded = bodies.lock().expect("bodies");
+    assert_eq!(recorded.len(), 2);
+    let follow_up = &recorded[1];
+    assert!(
+        follow_up.contains("fine summary"),
+        "the projected field reaches the model"
+    );
+    assert!(
+        !follow_up.contains("s3cret-value"),
+        "the removed field never reaches the model: {follow_up}"
+    );
+    let journal = journaled_message_text(&session);
+    assert!(
+        journal.contains("s3cret-value"),
+        "the journal keeps the full output"
+    );
+}
+
+/// A successful `endsTurn` call ends the turn by the tool: same-step
+/// siblings still settle, their results never reach the model, and
+/// no follow-up request happens.
+#[test]
+fn ends_turn_stops_the_follow_up_while_same_step_siblings_settle() {
+    let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = scratch();
+    std::env::set_var(
+        "WISP_SESSION_STUBS",
+        r#"[{"tool":"tool/big","output":"ended"},{"tool":"tool/plain","output":"sibling settled"}]"#,
+    );
+    let mut turn = sse_json(&format!(
+            "{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{{}}}}}},{{\"index\":1,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{{}}}}}}]}},\"finish_reason\":null}}]}}",
+            provider::esc("call-1"),
+            provider::esc("tool/big"),
+            provider::esc("call-2"),
+            provider::esc("tool/plain")
+        ));
+    turn.push_str(&sse_json(
+        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
+    ));
+    turn.push_str("data: [DONE]\n\n");
+    let (base_url, bodies, server) = script_server(vec![turn]);
+    let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+    session.apply_policy_rule(PolicyRule::Allow);
+    session
+        .agent_loop
+        .merge_catalog(&shaping_fixture_catalog(pluginapi::approval::ToolShaping {
+            ends_turn: true,
+            ..pluginapi::approval::ToolShaping::default()
+        }))
+        .expect("fixture merges");
+    session.sync_agent_profile();
+    let mut noop = |_: &ChatView| {};
+    session.submit_with_pump("end it", &mut noop, &mut NullPump);
+    server.join().expect("the scripted turn drains");
+    std::env::remove_var("WISP_SESSION_STUBS");
+    let recorded = bodies.lock().expect("bodies");
+    assert_eq!(recorded.len(), 1, "no follow-up request after endsTurn");
+    let journal = journaled_message_text(&session);
+    assert!(
+        journal.contains("sibling settled"),
+        "the same-step sibling settled and the journal keeps it"
+    );
+}
+
+/// A failed `endsTurn` call leaves the follow-up chain running.
+#[test]
+fn ends_turn_failure_continues_the_chain() {
+    let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = scratch();
+    std::env::set_var(
+        "WISP_SESSION_STUBS",
+        r#"[{"tool":"tool/big","output":"never runs"}]"#,
+    );
+    let turns = vec![
+        sse_tool_turn("planning", "call-1", "tool/big", "{}"),
+        sse_silent_turn(),
+    ];
+    let (base_url, bodies, server) = script_server(turns);
+    let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+    session.apply_policy_rule(PolicyRule::Deny);
+    session
+        .agent_loop
+        .merge_catalog(&shaping_fixture_catalog(pluginapi::approval::ToolShaping {
+            ends_turn: true,
+            ..pluginapi::approval::ToolShaping::default()
+        }))
+        .expect("fixture merges");
+    session.sync_agent_profile();
+    let mut noop = |_: &ChatView| {};
+    session.submit_with_pump("denied ends turn", &mut noop, &mut NullPump);
+    server.join().expect("the scripted turns drain");
+    std::env::remove_var("WISP_SESSION_STUBS");
+    let recorded = bodies.lock().expect("bodies");
+    assert_eq!(
+        recorded.len(),
+        2,
+        "the chain continues after a failed endsTurn call"
+    );
+    assert!(
+        recorded[1].contains("denied tool/big") || recorded[1].contains("Denied"),
+        "the model sees the denial: {}",
+        recorded[1]
+    );
+}
+
+/// A deferred fixture tool stays out of the advertised tools until
+/// surfaced by name; a direct call still dispatches through the
+/// normal gate.
+#[test]
+fn deferred_tool_is_absent_from_advertised_tools_until_surfaced() {
+    let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = scratch();
+    std::env::set_var(
+        "WISP_SESSION_STUBS",
+        r#"[{"tool":"tool/big","output":"hidden ok"}]"#,
+    );
+    let turns = vec![
+        sse_tool_turn("planning", "call-1", "tool/big", "{}"),
+        sse_silent_turn(),
+        sse_silent_turn(),
+    ];
+    let (base_url, bodies, server) = script_server(turns);
+    let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+    session.apply_policy_rule(PolicyRule::Allow);
+    session
+        .agent_loop
+        .merge_catalog(&shaping_fixture_catalog(pluginapi::approval::ToolShaping {
+            deferred: true,
+            ..pluginapi::approval::ToolShaping::default()
+        }))
+        .expect("fixture merges");
+    session.sync_agent_profile();
+    let mut noop = |_: &ChatView| {};
+    session.submit_with_pump("call the hidden tool", &mut noop, &mut NullPump);
+    std::env::remove_var("WISP_SESSION_STUBS");
+    let recorded = bodies.lock().expect("bodies");
+    assert_eq!(recorded.len(), 2, "round 0 plus one follow-up");
+    assert!(
+        !recorded[0].contains("tool/big"),
+        "the deferred tool is not advertised: {}",
+        recorded[0]
+    );
+    session.surfaced_tools.insert("tool/big".to_string());
+    session.sync_agent_profile();
+    session.submit_with_pump("surface it", &mut noop, &mut NullPump);
+    server.join().expect("the scripted turns drain");
+    let recorded = bodies.lock().expect("bodies");
+    assert!(
+        recorded.last().expect("request").contains("tool/big"),
+        "the surfaced tool is advertised: {:?}",
+        recorded.last()
+    );
+}
+
+/// A default descriptor keeps the legacy 8 KiB inline cap in the
+/// model-facing message while the journal keeps the full output.
+#[test]
+fn default_tool_keeps_the_legacy_inline_cap_and_full_journal() {
+    let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = scratch();
+    let marker = "LEGACY_CAP_FULL_JOURNAL";
+    let big = format!("{marker} {}", "y".repeat(20_000));
+    let stub = format!(
+        r#"[{{"tool":"tool/plain","output":{}}}]"#,
+        provider::esc(&big)
+    );
+    std::env::set_var("WISP_SESSION_STUBS", &stub);
+    let turns = vec![
+        sse_tool_turn("planning", "call-1", "tool/plain", "{}"),
+        sse_silent_turn(),
+    ];
+    let (base_url, bodies, server) = script_server(turns);
+    let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+    session.apply_policy_rule(PolicyRule::Allow);
+    session
+        .agent_loop
+        .merge_catalog(&shaping_fixture_catalog(
+            pluginapi::approval::ToolShaping::default(),
+        ))
+        .expect("fixture merges");
+    session.sync_agent_profile();
+    let mut noop = |_: &ChatView| {};
+    session.submit_with_pump("plain cap", &mut noop, &mut NullPump);
+    server.join().expect("the scripted turns drain");
+    std::env::remove_var("WISP_SESSION_STUBS");
+    let recorded = bodies.lock().expect("bodies");
+    assert_eq!(recorded.len(), 2);
+    let follow_up = &recorded[1];
+    assert!(
+        follow_up.contains("truncated: output exceeded 8192 bytes"),
+        "the legacy inline cap still applies: {follow_up}"
+    );
+    assert!(
+        !follow_up.contains(marker),
+        "the full text never reaches the model"
+    );
+    let journal = journaled_message_text(&session);
+    assert!(
+        journal.contains(marker),
+        "the journal keeps the full output"
+    );
+    assert!(
+        !dir.join("tool-results").exists(),
+        "no offload for a default descriptor"
+    );
+}

@@ -1060,3 +1060,20 @@ fn rss_uses_the_kernel_page_size_not_a_hardcoded_one() {
         "7 resident pages at the kernel page size"
     );
 }
+
+#[test]
+fn session_storage_accounts_offloaded_tool_results_and_refuses_nested_trees() {
+    let root = scratch_root("tool-results");
+    let store = root.join("tool-results");
+    std::fs::create_dir_all(&store).expect("store");
+    std::fs::write(store.join("tool_big-call-1.txt"), vec![9; 100]).expect("result");
+    let snapshot = snapshot_storage(&root, 1 << 30, 0).expect("both walks account tool results");
+    assert_eq!(snapshot.files.tool_results, 1);
+    assert!(snapshot.bytes.tool_results > 0);
+    let nested = store.join("sub");
+    std::fs::create_dir_all(&nested).expect("nested");
+    std::fs::write(nested.join("deep.txt"), vec![9; 4]).expect("deep");
+    let error = snapshot_storage(&root, 1 << 30, 0).expect_err("nested refuses");
+    assert!(error.contains("foreign"), "refusal names the cause");
+    std::fs::remove_dir_all(&root).ok();
+}

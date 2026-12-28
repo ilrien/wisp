@@ -1521,4 +1521,81 @@ mod tests {
             assert_eq!(path, cwd.join(".wisp").join("config"));
         }
     }
+
+    #[test]
+    fn tools_surface_parses_user_layer_names_and_bounds() {
+        let mut config = Config::default();
+        let entries = parse_layer(
+            "tools.surface = tool/export_report, mcp/github/list_issues\n",
+            Path::new("u"),
+        )
+        .expect("key is known");
+        config.apply_layer(entries, LayerKind::User);
+        let names = config.surfaced_tools().expect("names validate");
+        assert_eq!(
+            names,
+            vec![
+                "tool/export_report".to_string(),
+                "mcp/github/list_issues".to_string()
+            ]
+        );
+        assert!(config.project_surface_suggestion().is_none());
+
+        let mut empty = Config::default();
+        let entries = parse_layer("tools.surface =\n", Path::new("u")).expect("key is known");
+        empty.apply_layer(entries, LayerKind::User);
+        assert!(empty
+            .surfaced_tools()
+            .expect("empty surfaces nothing")
+            .is_empty());
+
+        let mut blank = Config::default();
+        let entries = parse_layer("tools.surface =   \n", Path::new("u")).expect("key is known");
+        blank.apply_layer(entries, LayerKind::User);
+        assert!(blank
+            .surfaced_tools()
+            .expect("blank surfaces nothing")
+            .is_empty());
+    }
+
+    #[test]
+    fn tools_surface_rejects_malformed_values_with_file_and_line() {
+        for (case, raw) in [
+            ("empty entry", "tool/a,,tool/b"),
+            ("bad identifier", "tool/a;drop table"),
+            ("duplicate", "tool/a,tool/a"),
+            (
+                "too many",
+                (0..33)
+                    .map(|i| format!("tool/t{i}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+        ] {
+            let mut config = Config::default();
+            let entries = parse_layer(&format!("tools.surface = {raw}\n"), Path::new("u"))
+                .expect("key is known");
+            config.apply_layer(entries, LayerKind::User);
+            let error = config
+                .surfaced_tools()
+                .expect_err(&format!("{case} must refuse"));
+            let text = error.to_string();
+            assert!(text.contains("tools.surface"), "{case}: {text}");
+            assert!(text.contains(":1:"), "{case}: line named: {text}");
+        }
+    }
+
+    #[test]
+    fn tools_surface_project_layer_is_only_a_suggestion() {
+        let mut config = Config::default();
+        let entries = parse_layer("tools.surface = tool/export_report\n", Path::new("p"))
+            .expect("key is known");
+        config.apply_layer(entries, LayerKind::Project);
+        let names = config.surfaced_tools().expect("no user names");
+        assert!(names.is_empty(), "project names never surface");
+        assert_eq!(
+            config.project_surface_suggestion(),
+            Some("tool/export_report")
+        );
+    }
 }

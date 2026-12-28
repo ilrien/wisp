@@ -1022,3 +1022,54 @@ fn a_zero_budget_is_a_read_only_session_not_a_broken_one() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Offloaded tool results live directly under `<root>/tool-results/`,
+/// accounted as their own category; a deeper tree under it is not the
+/// sanctioned place and still refuses, and a foreign leaf elsewhere
+/// refuses unchanged.
+#[test]
+fn offloaded_tool_results_are_accounted_and_nested_trees_refuse() {
+    let dir = std::env::temp_dir().join(format!(
+        "wisp-quota-tool-results-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("root");
+    let quota = QuotaConfig {
+        budget_bytes: 1 << 20,
+    };
+    let store = dir.join("tool-results");
+    std::fs::create_dir_all(&store).expect("store");
+    std::fs::write(store.join("tool_big-call-1.txt"), vec![9; 100]).unwrap();
+    std::fs::write(store.join("other.json"), vec![9; 10]).unwrap();
+    let ledger = QuotaLedger::scan(quota, &dir).expect("tool results are accounted, not foreign");
+    assert_eq!(
+        ledger.usage().tool_results,
+        accounted_len(100) + accounted_len(10)
+    );
+    // A reopened session accepts the same root: scanning again is the
+    // acceptance a reopen performs before any admission.
+    let again = QuotaLedger::scan(quota, &dir).expect("reopens");
+    assert_eq!(again.usage().tool_results, ledger.usage().tool_results);
+    // A nested tree under tool-results is not the sanctioned place.
+    let nested = store.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("deep.txt"), vec![9; 4]).unwrap();
+    assert!(
+        QuotaLedger::scan(quota, &dir).is_err(),
+        "nested tool-result tree is foreign"
+    );
+    std::fs::remove_dir_all(&nested).unwrap();
+    // A foreign leaf elsewhere still refuses.
+    std::fs::write(dir.join("stray.txt"), vec![9; 4]).unwrap();
+    let err = QuotaLedger::scan(quota, &dir).unwrap_err();
+    assert!(
+        err.to_string().contains("foreign file in session root"),
+        "unexpected: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

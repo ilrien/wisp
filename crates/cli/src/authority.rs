@@ -209,7 +209,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
         names.push(crate::ask_question::ASK_QUESTION_TOOL);
     }
     let activate = || -> Activator {
-        Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
+        Box::new(|| Ok(Box::new(NullHost) as Box<dyn pluginapi::registry::Disposable>))
     };
     let mut registry = Registry::new();
     let id = corelib::PluginId::new("eve-host").expect("static plugin id");
@@ -583,6 +583,101 @@ pub(crate) fn workspace_sandbox_verdict(
 }
 
 #[cfg(test)]
+struct NullHost;
+#[cfg(test)]
+impl pluginapi::registry::Disposable for NullHost {
+    fn describe(&self) -> String {
+        "host".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn deferred_catalog() -> pluginapi::approval::ToolCatalog {
+    use pluginapi::approval::{ParamSchema, ToolDescriptor, ToolShaping};
+    use pluginapi::registry::{Contribution, ContributionKind, Registry};
+    let mut registry = Registry::new();
+    let id = corelib::ids::PluginId::new("host").expect("plugin id");
+    let staged = registry
+        .stage(
+            id,
+            vec![Contribution {
+                models: Vec::new(),
+                kind: ContributionKind::Tool,
+                name: "tool/lazy".to_string(),
+            }],
+        )
+        .expect("stages");
+    registry
+        .activate(
+            staged,
+            vec![
+                Box::new(|| Ok(Box::new(NullHost) as Box<dyn pluginapi::registry::Disposable>))
+                    as pluginapi::registry::Activator,
+            ],
+        )
+        .expect("activates");
+    let descriptor = ToolDescriptor {
+        name: "tool/lazy".to_string(),
+        description: "lazy tool".to_string(),
+        params: ParamSchema::default(),
+        shaping: ToolShaping {
+            deferred: true,
+            ..ToolShaping::default()
+        },
+    };
+    pluginapi::approval::ToolCatalog::build(&registry, vec![descriptor]).expect("builds")
+}
+
+#[cfg(test)]
+fn ends_turn_catalog() -> pluginapi::approval::ToolCatalog {
+    use pluginapi::approval::{ParamSchema, ToolDescriptor, ToolShaping};
+    use pluginapi::registry::{Contribution, ContributionKind, Registry};
+    let mut registry = Registry::new();
+    let id = corelib::ids::PluginId::new("host").expect("plugin id");
+    let contributions = vec![
+        Contribution {
+            models: Vec::new(),
+            kind: ContributionKind::Tool,
+            name: "tool/finish".to_string(),
+        },
+        Contribution {
+            models: Vec::new(),
+            kind: ContributionKind::Tool,
+            name: "tool/plain".to_string(),
+        },
+    ];
+    let staged = registry.stage(id, contributions).expect("stages");
+    let activators: Vec<pluginapi::registry::Activator> = (0..2)
+        .map(|_| {
+            Box::new(|| Ok(Box::new(NullHost) as Box<dyn pluginapi::registry::Disposable>))
+                as pluginapi::registry::Activator
+        })
+        .collect();
+    registry.activate(staged, activators).expect("activates");
+    let descriptors = vec![
+        ToolDescriptor {
+            name: "tool/finish".to_string(),
+            description: "finishes the turn when asked".to_string(),
+            params: ParamSchema::default(),
+            shaping: ToolShaping {
+                ends_turn: true,
+                ..ToolShaping::default()
+            },
+        },
+        ToolDescriptor {
+            name: "tool/plain".to_string(),
+            description: "plain tool".to_string(),
+            params: ParamSchema::default(),
+            shaping: ToolShaping::default(),
+        },
+    ];
+    pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("builds")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use pluginapi::approval::{ApprovalRequest, Approver};
@@ -832,5 +927,63 @@ mod tests {
         assert_eq!(workspace_sandbox_verdict(true, Some(7), stamp), Ok(()));
         assert!(is_destructive_tool_name(SHELL_TOOL));
         assert!(!is_destructive_tool_name(EDIT_TOOL));
+    }
+
+    #[test]
+    fn deferred_tools_stay_out_of_the_advertised_list_until_surfaced() {
+        let catalog = deferred_catalog();
+        let deny = |_: &str| false;
+        let hidden: Vec<String> = provider_tools(&catalog, &deny, &BTreeSet::new())
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert!(
+            !hidden.iter().any(|name| name == "tool/lazy"),
+            "a deferred tool is not advertised: {hidden:?}"
+        );
+        let surfaced: BTreeSet<String> = ["tool/lazy".to_string()].into_iter().collect();
+        let shown: Vec<String> = provider_tools(&catalog, &deny, &surfaced)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert!(
+            shown.iter().any(|name| name == "tool/lazy"),
+            "a surfaced deferred tool is advertised: {shown:?}"
+        );
+        let denied: BTreeSet<String> = Vec::new();
+        let withheld = provider_tools(&catalog, &|name: &str| name == "tool/lazy", &surfaced);
+        assert!(
+            !withheld.iter().any(|tool| tool.name == "tool/lazy"),
+            "a denied tool stays hidden even when surfaced"
+        );
+        let _ = denied;
+    }
+
+    #[test]
+    fn ends_turn_sentence_rides_only_the_advertisement() {
+        let catalog = ends_turn_catalog();
+        let deny = |_: &str| false;
+        let offered = provider_tools(&catalog, &deny, &BTreeSet::new());
+        let tool = offered
+            .iter()
+            .find(|tool| tool.name == "tool/finish")
+            .expect("the endsTurn tool is offered");
+        assert!(tool
+            .description
+            .ends_with(pluginapi::approval::ENDS_TURN_DESCRIPTION));
+        assert!(tool.description.starts_with("finishes the turn when asked"));
+        let authored = catalog
+            .get("tool/finish")
+            .expect("cataloged")
+            .descriptor
+            .description
+            .clone();
+        assert!(!authored.contains(pluginapi::approval::ENDS_TURN_DESCRIPTION));
+        assert_eq!(authored, "finishes the turn when asked");
+        let plain = offered
+            .iter()
+            .find(|tool| tool.name == "tool/plain")
+            .expect("plain tool offered");
+        assert_eq!(plain.description, "plain tool");
     }
 }

@@ -489,6 +489,7 @@ impl<'a> SsrfGuard<'a> {
 
     /// Parses and admits one URL: literal IPs are checked directly;
     /// hostnames resolve once and every address is checked.
+    #[cfg(test)]
     pub(crate) fn admit(&self, raw_url: &str, deadline: Instant) -> Result<Admitted, String> {
         let url = ParsedUrl::parse(raw_url)?;
         self.admit_parsed(&url, deadline)

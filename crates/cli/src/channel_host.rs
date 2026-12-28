@@ -1126,7 +1126,7 @@ mod tests {
             "telegram:thread:-100123",
             "github:thread:owner/wisp#42",
             "linear:thread:ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
-            "twilio:channel:+15550001111.+15552223333",
+            "twilio:thread:+15550001111.+15552223333",
             "discord:channel:a:b",
             "bogus:dm:C1",
             "slack:channel:C 1",

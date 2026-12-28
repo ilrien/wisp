@@ -30,7 +30,7 @@ const MAX_NAME_SEGMENT: usize = 64;
 /// Output that is not a JSON object fails closed to `None` — the
 /// caller sends the bounded shaping error, never the unprojected output.
 pub(crate) fn project_json_fields(output: &str, fields: &[String]) -> Option<String> {
-    let value = provider::parse_floats(output.as_bytes()).ok()?;
+    let value = provider::parse_json_floats(output.as_bytes()).ok()?;
     let JVal::Obj(pairs) = value else {
         return None;
     };
@@ -115,7 +115,7 @@ fn sanitize_segment(raw: &str) -> String {
 /// Whether the candidate reads as JSON (the offload file extension
 /// rule: `.json` when it parses as JSON, `.txt` otherwise).
 fn looks_like_json(candidate: &str) -> bool {
-    provider::parse_floats(candidate.as_bytes()).is_ok()
+    provider::parse_json_floats(candidate.as_bytes()).is_ok()
 }
 
 /// Bounded shape summary for the pointer note: for text the line
@@ -123,7 +123,7 @@ fn looks_like_json(candidate: &str) -> bool {
 /// at [`MAX_OFFLOAD_LINE_BYTES`]); for JSON the top-level kind and
 /// key or item count, up to [`MAX_OFFLOAD_KEYS`] key names.
 fn shape_summary(candidate: &str) -> String {
-    match provider::parse_floats(candidate.as_bytes()) {
+    match provider::parse_json_floats(candidate.as_bytes()) {
         Ok(JVal::Obj(pairs)) => {
             let keys: Vec<&str> = pairs
                 .iter()

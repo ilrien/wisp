@@ -46050,8 +46050,9 @@ pub(crate) mod tests {
     fn eve_skill_trust_never_disables_skills() {
         let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
         let dir = scratch();
+        let store_dir = scratch();
         let project = skill_project("eve-skill-trust", "REVIEW-SKILL-BODY");
-        let store_path = dir.join("trust-store");
+        let store_path = store_dir.join("trust-store");
         let key = config::trust::canonical_key(project.as_path()).expect("project key");
         std::fs::write(&store_path, format!("{key} = never\n")).expect("trust store writes");
         let previous = std::env::var_os(config::trust::TRUST_FILE_ENV);

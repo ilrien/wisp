@@ -985,14 +985,15 @@ mod tests {
     }
 
     fn skill_catalog(root: &Path, body: &str) -> SkillCatalog {
-        let skill_dir = root.join("skills").join("review");
+        let root = skills_root(root);
+        let skill_dir = root.join("review");
         std::fs::create_dir_all(&skill_dir).expect("skill dir");
         std::fs::write(
             skill_dir.join("SKILL.md"),
             format!("---\nname: review\ndescription: Review a diff carefully\n---\n{body}"),
         )
         .expect("skill writes");
-        SkillCatalog::discover(&[root.join("skills").as_path()])
+        SkillCatalog::discover(&[root.as_path()])
             .expect("skills discover")
             .index
     }

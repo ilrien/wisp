@@ -1560,17 +1560,15 @@ mod tests {
 
     #[test]
     fn tools_surface_rejects_malformed_values_with_file_and_line() {
+        let too_many: String = (0..33)
+            .map(|i| format!("tool/t{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
         for (case, raw) in [
             ("empty entry", "tool/a,,tool/b"),
             ("bad identifier", "tool/a;drop table"),
             ("duplicate", "tool/a,tool/a"),
-            (
-                "too many",
-                (0..33)
-                    .map(|i| format!("tool/t{i}"))
-                    .collect::<Vec<_>>()
-                    .join(","),
-            ),
+            ("too many", too_many.as_str()),
         ] {
             let mut config = Config::default();
             let entries = parse_layer(&format!("tools.surface = {raw}\n"), Path::new("u"))

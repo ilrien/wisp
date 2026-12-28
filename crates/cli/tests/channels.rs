@@ -7,7 +7,9 @@
 //! drives a real signed event through a loopback mock Web API — no test
 //! opens an internet socket.
 use channels::address::{Adapter, ConversationKey, Scope};
-use channels::sign::{github_signature, slack_signature};
+use channels::sign::{
+    base64_encode, github_signature, linear_signature, slack_signature, twilio_signature,
+};
 use provider::{parse_json, JVal};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -194,6 +196,33 @@ fn spawn_mock_api(
         let _ = tx.send(captured);
     });
     (format!("http://127.0.0.1:{port}"), rx, stop, handle)
+}
+
+fn free_loopback_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral loopback port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+    port
+}
+
+fn linear_webhook_body(issue_uuid: &str, now_ms: u128) -> String {
+    format!(
+        concat!(
+            "{{",
+            "\"action\":\"create\",\"type\":\"Comment\",",
+            "\"actor\":{{\"id\":\"user-1\",\"type\":\"user\"}},",
+            "\"data\":{{",
+            "\"id\":\"c-1\",\"body\":\"@wisp-bot hello linear\",",
+            "\"userId\":\"user-1\",\"user\":{{\"id\":\"user-1\",\"name\":\"Owner\"}},",
+            "\"issueId\":\"{}\",",
+            "\"issue\":{{\"id\":\"{}\",\"identifier\":\"ENG-123\",",
+            "\"team\":{{\"id\":\"team-1\",\"key\":\"ENG\"}}}}",
+            "}},",
+            "\"webhookTimestamp\":{}",
+            "}}"
+        ),
+        issue_uuid, issue_uuid, now_ms
+    )
 }
 
 fn rfc3339_now() -> String {
@@ -957,6 +986,319 @@ fn serve_github_demo_receives_a_signed_comment_and_posts_an_issue_comment_over_l
 
     let key =
         ConversationKey::new(Adapter::Github, Scope::Channel, "owner/wisp#42").expect("github key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_linear_demo_receives_a_signed_comment_and_posts_a_comment_create_over_loopback_http() {
+    let scratch = Scratch::new("linear-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let (api_base, api_rx, api_stop, api_server) =
+        spawn_mock_api(r#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c1"}}}}"#);
+    let api_base_arg = api_base.as_str();
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_LINEAR_OWNER_ID", "user-1")
+        .env("WISP_LINEAR_WEBHOOK_SECRET", "linear-webhook-secret-value")
+        .env("WISP_LINEAR_API_KEY", "linear-api-key-value")
+        .env("WISP_LINEAR_BOT_USERNAME", "wisp-bot")
+        .args([
+            "channels",
+            "serve",
+            "linear",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            "0",
+            "--api-base",
+            api_base_arg,
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("Linear receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "linear/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
+
+    let issue_uuid = "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9";
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis();
+    let body = linear_webhook_body(issue_uuid, now_ms);
+    let signature = linear_signature("linear-webhook-secret-value", body.as_bytes());
+    let request = format!(
+        "POST /linear/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nLinear-Signature: {signature}\r\nLinear-Event: Comment\r\nLinear-Delivery: delivery-cli-linear-1\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("signed event writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("mock API hears the outbound reply")
+        .expect("mock API captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(head.starts_with("POST /graphql HTTP/1.1\r\n"), "{head}");
+    let header_lines: Vec<&str> = head.split("\r\n").collect();
+    for expected in [
+        "Authorization: linear-api-key-value",
+        "Content-Type: application/json",
+    ] {
+        assert!(
+            header_lines.contains(&expected),
+            "{expected} missing: {head}"
+        );
+    }
+    let parsed = parse_json(sent_body.as_bytes()).expect("json request body");
+    let query = parsed
+        .get("query")
+        .and_then(JVal::as_str)
+        .expect("GraphQL query");
+    assert!(query.contains("commentCreate"), "{query}");
+    let input = parsed
+        .get("variables")
+        .and_then(|variables| variables.get("input"))
+        .expect("commentCreate input");
+    assert_eq!(
+        input.get("issueId").and_then(JVal::as_str),
+        Some(issue_uuid)
+    );
+    assert_eq!(
+        input.get("body").and_then(JVal::as_str),
+        Some("demo: echo: hello linear (no model called)")
+    );
+
+    let key = ConversationKey::new(
+        Adapter::Linear,
+        Scope::Channel,
+        &format!("ENG/{issue_uuid}"),
+    )
+    .expect("linear key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_twilio_demo_receives_a_signed_sms_and_posts_a_messages_request_over_loopback_http() {
+    let scratch = Scratch::new("twilio-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let account_sid = concat!("AC", "0123456789abcdef", "0123456789abcdef");
+    let owner_phone = "+15550001111";
+    let twilio_number = "+15552223333";
+    let receiver_port = free_loopback_port();
+    let webhook_url = format!("http://127.0.0.1:{receiver_port}/twilio/webhook");
+    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api(r#"{"sid":"SM-out"}"#);
+    let api_base_arg = api_base.as_str();
+    let port_arg = receiver_port.to_string();
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_TWILIO_OWNER_PHONE", owner_phone)
+        .env("WISP_TWILIO_AUTH_TOKEN", "twilio-auth-token-value")
+        .env("WISP_TWILIO_ACCOUNT_SID", account_sid)
+        .env("WISP_TWILIO_WEBHOOK_URL", &webhook_url)
+        .args([
+            "channels",
+            "serve",
+            "twilio",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            port_arg.as_str(),
+            "--api-base",
+            api_base_arg,
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("Twilio receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "twilio/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert_eq!(port, receiver_port, "{listen_line:?}");
+
+    let pairs = vec![
+        (
+            "MessageSid".to_string(),
+            "SM0123456789abcdef0123456789abcdef".to_string(),
+        ),
+        ("From".to_string(), owner_phone.to_string()),
+        ("To".to_string(), twilio_number.to_string()),
+        ("Body".to_string(), "hello sms".to_string()),
+    ];
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let body = channels::http::form_encode_pairs(&refs);
+    let signature = twilio_signature("twilio-auth-token-value", &webhook_url, &pairs);
+    let request = format!(
+        "POST /twilio/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nX-Twilio-Signature: {signature}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("signed event writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("mock API hears the outbound reply")
+        .expect("mock API captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(
+        head.starts_with(&format!(
+            "POST /2010-04-01/Accounts/{account_sid}/Messages.json HTTP/1.1\r\n"
+        )),
+        "{head}"
+    );
+    let expected_auth = format!(
+        "Authorization: Basic {}",
+        base64_encode(format!("{account_sid}:twilio-auth-token-value").as_bytes())
+    );
+    let header_lines: Vec<&str> = head.split("\r\n").collect();
+    for expected in [
+        expected_auth.as_str(),
+        "Content-Type: application/x-www-form-urlencoded",
+    ] {
+        assert!(
+            header_lines.contains(&expected),
+            "{expected} missing: {head}"
+        );
+    }
+    let decoded = channels::http::form_decode_pairs(sent_body).expect("form request body");
+    let field = |name: &str| {
+        decoded
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(field("To"), Some(owner_phone));
+    assert_eq!(field("From"), Some(twilio_number));
+    assert_eq!(
+        field("Body"),
+        Some("demo: echo: hello sms (no model called)")
+    );
+
+    let key = ConversationKey::new(
+        Adapter::Twilio,
+        Scope::Dm,
+        &format!("{owner_phone}.{twilio_number}"),
+    )
+    .expect("twilio key");
     let session_root = channels_dir.join(key.session_id());
     assert!(
         session_root.is_dir(),

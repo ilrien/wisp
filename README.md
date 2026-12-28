@@ -40,24 +40,27 @@ contract is in
 [`docs/design/session-http-api-v0.md`](docs/design/session-http-api-v0.md).
 
 `wisp channels list` prints the messaging adapters (Discord gateway, Slack
-webhook, Telegram webhook, GitHub mention webhook), the env-var names each
-reads marked set or unset (never the value), and its `describe` string. All
-four adapters map platform events onto one typed channel seam (turns
-addressed to session ids, owner-gated approvals keyed by park id).
-`wisp channels serve <discord|slack|telegram|github> --dir <channels-dir>`
-starts one adapter foreground with the host `SessionSink` (an idle
-conversation starts a headless turn child; a busy one appends to
-`steer.inbox`; buttons and mention replies carrying the approval grammar
-answer the parked qid through `ui.inbox`) and the real outbound HTTP
-transport (std TCP plus rustls, 10-second deadline, no retry) posting
-settled replies back to the platform. The Telegram and GitHub receivers are
-loopback-only webhook listeners with secret/HMAC verification; GitHub's HITL
-path is a mention comment carrying the approval grammar, not a button. It
-is foreground-only with the operator's ambient authority, no delivery queue
-or outbound streaming, no approval-card posting, and no multi-tenant
-hosting. The contracts are
+webhook, Telegram webhook, GitHub mention webhook, Linear comment webhook,
+Twilio SMS webhook), the env-var names each reads marked set or unset
+(never the value), and its `describe` string. All six adapters map platform
+events onto one typed channel seam (turns addressed to session ids,
+owner-gated approvals keyed by park id).
+`wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir
+<channels-dir>` starts one adapter foreground with the host `SessionSink`
+(an idle conversation starts a headless turn child; a busy one appends to
+`steer.inbox`; buttons and mention/keyword replies carrying the approval
+grammar answer the parked qid through `ui.inbox`) and the real outbound
+HTTP transport (std TCP plus rustls, 10-second deadline, no retry) posting
+settled replies back to the platform. The Telegram, GitHub, Linear, and
+Twilio receivers are loopback-only webhook listeners with secret/HMAC
+verification; GitHub's and Linear's HITL path is a mention comment carrying
+the approval grammar, and Twilio's is an owner SMS whose body is the
+approval keyword, not a button. It is foreground-only with the operator's
+ambient authority, no delivery queue or outbound streaming, no
+approval-card posting, and no multi-tenant hosting. The contracts are
 [`docs/design/channels-v0.md`](docs/design/channels-v0.md),
-[`docs/design/channels-v1.md`](docs/design/channels-v1.md), and
+[`docs/design/channels-v1.md`](docs/design/channels-v1.md),
+[`docs/design/channels-v2.md`](docs/design/channels-v2.md), and
 [`docs/design/channels-host-v0.md`](docs/design/channels-host-v0.md).
 
 `wisp schedules list|check|run|status` covers cron schedules declared in

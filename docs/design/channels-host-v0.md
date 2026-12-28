@@ -1,8 +1,9 @@
 # Channels host v0 — SessionSink, outbound sender, and `wisp channels serve`
 
 Status: implemented contract. This is the host half of
-[`channels-v0.md`](channels-v0.md) and
-[`channels-v1.md`](channels-v1.md): `crates/cli` implements the
+[`channels-v0.md`](channels-v0.md),
+[`channels-v1.md`](channels-v1.md), and
+[`channels-v2.md`](channels-v2.md): `crates/cli` implements the
 `looplib::channel::SessionSink` the adapters deliver into, compiles the
 real outbound `HttpTransport`, and starts one adapter foreground with
 `wisp channels serve`. The adapter crate still holds no `corelib`
@@ -30,20 +31,20 @@ dependency and decides no session policy.
   and never retried or spooled. A long turn is silent on the platform
   until it settles.
 - **No multi-tenant hosting.** One owner, one adapter process. The Slack,
-  Telegram, and GitHub receivers remain loopback-only; exposing one is
-  the operator's tunnel or proxy, and the host adds no TLS, request
-  logging, or rate limiting.
+  Telegram, GitHub, Linear, and Twilio receivers remain loopback-only;
+  exposing one is the operator's tunnel or proxy, and the host adds no TLS,
+  request logging, or rate limiting.
 - **No live network in tests.** Host tests inject a scripted turn runner
   and loopback HTTP receivers only. No gate opens an internet socket.
 
 ## The command
 
 ```
-wisp channels serve <discord|slack|telegram|github> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
+wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
 ```
 
-- `discord`, `slack`, `telegram`, or `github` selects the adapter. It is
-  required; another word is a usage error (exit `2`).
+- `discord`, `slack`, `telegram`, `github`, `linear`, or `twilio` selects
+  the adapter. It is required; another word is a usage error (exit `2`).
 - `--dir <channels-dir>` is required. It is the **channel sessions
   directory**: each conversation's session root is
   `<channels-dir>/<session_id>/` (created on the first turn), where
@@ -58,12 +59,14 @@ wisp channels serve <discord|slack|telegram|github> --dir <channels-dir> [--api-
   `wisp events` address the same root and session id.
 - `--api-base <url>` overrides the outbound REST origin for Discord
   (`https://discord.com` default), Slack (`https://slack.com` default),
-  Telegram (`https://api.telegram.org` default), or GitHub
-  (`https://api.github.com` default). It exists for proxies and loopback
-  fixtures; the URL must be absolute `http://` or `https://`.
-- `--port <port>` bounds the webhook receiver port for Slack, Telegram, or
-  GitHub (`0`, the default, asks for an ephemeral loopback port). Passing
-  `--port` with `discord` is a usage error.
+  Telegram (`https://api.telegram.org` default), GitHub
+  (`https://api.github.com` default), Linear (`https://api.linear.app`
+  default), or Twilio (`https://api.twilio.com` default). It exists for
+  proxies and loopback fixtures; the URL must be absolute `http://` or
+  `https://`.
+- `--port <port>` bounds the webhook receiver port for Slack, Telegram,
+  GitHub, Linear, or Twilio (`0`, the default, asks for an ephemeral
+  loopback port). Passing `--port` with `discord` is a usage error.
 - `--demo` runs turn children with `wisp exec --demo` (local echo, no
   provider, no network). Without it children resolve the operator's
   configured provider exactly as `wisp exec` does.
@@ -81,6 +84,8 @@ session directory is touched:
 | slack | `WISP_SLACK_OWNER_ID`, `WISP_SLACK_SIGNING_SECRET`, `WISP_SLACK_BOT_TOKEN` | `WISP_SLACK_BOT_ID` |
 | telegram | `WISP_TELEGRAM_OWNER_ID`, `WISP_TELEGRAM_SECRET_TOKEN`, `WISP_TELEGRAM_BOT_TOKEN` | `WISP_TELEGRAM_BOT_USERNAME` |
 | github | `WISP_GITHUB_OWNER_ID`, `WISP_GITHUB_WEBHOOK_SECRET`, `WISP_GITHUB_TOKEN` | `WISP_GITHUB_BOT_LOGIN` |
+| linear | `WISP_LINEAR_OWNER_ID`, `WISP_LINEAR_WEBHOOK_SECRET`, `WISP_LINEAR_API_KEY` | `WISP_LINEAR_BOT_USERNAME` |
+| twilio | `WISP_TWILIO_OWNER_PHONE`, `WISP_TWILIO_AUTH_TOKEN`, `WISP_TWILIO_ACCOUNT_SID`, `WISP_TWILIO_WEBHOOK_URL` | — |
 
 - A missing or empty required variable refuses with exit `2` and a
   message naming the variable(s) only — never a value. The adapter's own
@@ -97,6 +102,8 @@ On start the host prints one line to stdout and flushes it:
   port).
 - Telegram: `Telegram receiver listening at http://127.0.0.1:<port>/telegram/webhook`.
 - GitHub: `GitHub receiver listening at http://127.0.0.1:<port>/github/webhook`.
+- Linear: `Linear receiver listening at http://127.0.0.1:<port>/linear/webhook`.
+- Twilio: `Twilio receiver listening at http://127.0.0.1:<port>/twilio/webhook`.
 - Discord: `Wisp channels serve: discord gateway adapter running`.
 
 Adapter diagnostics go to stderr prefixed `channels: `; a log line never
@@ -208,9 +215,9 @@ answer file `wisp answer` writes:
    an answer text is refused before anything is written. The adapters
    currently map button clicks and comment replies to consent
    (`allow`, `answer: None`): Discord/Slack components, Telegram
-   `callback_query` presses, and the GitHub comment-reply approval
-   grammar; a question answer is seam work for platform question
-   prompts, not a shipped question UI.
+   `callback_query` presses, the GitHub and Linear comment-reply approval
+   grammar, and the Twilio SMS approval keyword; a question answer is seam
+   work for platform question prompts, not a shipped question UI.
 4. Read `<root>/ui.inbox`. If a well-formed answer for that session and
    qid is already present (`y`/`n` for `confirm`; any non-empty text for
    `question`), return `Ok(())` without appending (idempotent, and the
@@ -264,8 +271,10 @@ derives it from the conversation key contract:
   first `.`);
 - every other key (`discord:dm:<id>`, `discord:channel:<id>`,
   `discord:thread:<id>`, `slack:dm:<id>`, `slack:channel:<id>`,
-  `telegram:dm:<chat id>`, `telegram:channel:<chat id>`, and
-  `github:channel:<owner>/<repo>#<number>`) becomes `<id>`.
+  `telegram:dm:<chat id>`, `telegram:channel:<chat id>`,
+  `github:channel:<owner>/<repo>#<number>`,
+  `linear:channel:<TEAM>/<issue-uuid>`, and
+  `twilio:dm:<from>.<to>`) becomes `<id>`.
 
 This is the inverse of `channels::address::ConversationKey::route()` and
 is pinned by a unit test against the address constructor, so a third
@@ -289,9 +298,12 @@ adapter start path (`post`, default `api_base`, and a stderr log seam).
 The provider crate's locked `rustls = "0.23"` and `webpki-roots = "0.26"`
 are reused; no new crate is added.
 
-- **Request.** One absolute `http://` or `https://` JSON `POST`:
-  `POST <path> HTTP/1.1` with `Host`, `Content-Type: application/json`,
-  `Content-Length`, `Connection: close`, then the adapter's headers.
+- **Request.** One absolute `http://` or `https://` JSON or form-encoded
+  `POST`: `POST <path> HTTP/1.1` with `Host`,
+  `Content-Type: application/json` (`post_json`) or
+  `application/x-www-form-urlencoded` (`post_form`, used by Twilio's
+  Messages API), `Content-Length`, `Connection: close`, then the adapter's
+  headers.
   The URL and every header are validated before any socket is opened:
   whitespace/control characters and fragments are refused in the URL,
   a header that fails `Header::is_writable()` (notably a newline) is
@@ -317,9 +329,9 @@ are reused; no new crate is added.
 - **Three outcomes stay distinct.** A connect/TLS/timeout/oversized/
   malformed failure is `Err(String)`; a non-2xx status is
   `Ok(HttpResponse { status, body })`; a `2xx` with Slack's or
-  Telegram's `{"ok":false}` is `Ok(HttpResponse)` that fails `json_ok()`
-  (Telegram's refusal reports its `description`). The adapters report
-  each in their own words and never retry.
+  Telegram's `{"ok":false}`, Linear's GraphQL `errors` or
+  `commentCreate.success:false`, is `Ok(HttpResponse)` that the adapter
+  refuses. The adapters report each in their own words and never retry.
 
 `--api-base` can point the adapter at a loopback HTTP server for tests
 and for an operator's proxy; the transport itself never retries or
@@ -337,7 +349,7 @@ queues.
 - **Not streaming.** No partial tokens, progress edits, or typing
   indicators go out; one settled reply per turn is all the host sends.
 - **Not a button poster.** The adapters parse approval components and
-  the host settles a valid `qid` from the session's outbox, but v0/v1
+  the host settles a valid `qid` from the session's outbox, but v0/v1/v2
   do not automatically post an approval card with
   `wisp-approve:<qid>` / `wisp-deny:<qid>` components or Telegram inline
   keyboards; the turn output is text only. Posting approval prompts to
@@ -366,26 +378,29 @@ queues.
   `read_ui_answers_from`; unknown, foreign-session, and `notify` qids
   are refused; a duplicate decision is idempotent; final-result text
   selection and 16 KiB truncation; route derivation round-trips every
-  `ConversationKey` shape including Telegram DM/channel/topic threads and
-  GitHub repository-issue routes; Telegram and GitHub turns start
-  sessions and queue their routes.
+  `ConversationKey` shape including Telegram DM/channel/topic threads,
+  GitHub repository-issue routes, Linear issue keys, and Twilio from/to
+  keys; Telegram, GitHub, Linear, and Twilio turns start sessions and
+  queue their routes.
 - `crates/cli/src/channel_http.rs` (module tests) — loopback std
   `TcpListener` checks for 2xx, non-2xx, `{"ok":false}`, malformed and
   oversized responses, a short injected deadline, a body over the
   request cap, and a newline header refused before any connection; the
-  real transport delivers a Slack `chat.postMessage` through
-  `SlackChannel::deliver` to a loopback receiver and reports a JSON
-  refusal as an error.
+  real transport delivers a Slack `chat.postMessage` and a Twilio
+  form-encoded `Messages.json` request through `deliver` to loopback
+  receivers, and reports a JSON refusal or non-2xx as an error.
 - `crates/cli/src/channel_cli.rs` (module tests) — serve plan parsing,
   adapter/flag refusals, per-adapter required variable names checked
-  through an injected lookup (never values), and the existing listing
+  through an injected lookup (never values), and the six-adapter listing
   checks.
-- `crates/cli/tests/channels.rs` — the shipped binary: four-adapter
+- `crates/cli/tests/channels.rs` — the shipped binary: six-adapter
   `channels list`, `channels --help` / serve usage, missing-environment
   refusals exit `2` naming only the variables (no value ever printed),
   discord-only `--port` refusal, and end-to-end `channels serve
-  slack|telegram|github --demo` runs receiving a signed Slack event, a
-  Telegram secret-header update, or a signed GitHub issue comment and
-  posting `chat.postMessage`, `sendMessage`, or the issue comment through
-  the real HTTP transport to a loopback receiver, with the derived
-  session root created on disk.
+  slack|telegram|github|linear|twilio --demo` runs receiving a signed
+  Slack event, Telegram secret-header update, signed GitHub issue comment,
+  signed Linear comment, or signed Twilio SMS and posting
+  `chat.postMessage`, `sendMessage`, the issue comment, the Linear
+  `commentCreate` mutation, or the Twilio `Messages.json` form through the
+  real HTTP transport to a loopback receiver, with the derived session root
+  created on disk.

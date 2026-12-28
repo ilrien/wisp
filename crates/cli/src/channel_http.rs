@@ -505,10 +505,12 @@ fn chunked_complete(body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use channels::SlackChannel;
+    use channels::{SlackChannel, TwilioChannel};
     use looplib::channel::{Channel, ChannelReply};
     use std::net::TcpListener;
     use std::sync::Arc;
+
+    const TWILIO_FIXTURE_SID: &str = concat!("AC", "0123456789abcdef", "0123456789abcdef");
 
     fn raw_response(status: &str, body: &str) -> Vec<u8> {
         format!(
@@ -633,6 +635,44 @@ mod tests {
             "{head}"
         );
         assert!(lines.contains(&"X-Trace: abc"), "{head}");
+    }
+
+    #[test]
+    fn posts_form_bodies_with_the_form_content_type() {
+        let body = "To=%2B15550001111&From=%2B15552223333&Body=hi+there";
+        let (port, server) = respond_once(raw_response("201 Created", r#"{"sid":"SM1"}"#));
+        let headers = [Header::new("Authorization", "Basic Zml4dHVyZQ==")];
+        let url = format!(
+            "http://127.0.0.1:{port}/2010-04-01/Accounts/{TWILIO_FIXTURE_SID}/Messages.json"
+        );
+        let response = RealHttpTransport::new()
+            .post_form(&url, &headers, body)
+            .expect("loopback answers");
+        assert_eq!(response.status, 201);
+        assert!(response.ok());
+        let request = server.join().expect("server joins");
+        let text = String::from_utf8_lossy(&request);
+        let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+        assert_eq!(sent_body, body);
+        assert!(
+            head.starts_with(&format!(
+                "POST /2010-04-01/Accounts/{TWILIO_FIXTURE_SID}/Messages.json HTTP/1.1\r\n"
+            )),
+            "{head}"
+        );
+        assert!(
+            head.contains("Content-Type: application/x-www-form-urlencoded\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!("Content-Length: {}\r\n", body.len())),
+            "{head}"
+        );
+        let lines: Vec<&str> = head.split("\r\n").collect();
+        assert!(
+            lines.contains(&"Authorization: Basic Zml4dHVyZQ=="),
+            "{head}"
+        );
     }
 
     #[test]
@@ -791,6 +831,74 @@ mod tests {
             .deliver(&reply)
             .expect_err("a JSON refusal is an error");
         assert!(error.contains("channel_not_found"), "{error}");
+        server.join().expect("server joins");
+    }
+
+    #[test]
+    fn the_real_transport_delivers_a_twilio_reply_as_a_form_post() {
+        let _auth = EnvVar::set("WISP_TEST_CHANNEL_HTTP_TWILIO_AUTH", "twilio-fixture-token");
+        let _sid = EnvVar::set("WISP_TEST_CHANNEL_HTTP_TWILIO_SID", TWILIO_FIXTURE_SID);
+        let (port, server) = respond_once(raw_response("201 Created", r#"{"sid":"SM1"}"#));
+        let mut channel = TwilioChannel {
+            auth_token_env: "WISP_TEST_CHANNEL_HTTP_TWILIO_AUTH".to_string(),
+            account_sid_env: "WISP_TEST_CHANNEL_HTTP_TWILIO_SID".to_string(),
+            owner_phone_env: "WISP_TEST_UNSET_TWILIO_OWNER_HTTP".to_string(),
+            webhook_url_env: "WISP_TEST_UNSET_TWILIO_URL_HTTP".to_string(),
+            sink: None,
+            post: Some(Arc::new(RealHttpTransport::new()) as Arc<dyn HttpTransport>),
+            api_base: Some(format!("http://127.0.0.1:{port}")),
+            port: 0,
+            log: None,
+            bound_port: None,
+        };
+        let reply = ChannelReply {
+            conversation: "twilio:dm:+15550001111.+15552223333".to_string(),
+            session_id: "twilio-dm-test".to_string(),
+            route: "+15550001111.+15552223333".to_string(),
+            text: "hello from the host".to_string(),
+        };
+        channel
+            .deliver(&reply)
+            .expect("twilio accepts the form post");
+        let request = server.join().expect("server joins");
+        let text = String::from_utf8_lossy(&request);
+        let (head, body) = text.split_once("\r\n\r\n").expect("head split");
+        assert!(
+            head.starts_with(&format!(
+                "POST /2010-04-01/Accounts/{TWILIO_FIXTURE_SID}/Messages.json HTTP/1.1\r\n"
+            )),
+            "{head}"
+        );
+        let expected_auth = format!(
+            "Authorization: Basic {}",
+            channels::sign::base64_encode(
+                format!("{TWILIO_FIXTURE_SID}:twilio-fixture-token").as_bytes()
+            )
+        );
+        assert!(
+            head.split("\r\n").any(|line| line == expected_auth),
+            "{head}"
+        );
+        assert!(
+            head.contains("Content-Type: application/x-www-form-urlencoded\r\n"),
+            "{head}"
+        );
+        let decoded = channels::http::form_decode_pairs(body).expect("form body");
+        assert_eq!(
+            decoded,
+            vec![
+                ("To".to_string(), "+15550001111".to_string()),
+                ("From".to_string(), "+15552223333".to_string()),
+                ("Body".to_string(), "hello from the host".to_string())
+            ]
+        );
+
+        let (port, server) = respond_once(raw_response("401 Unauthorized", "{}"));
+        channel.api_base = Some(format!("http://127.0.0.1:{port}"));
+        let error = channel
+            .deliver(&reply)
+            .expect_err("a non-2xx Messages API answer is an error");
+        assert!(error.contains("401"), "{error}");
         server.join().expect("server joins");
     }
 }

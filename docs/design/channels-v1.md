@@ -7,10 +7,12 @@ receiver. The seam, the conversation-key/session-id identity function, the
 receipt token shape, and the `wisp-approve:<qid>` / `wisp-deny:<qid>`
 approval grammar are unchanged; the v0 host changes needed for these two
 adapters are recorded in [`channels-host-v0.md`](channels-host-v0.md).
-Telegram demonstrates a non-Slack JSON platform with a shared-secret
-header, group mention gating, forum-topic scoping, and inline-keyboard
-callback approvals; GitHub demonstrates an HMAC-SHA256 signed platform
-with no buttons, a repository-issue scope, and a comment-reply HITL path.
+Linear and Twilio SMS extend the same seam in
+[`channels-v2.md`](channels-v2.md). Telegram demonstrates a non-Slack JSON
+platform with a shared-secret header, group mention gating, forum-topic
+scoping, and inline-keyboard callback approvals; GitHub demonstrates an
+HMAC-SHA256 signed platform with no buttons, a repository-issue scope, and
+a comment-reply HITL path.
 
 ## Honesty bounds
 
@@ -386,22 +388,26 @@ Adapters are configured by environment variable name, never by value:
   have no detectable mention and are dropped. With an unset GitHub bot
   login, no comment has a detectable mention and every comment is dropped.
   Neither absence is a failure to start.
-- `wisp channels list` prints all four adapters (discord, slack, telegram,
-  github), each with the `describe` string and every variable marked
-  `set` or `unset`; it never prints a value and starts no listener.
-- `wisp channels serve <discord|slack|telegram|github> --dir
+- `wisp channels list` prints all six adapters (discord, slack, telegram,
+  github, linear, twilio), each with the `describe` string and every
+  variable marked `set` or `unset`; it never prints a value and starts no
+  listener. (`channels-v2.md` adds linear and twilio to the v1 four.)
+- `wisp channels serve
+  <discord|slack|telegram|github|linear|twilio> --dir
   <channels-dir> [--api-base <url>] [--port <port>] [--demo]` accepts the
-  two new names. `--port` applies to the three webhook receivers (slack,
-  telegram, github) and is a usage error for discord. `--api-base`
-  defaults to `https://api.telegram.org` for telegram and
-  `https://api.github.com` for github. Startup prints
+  two new names in addition to the v0/v2 names. `--port` applies to the
+  webhook receivers (slack, telegram, github, linear, twilio) and is a
+  usage error for discord. `--api-base` defaults to
+  `https://api.telegram.org` for telegram and `https://api.github.com`
+  for github. Startup prints
   `Telegram receiver listening at http://127.0.0.1:<port>/telegram/webhook`
   and `GitHub receiver listening at http://127.0.0.1:<port>/github/webhook`.
   The host sink, foreground loop, reply queue, and exit-code model are the
   ones in [`channels-host-v0.md`](channels-host-v0.md); the host's route
   inversion accepts `telegram:dm|channel:<id>`,
-  `telegram:thread:<chat id>.<thread id>`, and
-  `github:channel:<owner>/<repo>#<number>` in addition to the v0 keys.
+  `telegram:thread:<chat id>.<thread id>`,
+  `github:channel:<owner>/<repo>#<number>`, and the v2 keys in addition to
+  the v0 keys.
 
 ## Proves it shipped
 
@@ -432,13 +438,13 @@ Adapters are configured by environment variable name, never by value:
   URL, `Authorization`/`Accept`/`X-GitHub-Api-Version`/`User-Agent`
   headers and `body`; non-2xx, JSON refusal, transport failure, invalid
   routes, and `start` refusals without owner/secret/sink.
-- `crates/channels/tests/identity.rs` — all four adapters derive the same
+- `crates/channels/tests/identity.rs` — all adapters derive the same
   key/session-id/receipt shape for structurally corresponding events, and
   Telegram callbacks and GitHub comment replies read the same approval
   grammar and drop strangers' decisions like Discord/Slack.
 - `crates/cli/src/channel_host.rs`, `channel_cli.rs`, and
   `crates/cli/tests/channels.rs` — host route inversion for the new keys,
-  host turn/reply routing for Telegram and GitHub sessions, four-adapter
+  host turn/reply routing for Telegram and GitHub sessions, six-adapter
   listing and env-name preflight, serve flag refusals, and end-to-end
   `channels serve telegram|github --demo` runs over loopback mock APIs
   through the real outbound transport with SIGINT exit `0`.
@@ -475,5 +481,7 @@ Adapters are configured by environment variable name, never by value:
 - **No live smoke in gates.** Telegram/GitHub credentials and tunnels
   are not exercised by the offline gate suite; `WISP_LIVE_TEST` remains
   the opt-in boundary for any live round trip.
-- **Remaining batch adapters.** Teams, Twilio SMS, Linear, and the
-  Chat-SDK seam remain future work; v1 adds only the two adapters above.
+- **Remaining batch adapters.** Microsoft Teams and the Chat-SDK seam
+  remain future work; Linear and Twilio SMS shipped in
+  [`channels-v2.md`](channels-v2.md), and v1 adds only the two adapters
+  above.

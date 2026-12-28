@@ -9,10 +9,15 @@ mod common;
 use std::sync::Arc;
 
 use channels::http::{Header, HttpTransport};
-use channels::{DiscordChannel, GithubChannel, SlackChannel, TelegramChannel};
+use channels::{
+    DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TelegramChannel, TwilioChannel,
+};
 use common::{EnvGuard, RecordingTransport};
 use looplib::channel::{Channel, ChannelReply};
 use pluginapi::registry::Disposable;
+
+const LINEAR_ISSUE: &str = "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9";
+const TWILIO_SID: &str = concat!("AC", "0123456789abcdef", "0123456789abcdef");
 
 fn discord(
     token_env: &str,
@@ -71,6 +76,45 @@ fn github(token_env: &str, post: Arc<dyn HttpTransport>, api_base: Option<&str>)
         bot_token_env: token_env.to_string(),
         owner_id_env: "WISP_TEST_UNSET_GH_OWNER".to_string(),
         bot_login_env: "WISP_TEST_UNSET_GH_BOT_LOGIN".to_string(),
+        sink: None,
+        post: Some(post),
+        api_base: api_base.map(|base| base.to_string()),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn linear(
+    api_key_env: &str,
+    post: Arc<dyn HttpTransport>,
+    api_base: Option<&str>,
+) -> LinearChannel {
+    LinearChannel {
+        webhook_secret_env: "WISP_TEST_UNSET_LINEAR_SECRET".to_string(),
+        api_key_env: api_key_env.to_string(),
+        owner_id_env: "WISP_TEST_UNSET_LINEAR_OWNER".to_string(),
+        bot_username_env: "WISP_TEST_UNSET_LINEAR_BOT".to_string(),
+        sink: None,
+        post: Some(post),
+        api_base: api_base.map(|base| base.to_string()),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn twilio(
+    auth_token_env: &str,
+    account_sid_env: &str,
+    post: Arc<dyn HttpTransport>,
+    api_base: Option<&str>,
+) -> TwilioChannel {
+    TwilioChannel {
+        auth_token_env: auth_token_env.to_string(),
+        account_sid_env: account_sid_env.to_string(),
+        owner_phone_env: "WISP_TEST_UNSET_TWILIO_OWNER".to_string(),
+        webhook_url_env: "WISP_TEST_UNSET_TWILIO_URL".to_string(),
         sink: None,
         post: Some(post),
         api_base: api_base.map(|base| base.to_string()),
@@ -274,6 +318,62 @@ impl HttpTransport for EchoingTransport {
     }
 }
 
+#[derive(Debug)]
+struct HeaderEchoTransport;
+
+impl HttpTransport for HeaderEchoTransport {
+    fn post_json(
+        &self,
+        _url: &str,
+        headers: &[Header],
+        _body: &str,
+    ) -> Result<channels::http::HttpResponse, String> {
+        let joined = headers
+            .iter()
+            .map(|header| header.value.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Err(format!("refused {joined}"))
+    }
+
+    fn post_form(
+        &self,
+        _url: &str,
+        headers: &[Header],
+        _body: &str,
+    ) -> Result<channels::http::HttpResponse, String> {
+        let joined = headers
+            .iter()
+            .map(|header| header.value.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Err(format!("refused {joined}"))
+    }
+}
+
+#[derive(Debug)]
+struct LeakingTransport(&'static str);
+
+impl HttpTransport for LeakingTransport {
+    fn post_json(
+        &self,
+        _url: &str,
+        _headers: &[Header],
+        _body: &str,
+    ) -> Result<channels::http::HttpResponse, String> {
+        Err(format!("refused {}", self.0))
+    }
+
+    fn post_form(
+        &self,
+        _url: &str,
+        _headers: &[Header],
+        _body: &str,
+    ) -> Result<channels::http::HttpResponse, String> {
+        Err(format!("refused {}", self.0))
+    }
+}
+
 #[test]
 fn telegram_and_github_send_failures_are_distinct_and_never_echo_the_token() {
     let _tg = EnvGuard::set("WISP_TEST_TG_FAIL_TOKEN", "tg-secret-token");
@@ -426,6 +526,274 @@ fn a_header_with_a_newline_is_refused_before_any_send() {
 }
 
 #[test]
+fn a_linear_reply_posts_a_comment_create_mutation() {
+    let _guard = EnvGuard::set("WISP_TEST_LINEAR_SEND_KEY", "lin-api-key");
+    let post = RecordingTransport::answering(
+        200,
+        r#"{"data":{"commentCreate":{"success":true,"comment":{"id":"c1"}}}}"#,
+    );
+    let mut channel = linear(
+        "WISP_TEST_LINEAR_SEND_KEY",
+        post.clone(),
+        Some("https://api.linear.test/"),
+    );
+    channel
+        .deliver(&reply(&format!("ENG/{LINEAR_ISSUE}"), "hello linear"))
+        .expect("a 200 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].url, "https://api.linear.test/graphql");
+    assert_eq!(sent[0].content_type, "application/json");
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|header| header.name == "Authorization" && header.value == "lin-api-key"),
+        "{:?}",
+        sent[0].headers
+    );
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json body");
+    assert!(
+        body["query"]
+            .as_str()
+            .expect("query string")
+            .contains("commentCreate"),
+        "{body}"
+    );
+    assert_eq!(body["variables"]["input"]["issueId"], LINEAR_ISSUE);
+    assert_eq!(body["variables"]["input"]["body"], "hello linear");
+
+    for bad in [
+        "ENG/not-a-uuid".to_string(),
+        "ENG".to_string(),
+        format!("ENG/{LINEAR_ISSUE}/extra"),
+        format!("../x/{LINEAR_ISSUE}"),
+        format!("ENG/{LINEAR_ISSUE}\r\nX-Injected: 1"),
+    ] {
+        let error = channel
+            .deliver(&reply(&bad, "hi"))
+            .expect_err("route refused");
+        assert!(error.contains("names no Linear issue"), "{bad:?}: {error}");
+    }
+    assert_eq!(post.recorded().len(), 1, "refused routes send nothing");
+}
+
+#[test]
+fn linear_graphql_refusals_and_transport_failures_are_distinct() {
+    let _guard = EnvGuard::set("WISP_TEST_LINEAR_FAIL_KEY", "lin-secret-key");
+    let route = format!("ENG/{LINEAR_ISSUE}");
+
+    let errors = RecordingTransport::answering(200, r#"{"errors":[{"message":"nope"}]}"#);
+    let mut channel = linear(
+        "WISP_TEST_LINEAR_FAIL_KEY",
+        errors,
+        Some("https://api.linear.test"),
+    );
+    let error = channel
+        .deliver(&reply(&route, "hi"))
+        .expect_err("GraphQL errors are a refusal");
+    assert!(error.contains("GraphQL errors"), "{error}");
+    assert!(!error.contains("lin-secret-key"), "{error}");
+
+    let false_success =
+        RecordingTransport::answering(200, r#"{"data":{"commentCreate":{"success":false}}}"#);
+    let mut channel = linear(
+        "WISP_TEST_LINEAR_FAIL_KEY",
+        false_success,
+        Some("https://api.linear.test"),
+    );
+    let error = channel
+        .deliver(&reply(&route, "hi"))
+        .expect_err("success=false is a refusal");
+    assert!(error.contains("success=false"), "{error}");
+
+    let refused = RecordingTransport::answering(500, "{}");
+    let mut channel = linear(
+        "WISP_TEST_LINEAR_FAIL_KEY",
+        refused,
+        Some("https://api.linear.test"),
+    );
+    let error = channel
+        .deliver(&reply(&route, "hi"))
+        .expect_err("500 is a refusal");
+    assert!(error.contains("500"), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut channel = linear(
+        "WISP_TEST_LINEAR_FAIL_KEY",
+        down,
+        Some("https://api.linear.test"),
+    );
+    let error = channel
+        .deliver(&reply(&route, "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
+
+    let mut leaking = linear(
+        "WISP_TEST_LINEAR_FAIL_KEY",
+        Arc::new(HeaderEchoTransport),
+        Some("https://api.linear.test"),
+    );
+    let error = leaking
+        .deliver(&reply(&route, "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("lin-secret-key"), "{error}");
+}
+
+#[test]
+fn a_twilio_reply_posts_a_form_request_to_the_messages_api() {
+    let _auth = EnvGuard::set("WISP_TEST_TWILIO_AUTH", "twilio-secret-token");
+    let _sid = EnvGuard::set("WISP_TEST_TWILIO_SID", TWILIO_SID);
+    let post = RecordingTransport::answering(201, r#"{"sid":"SM1"}"#);
+    let mut channel = twilio(
+        "WISP_TEST_TWILIO_AUTH",
+        "WISP_TEST_TWILIO_SID",
+        post.clone(),
+        Some("https://api.twilio.test/"),
+    );
+    channel
+        .deliver(&reply("+15550001111.+15552223333", "hello sms"))
+        .expect("201 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0].url,
+        format!("https://api.twilio.test/2010-04-01/Accounts/{TWILIO_SID}/Messages.json")
+    );
+    assert_eq!(sent[0].content_type, "application/x-www-form-urlencoded");
+    let expected_auth = format!(
+        "Basic {}",
+        channels::sign::base64_encode(format!("{TWILIO_SID}:twilio-secret-token").as_bytes())
+    );
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|header| header.name == "Authorization" && header.value == expected_auth),
+        "{:?}",
+        sent[0].headers
+    );
+    assert_eq!(
+        sent[0].body,
+        "To=%2B15550001111&From=%2B15552223333&Body=hello+sms"
+    );
+    let decoded = channels::http::form_decode_pairs(&sent[0].body).expect("form body");
+    assert_eq!(
+        decoded,
+        vec![
+            ("To".to_string(), "+15550001111".to_string()),
+            ("From".to_string(), "+15552223333".to_string()),
+            ("Body".to_string(), "hello sms".to_string())
+        ]
+    );
+
+    let long = "x".repeat(2000);
+    channel
+        .deliver(&reply("+15550001111.+15552223333", &long))
+        .expect("a long reply is clipped");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 2);
+    let decoded = channels::http::form_decode_pairs(&sent[1].body).expect("form body");
+    let body = decoded
+        .iter()
+        .find(|(name, _)| name == "Body")
+        .map(|(_, value)| value)
+        .expect("Body field");
+    assert_eq!(body.chars().count(), 1600);
+    assert!(body.ends_with("\n…[truncated]"), "{body:?}");
+
+    for bad in [
+        "+15550001111".to_string(),
+        "+15550001111.".to_string(),
+        "01550001111.+15552223333".to_string(),
+        "whatsapp:+15550001111.+15552223333".to_string(),
+        "+15550001111.+15552223333\r\nX-Injected: 1".to_string(),
+        "+15550001111.+15552223333.extra".to_string(),
+    ] {
+        let error = channel
+            .deliver(&reply(&bad, "hi"))
+            .expect_err("route refused");
+        assert!(
+            error.contains("names no Twilio conversation"),
+            "{bad:?}: {error}"
+        );
+    }
+    assert_eq!(post.recorded().len(), 2, "refused routes send nothing");
+}
+
+#[test]
+fn twilio_refusals_and_transport_failures_are_distinct_and_scrub_credentials() {
+    let _auth = EnvGuard::set("WISP_TEST_TWILIO_FAIL_AUTH", "twilio-leak-token");
+    let _sid = EnvGuard::set("WISP_TEST_TWILIO_FAIL_SID", TWILIO_SID);
+    let route = "+15550001111.+15552223333";
+
+    let refused = RecordingTransport::answering(401, "{}");
+    let mut channel = twilio(
+        "WISP_TEST_TWILIO_FAIL_AUTH",
+        "WISP_TEST_TWILIO_FAIL_SID",
+        refused,
+        Some("https://api.twilio.test"),
+    );
+    let error = channel
+        .deliver(&reply(route, "hi"))
+        .expect_err("401 is a refusal");
+    assert!(error.contains("401"), "{error}");
+    assert!(!error.contains("twilio-leak-token"), "{error}");
+    assert!(!error.contains(TWILIO_SID), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut channel = twilio(
+        "WISP_TEST_TWILIO_FAIL_AUTH",
+        "WISP_TEST_TWILIO_FAIL_SID",
+        down,
+        Some("https://api.twilio.test"),
+    );
+    let error = channel
+        .deliver(&reply(route, "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
+
+    let mut echoing = twilio(
+        "WISP_TEST_TWILIO_FAIL_AUTH",
+        "WISP_TEST_TWILIO_FAIL_SID",
+        Arc::new(EchoingTransport),
+        Some("https://api.twilio.test"),
+    );
+    let error = echoing
+        .deliver(&reply(route, "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(TWILIO_SID), "{error}");
+
+    let mut leaking = twilio(
+        "WISP_TEST_TWILIO_FAIL_AUTH",
+        "WISP_TEST_TWILIO_FAIL_SID",
+        Arc::new(LeakingTransport("twilio-leak-token")),
+        Some("https://api.twilio.test"),
+    );
+    let error = leaking
+        .deliver(&reply(route, "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("twilio-leak-token"), "{error}");
+
+    let _bad_sid = EnvGuard::set("WISP_TEST_TWILIO_BAD_SID", "ACnothex");
+    let post = RecordingTransport::answering(201, "{}");
+    let mut bad_sid = twilio(
+        "WISP_TEST_TWILIO_FAIL_AUTH",
+        "WISP_TEST_TWILIO_BAD_SID",
+        post.clone(),
+        Some("https://api.twilio.test"),
+    );
+    let error = bad_sid
+        .deliver(&reply(route, "hi"))
+        .expect_err("a bad account sid is refused");
+    assert!(error.contains("not an AC sid"), "{error}");
+    assert!(post.recorded().is_empty());
+}
+
+#[test]
 fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     let token = EnvGuard::set("WISP_TEST_START_DISCORD_TOKEN", "tok");
     let owner = EnvGuard::set("WISP_TEST_START_DISCORD_OWNER", "own");
@@ -512,6 +880,78 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     gh_channel.webhook_secret_env = "WISP_TEST_START_GH_SECRET".to_string();
     let error = gh_channel.start(stop).expect_err("no sink");
     assert!(error.contains("no session sink"), "{error}");
+
+    let _lin_secret = EnvGuard::set("WISP_TEST_START_LINEAR_SECRET", "s");
+    let _lin_owner = EnvGuard::set("WISP_TEST_START_LINEAR_OWNER", "user-1");
+    let mut lin_channel = LinearChannel {
+        webhook_secret_env: "WISP_TEST_UNSET_LINEAR_SECRET_X".to_string(),
+        api_key_env: "WISP_TEST_START_LINEAR_KEY".to_string(),
+        owner_id_env: "WISP_TEST_START_LINEAR_OWNER".to_string(),
+        bot_username_env: "WISP_TEST_UNSET_LINEAR_BOT_X".to_string(),
+        sink: None,
+        post: None,
+        api_base: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let error = lin_channel.start(stop.clone()).expect_err("secret unset");
+    assert!(error.contains("refuses unsigned requests"), "{error}");
+    lin_channel.webhook_secret_env = "WISP_TEST_START_LINEAR_SECRET".to_string();
+    let error = lin_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+
+    let _tw_auth = EnvGuard::set("WISP_TEST_START_TWILIO_AUTH", "auth");
+    let _tw_owner = EnvGuard::set("WISP_TEST_START_TWILIO_OWNER", "+15550001111");
+    let _tw_sid = EnvGuard::set("WISP_TEST_TWILIO_START_SID", TWILIO_SID);
+    let _tw_url = EnvGuard::set(
+        "WISP_TEST_START_TWILIO_URL",
+        "http://127.0.0.1:9/twilio/webhook",
+    );
+    let mut tw_channel = TwilioChannel {
+        auth_token_env: "WISP_TEST_UNSET_TWILIO_AUTH_X".to_string(),
+        account_sid_env: "WISP_TEST_TWILIO_START_SID".to_string(),
+        owner_phone_env: "WISP_TEST_START_TWILIO_OWNER".to_string(),
+        webhook_url_env: "WISP_TEST_START_TWILIO_URL".to_string(),
+        sink: None,
+        post: None,
+        api_base: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = tw_channel.start(stop.clone()).expect_err("auth unset");
+    assert!(error.contains("refuses unverified requests"), "{error}");
+    tw_channel.auth_token_env = "WISP_TEST_START_TWILIO_AUTH".to_string();
+    let error = tw_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+    tw_channel.owner_phone_env = "WISP_TEST_UNSET_TWILIO_OWNER_X".to_string();
+    let error = tw_channel.start(stop.clone()).expect_err("owner unset");
+    assert!(error.contains("owner gate"), "{error}");
+    tw_channel.owner_phone_env = "WISP_TEST_START_TWILIO_OWNER".to_string();
+    tw_channel.account_sid_env = "WISP_TEST_UNSET_TWILIO_SID_X".to_string();
+    let error = tw_channel.start(stop.clone()).expect_err("sid unset");
+    assert!(error.contains("outbound Messages API"), "{error}");
+    tw_channel.account_sid_env = "WISP_TEST_TWILIO_START_SID".to_string();
+    tw_channel.webhook_url_env = "WISP_TEST_UNSET_TWILIO_URL_X".to_string();
+    let error = tw_channel.start(stop.clone()).expect_err("url unset");
+    assert!(error.contains("configured webhook URL"), "{error}");
+    tw_channel.webhook_url_env = "WISP_TEST_START_TWILIO_URL".to_string();
+    let _bad_owner = EnvGuard::set("WISP_TEST_BAD_TWILIO_OWNER", "+12");
+    tw_channel.owner_phone_env = "WISP_TEST_BAD_TWILIO_OWNER".to_string();
+    let error = tw_channel.start(stop.clone()).expect_err("bad owner");
+    assert!(error.contains("not an E.164"), "{error}");
+    tw_channel.owner_phone_env = "WISP_TEST_START_TWILIO_OWNER".to_string();
+    let _bad_sid = EnvGuard::set("WISP_TEST_BAD_TWILIO_SID", "ACbad");
+    tw_channel.account_sid_env = "WISP_TEST_BAD_TWILIO_SID".to_string();
+    let error = tw_channel.start(stop.clone()).expect_err("bad sid");
+    assert!(error.contains("not a Twilio account SID"), "{error}");
+    tw_channel.account_sid_env = "WISP_TEST_TWILIO_START_SID".to_string();
+    let _bad_url = EnvGuard::set("WISP_TEST_BAD_TWILIO_URL", "ftp://example.test/hook");
+    tw_channel.webhook_url_env = "WISP_TEST_BAD_TWILIO_URL".to_string();
+    let error = tw_channel.start(stop).expect_err("bad url");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
 }
 
 #[test]
@@ -544,5 +984,21 @@ fn describing_an_adapter_names_it_and_never_touches_the_network() {
     assert!(
         github_printed.contains("WISP_GITHUB_WEBHOOK_SECRET"),
         "{github_printed}"
+    );
+    let linear = LinearChannel::new();
+    assert_eq!(Disposable::describe(&linear), "linear");
+    assert_eq!(Channel::describe(&linear), "linear webhook channel");
+    let linear_printed = format!("{linear:?}");
+    assert!(
+        linear_printed.contains("WISP_LINEAR_WEBHOOK_SECRET"),
+        "{linear_printed}"
+    );
+    let twilio = TwilioChannel::new();
+    assert_eq!(Disposable::describe(&twilio), "twilio");
+    assert_eq!(Channel::describe(&twilio), "twilio sms webhook channel");
+    let twilio_printed = format!("{twilio:?}");
+    assert!(
+        twilio_printed.contains("WISP_TWILIO_AUTH_TOKEN"),
+        "{twilio_printed}"
     );
 }

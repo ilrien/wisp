@@ -326,6 +326,8 @@ mod tests {
             (Adapter::Slack, "slack"),
             (Adapter::Telegram, "telegram"),
             (Adapter::Github, "github"),
+            (Adapter::Linear, "linear"),
+            (Adapter::Twilio, "twilio"),
         ] {
             let key = ConversationKey::new(adapter, Scope::Channel, "same").expect("key");
             assert_eq!(key.key(), format!("{name}:channel:same"));
@@ -356,6 +358,21 @@ mod tests {
             .expect("issue key");
         assert_eq!(issue.key(), "github:channel:owner/wisp#42");
         assert_eq!(issue.route(), "owner/wisp#42");
+        let linear = ConversationKey::new(
+            Adapter::Linear,
+            Scope::Channel,
+            "ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
+        )
+        .expect("linear issue key");
+        assert_eq!(
+            linear.key(),
+            "linear:channel:ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9"
+        );
+        assert_eq!(linear.route(), "ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9");
+        let twilio = ConversationKey::new(Adapter::Twilio, Scope::Dm, "+15550001111.+15552223333")
+            .expect("twilio dm key");
+        assert_eq!(twilio.key(), "twilio:dm:+15550001111.+15552223333");
+        assert_eq!(twilio.route(), "+15550001111.+15552223333");
     }
 
     #[test]
@@ -392,6 +409,14 @@ mod tests {
         assert_eq!(
             receipt(Adapter::Slack, "Ev123").as_deref(),
             Some("slack:Ev123")
+        );
+        assert_eq!(
+            receipt(Adapter::Linear, "234d1a4e-b617-4388-90fe-adc3633d6b72").as_deref(),
+            Some("linear:234d1a4e-b617-4388-90fe-adc3633d6b72")
+        );
+        assert_eq!(
+            receipt(Adapter::Twilio, "SM0123456789abcdef0123456789abcdef").as_deref(),
+            Some("twilio:SM0123456789abcdef0123456789abcdef")
         );
         assert_eq!(receipt(Adapter::Slack, ""), None);
         assert_eq!(receipt(Adapter::Slack, "a b"), None);

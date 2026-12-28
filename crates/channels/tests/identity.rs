@@ -8,9 +8,16 @@ mod common;
 use channels::address::{self, Adapter, ConversationKey, Scope};
 use channels::gateway;
 use channels::github;
+use channels::linear;
 use channels::sign;
 use channels::slack;
 use channels::telegram;
+use channels::twilio;
+
+const LINEAR_UUID: &str = "2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9";
+const TWILIO_SID: &str = "SM0123456789abcdef0123456789abcdef";
+const OWNER_PHONE: &str = "+15550001111";
+const TWILIO_NUMBER: &str = "+15552223333";
 
 fn discord_message(channel_id: &str, channel_type: i64, content: &str) -> serde_json::Value {
     serde_json::json!({
@@ -68,6 +75,62 @@ fn github_config() -> github::ReceiverConfig {
         log: None,
         now: None,
     }
+}
+
+fn linear_config() -> linear::ReceiverConfig {
+    linear::ReceiverConfig {
+        owner_id: "own".to_string(),
+        bot_username: "wisp-bot".to_string(),
+        secret: "secret".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+    }
+}
+
+fn twilio_config() -> twilio::ReceiverConfig {
+    twilio::ReceiverConfig {
+        owner_phone: OWNER_PHONE.to_string(),
+        auth_token: "secret".to_string(),
+        webhook_url: "http://127.0.0.1:9/twilio/webhook".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        replay: twilio::ReplayCache::default(),
+    }
+}
+
+fn linear_comment(issue: &str, uuid: &str, author: &str, body: &str) -> serde_json::Value {
+    let team = issue
+        .rsplit_once('-')
+        .map(|(team, _)| team)
+        .unwrap_or("ENG");
+    serde_json::json!({
+        "action": "create",
+        "type": "Comment",
+        "actor": {"id": author, "type": "user"},
+        "data": {
+            "id": "77217de3-fb52-4dad-bb9a-b356beb93de8",
+            "body": body,
+            "userId": author,
+            "user": {"id": author, "name": "Owner"},
+            "issueId": uuid,
+            "issue": {
+                "id": uuid,
+                "identifier": issue,
+                "team": {"id": "team-1", "key": team, "name": "Team"}
+            }
+        },
+        "webhookTimestamp": 1_700_000_000_000_u64
+    })
+}
+
+fn twilio_pairs(sid: &str, from: &str, body: &str) -> Vec<(String, String)> {
+    vec![
+        ("MessageSid".to_string(), sid.to_string()),
+        ("From".to_string(), from.to_string()),
+        ("To".to_string(), TWILIO_NUMBER.to_string()),
+        ("Body".to_string(), body.to_string()),
+    ]
 }
 
 fn telegram_message(
@@ -270,6 +333,8 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
         (Adapter::Slack, "Ev0ABC"),
         (Adapter::Telegram, "9001"),
         (Adapter::Github, "72d3162e-cc78-11e3-81ab-4c9367dc0958"),
+        (Adapter::Linear, "234d1a4e-b617-4388-90fe-adc3633d6b72"),
+        (Adapter::Twilio, "SM0123456789abcdef0123456789abcdef"),
     ] {
         let first = address::receipt(adapter, id).expect("an id makes a receipt");
         let second = address::receipt(adapter, id).expect("an id makes a receipt");
@@ -284,15 +349,19 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
     assert_eq!(address::receipt(Adapter::Discord, "a b"), None);
     assert_eq!(address::receipt(Adapter::Telegram, ""), None);
     assert_eq!(address::receipt(Adapter::Github, "a b"), None);
+    assert_eq!(address::receipt(Adapter::Linear, ""), None);
+    assert_eq!(address::receipt(Adapter::Twilio, "a b"), None);
 }
 
 #[test]
-fn all_four_adapters_share_the_key_session_and_digest_shape() {
+fn all_six_adapters_share_the_key_session_and_digest_shape() {
     for (adapter, name) in [
         (Adapter::Discord, "discord"),
         (Adapter::Slack, "slack"),
         (Adapter::Telegram, "telegram"),
         (Adapter::Github, "github"),
+        (Adapter::Linear, "linear"),
+        (Adapter::Twilio, "twilio"),
     ] {
         let key = ConversationKey::new(adapter, Scope::Channel, "SAME").expect("key");
         assert_eq!(key.key(), format!("{name}:channel:SAME"));
@@ -351,7 +420,7 @@ fn telegram_and_github_structural_events_match_the_v0_derivation() {
 }
 
 #[test]
-fn all_four_adapters_read_the_same_approval_grammar_and_drop_strangers() {
+fn all_six_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     let approve = address::approval_custom_id("q-7", true).expect("a qid");
 
     let telegram_callback = serde_json::json!({
@@ -407,6 +476,42 @@ fn all_four_adapters_read_the_same_approval_grammar_and_drop_strangers() {
         &github_config()
     )
     .is_none());
+
+    let linear_reply = linear_comment(
+        "ENG-123",
+        LINEAR_UUID,
+        "own",
+        &format!("@wisp-bot {approve}"),
+    );
+    let decision = linear::event_decision(&linear_reply, "delivery-3", &linear_config())
+        .expect("an owner Linear comment reply is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert_eq!(decision.receipt, "linear:delivery-3");
+    assert!(
+        linear::event_turn(&linear_reply, "delivery-3", &linear_config()).is_none(),
+        "the approval grammar is never also a prompt"
+    );
+    let stranger_linear = linear_comment(
+        "ENG-123",
+        LINEAR_UUID,
+        "stranger",
+        &format!("@wisp-bot {approve}"),
+    );
+    assert!(linear::event_decision(&stranger_linear, "delivery-4", &linear_config()).is_none());
+
+    let twilio_reply = twilio_pairs(TWILIO_SID, OWNER_PHONE, "wisp-approve:q-7");
+    let decision = twilio::event_decision(&twilio_reply, &twilio_config())
+        .expect("an owner SMS approval is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert_eq!(decision.receipt, format!("twilio:{TWILIO_SID}"));
+    assert!(
+        twilio::event_turn(&twilio_reply, &twilio_config()).is_none(),
+        "the approval grammar is never also a prompt"
+    );
+    let stranger_twilio = twilio_pairs(TWILIO_SID, "+15559990000", "wisp-approve:q-7");
+    assert!(twilio::event_decision(&stranger_twilio, &twilio_config()).is_none());
 }
 
 #[test]
@@ -450,6 +555,97 @@ fn telegram_and_github_drop_strangers_and_unaddressed_events() {
     )
     .expect("an issue mention is a turn");
     assert_eq!(turn.conversation, "github:channel:owner/wisp#42");
+
+    let linear_body = linear_comment("ENG-123", LINEAR_UUID, "own", "@wisp-bot hi");
+    let turn = linear::event_turn(&linear_body, "delivery-4", &linear_config())
+        .expect("a Linear issue mention is a turn");
+    assert_eq!(
+        turn.conversation,
+        format!("linear:channel:ENG/{LINEAR_UUID}")
+    );
+    assert_eq!(turn.prompt, "hi");
+    assert_eq!(turn.receipt, "linear:delivery-4");
+
+    let twilio_body = twilio_pairs(TWILIO_SID, OWNER_PHONE, "  hi  ");
+    let turn = twilio::event_turn(&twilio_body, &twilio_config()).expect("an owner SMS is a turn");
+    assert_eq!(
+        turn.conversation,
+        format!("twilio:dm:{OWNER_PHONE}.{TWILIO_NUMBER}")
+    );
+    assert_eq!(turn.prompt, "hi");
+    assert_eq!(turn.receipt, format!("twilio:{TWILIO_SID}"));
+}
+
+#[test]
+fn linear_and_twilio_structural_events_match_the_v0_derivation() {
+    let linear_turn = linear::event_turn(
+        &linear_comment("ENG-123", LINEAR_UUID, "own", "@wisp-bot hi"),
+        "delivery-1",
+        &linear_config(),
+    )
+    .expect("a Linear mention is a turn");
+    let slack_channel = slack::event_turn(
+        &slack_event(&format!("ENG/{LINEAR_UUID}"), "channel", "hi", "Ev1"),
+        &slack_config(),
+    )
+    .expect("a slack channel turn");
+    assert_eq!(
+        linear_turn.conversation,
+        format!("linear:channel:ENG/{LINEAR_UUID}")
+    );
+    assert_eq!(
+        slack_channel.conversation,
+        format!("slack:channel:ENG/{LINEAR_UUID}")
+    );
+    assert!(linear_turn.session_id.starts_with("linear-channel-"));
+    assert_eq!(
+        linear_turn.session_id.len() - "linear-channel-".len(),
+        slack_channel.session_id.len() - "slack-channel-".len()
+    );
+    assert_eq!(
+        linear_turn.session_id,
+        ConversationKey::new(
+            Adapter::Linear,
+            Scope::Channel,
+            &format!("ENG/{LINEAR_UUID}")
+        )
+        .expect("linear key")
+        .session_id()
+    );
+
+    let twilio_turn = twilio::event_turn(
+        &twilio_pairs(TWILIO_SID, OWNER_PHONE, "hi"),
+        &twilio_config(),
+    )
+    .expect("an owner SMS is a turn");
+    let slack_dm = slack::event_turn(
+        &slack_event(&format!("{OWNER_PHONE}.{TWILIO_NUMBER}"), "im", "hi", "Ev2"),
+        &slack_config(),
+    )
+    .expect("a slack dm turn");
+    assert_eq!(
+        twilio_turn.conversation,
+        format!("twilio:dm:{OWNER_PHONE}.{TWILIO_NUMBER}")
+    );
+    assert_eq!(
+        slack_dm.conversation,
+        format!("slack:dm:{OWNER_PHONE}.{TWILIO_NUMBER}")
+    );
+    assert!(twilio_turn.session_id.starts_with("twilio-dm-"));
+    assert_eq!(
+        twilio_turn.session_id.len() - "twilio-dm-".len(),
+        slack_dm.session_id.len() - "slack-dm-".len()
+    );
+    assert_eq!(
+        twilio_turn.session_id,
+        ConversationKey::new(
+            Adapter::Twilio,
+            Scope::Dm,
+            &format!("{OWNER_PHONE}.{TWILIO_NUMBER}")
+        )
+        .expect("twilio key")
+        .session_id()
+    );
 }
 
 #[test]
@@ -464,4 +660,30 @@ fn a_self_comment_is_dropped_even_when_the_owner_and_bot_are_the_same_login() {
     };
     let self_comment = github_comment("owner/wisp", 42, "wisp-bot", "@wisp-bot hi");
     assert!(github::event_turn(&self_comment, "issue_comment", "delivery-1", &config).is_none());
+
+    let mut linear_self = linear_comment("ENG-123", LINEAR_UUID, "own", "@wisp-bot hi");
+    linear_self["data"]["user"]["name"] = serde_json::json!("wisp-bot");
+    assert!(linear::event_turn(&linear_self, "delivery-1", &linear_config()).is_none());
+    let linear_stranger = linear_comment("ENG-123", LINEAR_UUID, "stranger", "@wisp-bot hi");
+    assert!(linear::event_turn(&linear_stranger, "delivery-2", &linear_config()).is_none());
+    let linear_unmentioned = linear_comment("ENG-123", LINEAR_UUID, "own", "hi");
+    assert!(linear::event_turn(&linear_unmentioned, "delivery-3", &linear_config()).is_none());
+    let linear_mentioned = linear_comment("ENG-123", LINEAR_UUID, "own", "@wisp-bot hi");
+    let turn = linear::event_turn(&linear_mentioned, "delivery-4", &linear_config())
+        .expect("a Linear issue mention is a turn");
+    assert_eq!(
+        turn.conversation,
+        format!("linear:channel:ENG/{LINEAR_UUID}")
+    );
+
+    let twilio_stranger = twilio_pairs(TWILIO_SID, "+15559990000", "hi");
+    assert!(twilio::event_turn(&twilio_stranger, &twilio_config()).is_none());
+    let twilio_empty = twilio_pairs(TWILIO_SID, OWNER_PHONE, "   ");
+    assert!(twilio::event_turn(&twilio_empty, &twilio_config()).is_none());
+    let twilio_owner = twilio_pairs(TWILIO_SID, OWNER_PHONE, "hi");
+    let turn = twilio::event_turn(&twilio_owner, &twilio_config()).expect("an owner SMS is a turn");
+    assert_eq!(
+        turn.conversation,
+        format!("twilio:dm:{OWNER_PHONE}.{TWILIO_NUMBER}")
+    );
 }

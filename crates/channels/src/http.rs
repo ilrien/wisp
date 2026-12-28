@@ -96,10 +96,10 @@ pub trait HttpTransport: core::fmt::Debug + Send + Sync {
 pub fn form_encode_value(value: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
+    for &byte in value.as_bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
-                out.push(*byte as char);
+                out.push(byte as char);
             }
             b' ' => out.push('+'),
             other => {
@@ -390,5 +390,36 @@ mod tests {
         assert!(!Header::new("Authorization", "Bearer x\r\nX-Evil: 1").is_writable());
         assert!(!Header::new("X:Evil", "v").is_writable());
         assert!(!Header::new("", "v").is_writable());
+    }
+
+    #[test]
+    fn form_values_encode_and_decode_by_the_form_contract() {
+        assert_eq!(form_encode_value("hello world"), "hello+world");
+        assert_eq!(form_encode_value("+15550001111"), "%2B15550001111");
+        assert_eq!(form_encode_value("a&b=c/d"), "a%26b%3Dc%2Fd");
+        assert_eq!(form_encode_value("é"), "%C3%A9");
+        assert_eq!(
+            form_encode_pairs(&[("To", "+15550001111"), ("Body", "hi there")]),
+            "To=%2B15550001111&Body=hi+there"
+        );
+        assert_eq!(
+            form_decode_pairs("To=%2B15550001111&Body=hi+there").expect("valid form"),
+            vec![
+                ("To".to_string(), "+15550001111".to_string()),
+                ("Body".to_string(), "hi there".to_string())
+            ]
+        );
+        assert_eq!(
+            form_decode_pairs("a=1%202&b=%C3%A9&flag").expect("valid form"),
+            vec![
+                ("a".to_string(), "1 2".to_string()),
+                ("b".to_string(), "é".to_string()),
+                ("flag".to_string(), String::new())
+            ]
+        );
+        assert_eq!(form_decode_pairs("").expect("empty form"), Vec::new());
+        for bad in ["a=%", "a=%2", "a=%zz", "a=%FF"] {
+            assert!(form_decode_pairs(bad).is_err(), "{bad:?}");
+        }
     }
 }

@@ -6,7 +6,8 @@ typed seam in `looplib::channel`. The seam is the deliverable: both adapters
 produce the *same* address and approval values, so a third adapter is a
 mapping table and a transport, not a new contract. Telegram and GitHub
 mention adapters extend the same seam in
-[`channels-v1.md`](channels-v1.md); the host half — the `SessionSink`
+[`channels-v1.md`](channels-v1.md), and Linear and Twilio SMS extend it in
+[`channels-v2.md`](channels-v2.md); the host half — the `SessionSink`
 implementation, the real outbound `HttpTransport`, and `wisp channels serve`
 — lives in `crates/cli` and is specified in
 [`channels-host-v0.md`](channels-host-v0.md).
@@ -28,10 +29,10 @@ implementation, the real outbound `HttpTransport`, and `wisp channels serve`
   reads, logs, echoes, or journals a token, and `wisp channels list` prints a
   variable as set or unset and nothing else.
 - **No live provider calls in tests.** Discord is exercised against scripted
-  gateway frames through the injected `Stream` seam; Slack, Telegram, and
-  GitHub against a loopback HTTP receiver on `127.0.0.1` with fixture
-  transports and injected clocks. Nothing in the gate suite reaches the
-  internet.
+  gateway frames through the injected `Stream` seam; Slack, Telegram,
+  GitHub, Linear, and Twilio against a loopback HTTP receiver on `127.0.0.1`
+  with fixture transports and injected clocks. Nothing in the gate suite
+  reaches the internet.
 - **Not eve's adapter surface.** The mapping rules follow eve's channel
   semantics where they are observable (owner addressing, thread continuation,
   button approvals), but the wire identities, receipt tokens, and session
@@ -335,15 +336,17 @@ string the adapter serves, and each configured variable marked `set` or
 state, it does not require it. Usage errors exit 2 and `--help` prints the
 usage line. It performs no network call and starts no loop.
 
-`wisp channels serve <discord|slack|telegram|github> --dir <channels-dir>
-[--api-base <url>] [--port <port>] [--demo]` starts one adapter foreground
-with the host `SessionSink` and the real outbound transport. Telegram and
-GitHub variables and startup lines are listed in
-[`channels-v1.md`](channels-v1.md); the command and exit-code contract are
-unchanged. Required variables are checked before any listener, gateway, or
-session directory is touched; a missing or empty one exits 2 naming the
-variable only. See [`channels-host-v0.md`](channels-host-v0.md) for the
-runtime, delivery-state, decision, reply, and exit-code contract.
+`wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir
+<channels-dir> [--api-base <url>] [--port <port>] [--demo]` starts one
+adapter foreground with the host `SessionSink` and the real outbound
+transport. Telegram and GitHub variables and startup lines are listed in
+[`channels-v1.md`](channels-v1.md), and Linear and Twilio variables and
+startup lines are listed in [`channels-v2.md`](channels-v2.md); the command
+and exit-code contract are unchanged. Required variables are checked before
+any listener, gateway, or session directory is touched; a missing or empty
+one exits 2 naming the variable only. See
+[`channels-host-v0.md`](channels-host-v0.md) for the runtime,
+delivery-state, decision, reply, and exit-code contract.
 
 ## What this is not
 
@@ -360,7 +363,8 @@ runtime, delivery-state, decision, reply, and exit-code contract.
   is the operator's tunnel or reverse proxy, and phase-1 has no TLS, no
   request logging, and no rate limiting beyond the size and signature bounds
   above. The Telegram and GitHub receivers in
-  [`channels-v1.md`](channels-v1.md) keep the same bound. `wisp channels
+  [`channels-v1.md`](channels-v1.md) and the Linear and Twilio receivers in
+  [`channels-v2.md`](channels-v2.md) keep the same bound. `wisp channels
   serve` is a foreground process with no daemon or restart, and its host adds
   no delivery queue, retry, or outbound streaming
   (`docs/design/channels-host-v0.md`).

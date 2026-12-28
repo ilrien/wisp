@@ -549,4 +549,166 @@ mod tests {
         assert!(!timestamp_in_window("soon", 1_700_000_000, 300));
         assert!(!timestamp_in_window("-5", 1_700_000_000, 300));
     }
+
+    #[test]
+    fn sha1_matches_the_nist_vectors() {
+        assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(
+            hex(&sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        assert_eq!(
+            hex(&sha1(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+        );
+        assert_eq!(
+            hex(&sha1(b"The quick brown fox jumps over the lazy dog")),
+            "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
+        );
+    }
+
+    #[test]
+    fn sha1_crosses_the_padding_boundary() {
+        for length in [0_usize, 1, 54, 55, 56, 63, 64, 65, 119, 120, 1000] {
+            let input = vec![b'a'; length];
+            let digest = sha1(&input);
+            assert_eq!(digest.len(), 20);
+            assert_ne!(digest, [0_u8; 20], "length {length} hashed to zeroes");
+        }
+        assert_ne!(sha1(&[b'a'; 1000]), sha1(&[b'a'; 999]));
+    }
+
+    #[test]
+    fn hmac_sha1_matches_rfc_2202() {
+        // Cases 1-7 from RFC 2202 section 3.
+        assert_eq!(
+            hex(&hmac_sha1(&[0x0b; 20], b"Hi There")),
+            "b617318655057264e28bc0b6fb378c8ef146be00"
+        );
+        assert_eq!(
+            hex(&hmac_sha1(b"Jefe", b"what do ya want for nothing?")),
+            "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+        );
+        assert_eq!(
+            hex(&hmac_sha1(&[0xaa; 20], &[0xdd; 50])),
+            "125d7342b9ac11cd91a39af48aa17b4f63f175d3"
+        );
+        let key: Vec<u8> = (1_u8..=25).collect();
+        assert_eq!(
+            hex(&hmac_sha1(&key, &[0xcd; 50])),
+            "4c9007f4026250c6bc8414f9bf50c86c2d7235da"
+        );
+        assert_eq!(
+            hex(&hmac_sha1(&[0x0c; 20], b"Test With Truncation")),
+            "4c1a03424b55e07fe7f27be1d58bb9324a9a5a04"
+        );
+        assert_eq!(
+            hex(&hmac_sha1(
+                &[0xaa; 80],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "aa4ae5e15272d00e95705637ce8a3b55ed402112"
+        );
+        assert_eq!(
+            hex(&hmac_sha1(
+                &[0xaa; 80],
+                b"Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data"
+            )),
+            "e8e99d0f45237d786d6bbaa7965c7808bbff1a91"
+        );
+    }
+
+    #[test]
+    fn base64_matches_rfc_4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(&[0xfb, 0xff]), "+/8=");
+        assert_eq!(base64_encode(&[0, 0, 0]), "AAAA");
+    }
+
+    #[test]
+    fn twilio_signature_matches_the_documented_example() {
+        // Twilio's documented validation example: auth token "12345", URL
+        // https://example.com/myapp.php?foo=1&bar=2, and these parameters.
+        let params = vec![
+            ("To".to_string(), "+18005551212".to_string()),
+            ("Digits".to_string(), "1234".to_string()),
+            ("From".to_string(), "+14158675310".to_string()),
+            ("Caller".to_string(), "+14158675310".to_string()),
+            ("CallSid".to_string(), "CA1234567890ABCDE".to_string()),
+        ];
+        let signature = twilio_signature(
+            "12345",
+            "https://example.com/myapp.php?foo=1&bar=2",
+            &params,
+        );
+        assert_eq!(signature, "L/OH5YylLD5NRKLltdqwSvS0BnU=");
+
+        let mut reversed = params.clone();
+        reversed.reverse();
+        assert_eq!(
+            twilio_signature(
+                "12345",
+                "https://example.com/myapp.php?foo=1&bar=2",
+                &reversed
+            ),
+            signature,
+            "parameter order in the request does not change the canonical string"
+        );
+        assert_ne!(
+            twilio_signature(
+                "12346",
+                "https://example.com/myapp.php?foo=1&bar=2",
+                &params
+            ),
+            signature
+        );
+        assert_ne!(
+            twilio_signature(
+                "12345",
+                "https://example.com/myapp.php?foo=1&bar=3",
+                &params
+            ),
+            signature
+        );
+        let mut changed = params.clone();
+        changed[0].1 = "+18005551213".to_string();
+        assert_ne!(
+            twilio_signature(
+                "12345",
+                "https://example.com/myapp.php?foo=1&bar=2",
+                &changed
+            ),
+            signature
+        );
+    }
+
+    #[test]
+    fn linear_signature_is_hex_hmac_sha256_of_the_raw_body() {
+        assert_eq!(
+            linear_signature("secret", b"{}"),
+            "77325902caca812dc259733aacd046b73817372c777b8d95b402647474516e13"
+        );
+        assert_eq!(linear_signature("secret", b"{}").len(), 64);
+        assert!(linear_signature("secret", b"{}")
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        assert_eq!(
+            linear_signature("secret", b"{}"),
+            hex(&hmac_sha256(b"secret", b"{}"))
+        );
+        assert_ne!(
+            linear_signature("secret", b"{}"),
+            linear_signature("other", b"{}")
+        );
+        assert_ne!(
+            linear_signature("secret", b"{}"),
+            linear_signature("secret", b"[]")
+        );
+    }
 }

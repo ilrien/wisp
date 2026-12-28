@@ -78,6 +78,7 @@ pub(crate) fn answer_words(word: &str) -> Option<bool> {
     }
 }
 
+#[cfg(test)]
 fn question(
     input: &mut dyn BufRead,
     diagnostics: &mut dyn Write,
@@ -124,10 +125,7 @@ fn answer_prompt(
                 match line(input)?.as_deref().map(str::trim) {
                     Some(word) => match answer_words(word) {
                         Some(allowed) => {
-                            return Ok(crate::session::PromptAnswer::Approved {
-                                allowed,
-                                caller: true,
-                            })
+                            return Ok(crate::session::PromptAnswer::approved(allowed))
                         }
                         None => {
                             writeln!(diagnostics, "answer y or n; no permission has been granted")
@@ -139,10 +137,7 @@ fn answer_prompt(
                             let text = wait_ui_answer(root, session, id, secs, diagnostics, true)?;
                             let allowed = answer_words(text.trim())
                                 .ok_or_else(|| "supervisor answer was not yes or no".to_string())?;
-                            return Ok(crate::session::PromptAnswer::Approved {
-                                allowed,
-                                caller: false,
-                            });
+                            return Ok(crate::session::PromptAnswer::supervised(allowed));
                         }
                         _ => {
                             return Err(

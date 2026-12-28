@@ -151,6 +151,7 @@ impl pluginapi::approval::Approver for OneShot {
 }
 
 /// Builds the host tool catalog used alongside the coding loadout.
+#[cfg(test)]
 pub(crate) fn chat_catalog() -> ToolCatalog {
     chat_catalog_with(false)
 }
@@ -159,6 +160,7 @@ pub(crate) fn chat_catalog() -> ToolCatalog {
 /// diagnostics/code-navigation built-in. The default catalog never carries
 /// the optional tool; only a session whose user config enabled
 /// `tools.builtins = diagnostics` offers it.
+#[cfg(test)]
 pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
     chat_catalog_with_builtins(diagnostics, false)
 }

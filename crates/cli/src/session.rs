@@ -20437,12 +20437,8 @@ pub(crate) mod tests {
         let dir = scratch();
         let mut chat = session(&dir, None);
         let mut pump = NullPump;
-        let mut answer_question = |_: &str, _: PromptKind, _: &str| {
-            Ok(PromptAnswer::Approved {
-                allowed: false,
-                caller: true,
-            })
-        };
+        let mut answer_question =
+            |_: &str, _: PromptKind, _: &str| Ok(PromptAnswer::approved(false));
         // A line the journal does NOT hold: `/help` prints many system
         // lines that the replay will not rebuild, so the rebuilt view is
         // shorter than the one the baseline was captured from. That is
@@ -20495,12 +20491,8 @@ pub(crate) mod tests {
         let typed_dir = scratch();
         let mut typed = session(&typed_dir, None);
         let mut pump = NullPump;
-        let mut answer_question = |_: &str, _: PromptKind, _: &str| {
-            Ok(PromptAnswer::Approved {
-                allowed: false,
-                caller: true,
-            })
-        };
+        let mut answer_question =
+            |_: &str, _: PromptKind, _: &str| Ok(PromptAnswer::approved(false));
         let typed_answer = typed
             .prompt_turn("hello", &mut pump, &mut answer_question)
             .expect("the line-prompt turn answers");
@@ -23447,10 +23439,7 @@ pub(crate) mod tests {
             &mut pump,
             &mut |_: &str, _: PromptKind, question: &str| {
                 seen.push(question.to_string());
-                Ok(PromptAnswer::Approved {
-                    allowed: false,
-                    caller: true,
-                })
+                Ok(PromptAnswer::approved(false))
             },
         );
         assert_eq!(seen.len(), 1, "one question parked");
@@ -41456,12 +41445,7 @@ pub(crate) mod tests {
             .prompt_turn(
                 "run it",
                 &mut NullPump,
-                &mut |_: &str, _: PromptKind, _: &str| {
-                    Ok(PromptAnswer::Approved {
-                        allowed: true,
-                        caller: true,
-                    })
-                },
+                &mut |_: &str, _: PromptKind, _: &str| Ok(PromptAnswer::approved(true)),
             )
             .expect("the turn settles");
         server.join().expect("server drains");
@@ -44533,10 +44517,7 @@ pub(crate) mod tests {
                 &mut NullPump,
                 &mut |_: &str, kind, _: &str| {
                     seen.push(matches!(kind, PromptKind::Approval));
-                    Ok(PromptAnswer::Approved {
-                        allowed: true,
-                        caller: false,
-                    })
+                    Ok(PromptAnswer::supervised(true))
                 },
             )
             .expect("the turn settles");
@@ -44708,10 +44689,7 @@ pub(crate) mod tests {
                 &mut |_id: &str, kind: PromptKind, _body: &str| match kind {
                     PromptKind::Approval => {
                         events.push("approval".to_string());
-                        Ok(PromptAnswer::Approved {
-                            allowed: true,
-                            caller: true,
-                        })
+                        Ok(PromptAnswer::approved(true))
                     }
                     PromptKind::Question => {
                         events.push("question".to_string());

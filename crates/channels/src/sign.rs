@@ -26,6 +26,8 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
+const H0_SHA1: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+
 /// SHA-256 of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = H0;
@@ -103,6 +105,93 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// SHA-1 of `data`.
+///
+/// Twilio signs its webhooks with HMAC-SHA1, and no SHA-1 crate is in the
+/// locked build, so the textbook implementation lives here beside SHA-256.
+/// It is pinned to the NIST vectors and to RFC 2202 in the tests below;
+/// SHA-1 is used only for verifying Twilio's legacy webhook signature, never
+/// for new signing material or digests that need collision resistance.
+pub fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h = H0_SHA1;
+    let mut message = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_be_bytes());
+    for block in message.chunks_exact(64) {
+        let mut w = [0_u32; 80];
+        for (index, word) in w.iter_mut().take(16).enumerate() {
+            let start = index * 4;
+            *word = u32::from_be_bytes([
+                block[start],
+                block[start + 1],
+                block[start + 2],
+                block[start + 3],
+            ]);
+        }
+        for index in 16..80 {
+            w[index] = (w[index - 3] ^ w[index - 8] ^ w[index - 14] ^ w[index - 16]).rotate_left(1);
+        }
+        let mut a = h[0];
+        let mut b = h[1];
+        let mut c = h[2];
+        let mut d = h[3];
+        let mut e = h[4];
+        for (index, word) in w.iter().enumerate() {
+            let (f, k) = match index {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a827999_u32),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1_u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc_u32),
+                _ => (b ^ c ^ d, 0xca62c1d6_u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0_u8; 20];
+    for (index, word) in h.iter().enumerate() {
+        out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// HMAC-SHA1 with `key` over `message`.
+pub fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; 20] {
+    const BLOCK: usize = 64;
+    let mut padded = [0_u8; BLOCK];
+    if key.len() > BLOCK {
+        let digest = sha1(key);
+        padded[..digest.len()].copy_from_slice(&digest);
+    } else {
+        padded[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Vec::with_capacity(BLOCK + message.len());
+    inner.extend(padded.iter().map(|byte| *byte ^ 0x36));
+    inner.extend_from_slice(message);
+    let inner_digest = sha1(&inner);
+    let mut outer = Vec::with_capacity(BLOCK + 20);
+    outer.extend(padded.iter().map(|byte| *byte ^ 0x5c));
+    outer.extend_from_slice(&inner_digest);
+    sha1(&outer)
+}
+
 /// HMAC-SHA256 with `key` over `message`.
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
@@ -132,6 +221,31 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard Base64 of a byte slice (used by Twilio's signature header and
+/// the Messages API Basic auth header).
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 /// The Slack request signature: `v0=` + hex HMAC-SHA256 over
 /// `v0:<timestamp>:<raw body>` keyed by the signing secret.
 pub fn slack_signature(secret: &str, timestamp: &str, body: &[u8]) -> String {
@@ -154,6 +268,21 @@ pub fn github_signature(secret: &str, body: &[u8]) -> String {
 /// body keyed by the signing secret (`Linear-Signature`, no prefix).
 pub fn linear_signature(secret: &str, body: &[u8]) -> String {
     hex(&hmac_sha256(secret.as_bytes(), body))
+}
+
+/// The Twilio webhook signature (`X-Twilio-Signature`): Base64 of
+/// HMAC-SHA1 keyed by the account auth token over the configured webhook
+/// URL followed by every form parameter's name and value in sorted
+/// case-sensitive name order, with no delimiters.
+pub fn twilio_signature(auth_token: &str, url: &str, params: &[(String, String)]) -> String {
+    let mut sorted: Vec<&(String, String)> = params.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut message = String::from(url);
+    for (name, value) in sorted {
+        message.push_str(name);
+        message.push_str(value);
+    }
+    base64_encode(&hmac_sha1(auth_token.as_bytes(), message.as_bytes()))
 }
 
 /// Parses GitHub's RFC 3339 UTC timestamp form

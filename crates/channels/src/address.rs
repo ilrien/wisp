@@ -15,6 +15,7 @@ pub enum Adapter {
     Telegram,
     Github,
     Linear,
+    Twilio,
 }
 
 impl Adapter {
@@ -25,6 +26,7 @@ impl Adapter {
             Self::Telegram => "telegram",
             Self::Github => "github",
             Self::Linear => "linear",
+            Self::Twilio => "twilio",
         }
     }
 }

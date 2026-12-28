@@ -84,6 +84,103 @@ impl HttpResponse {
 /// because a `Channel` handle can hold one across its loop thread.
 pub trait HttpTransport: core::fmt::Debug + Send + Sync {
     fn post_json(&self, url: &str, headers: &[Header], body: &str) -> Result<HttpResponse, String>;
+    /// Sends a form-encoded POST (`application/x-www-form-urlencoded`).
+    /// Twilio's Messages API requires form encoding, so the transport —
+    /// not the adapter — owns the content type here too.
+    fn post_form(&self, url: &str, headers: &[Header], body: &str) -> Result<HttpResponse, String>;
+}
+
+/// Percent-encodes one `application/x-www-form-urlencoded` name or value:
+/// ASCII alphanumerics and `*-._` stay literal, a space is `+`, every
+/// other byte is `%XX` uppercase hex.
+pub fn form_encode_value(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(*byte as char);
+            }
+            b' ' => out.push('+'),
+            other => {
+                let _ = write!(out, "%{other:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Encodes `name=value` pairs in the given order into a form body.
+pub fn form_encode_pairs(pairs: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (index, (name, value)) in pairs.iter().enumerate() {
+        if index > 0 {
+            out.push('&');
+        }
+        out.push_str(&form_encode_value(name));
+        out.push('=');
+        out.push_str(&form_encode_value(value));
+    }
+    out
+}
+
+/// Decodes an `application/x-www-form-urlencoded` body into its pairs in
+/// order. `+` is a space, `%XX` is decoded, and the result must be UTF-8.
+pub fn form_decode_pairs(body: &str) -> Result<Vec<(String, String)>, String> {
+    if body.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pairs = Vec::new();
+    for piece in body.split('&') {
+        if piece.is_empty() {
+            continue;
+        }
+        let (name, value) = match piece.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (piece, ""),
+        };
+        pairs.push((percent_decode(name)?, percent_decode(value)?));
+    }
+    Ok(pairs)
+}
+
+fn percent_decode(raw: &str) -> Result<String, String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err("truncated percent escape".to_string());
+                }
+                let high =
+                    hex_nibble(bytes[index + 1]).ok_or_else(|| "bad percent escape".to_string())?;
+                let low =
+                    hex_nibble(bytes[index + 2]).ok_or_else(|| "bad percent escape".to_string())?;
+                out.push((high << 4) | low);
+                index += 3;
+            }
+            other => {
+                out.push(other);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| "form value is not UTF-8".to_string())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Parses one raw HTTP/1.1 response: status and body.

@@ -263,6 +263,15 @@ impl HttpTransport for EchoingTransport {
     ) -> Result<channels::http::HttpResponse, String> {
         Err(format!("cannot reach {url}"))
     }
+
+    fn post_form(
+        &self,
+        url: &str,
+        _headers: &[Header],
+        _body: &str,
+    ) -> Result<channels::http::HttpResponse, String> {
+        Err(format!("cannot reach {url}"))
+    }
 }
 
 #[test]

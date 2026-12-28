@@ -83,6 +83,7 @@ pub struct Sent {
     pub url: String,
     pub headers: Vec<Header>,
     pub body: String,
+    pub content_type: String,
 }
 
 /// A transport that records every request and answers from a script.
@@ -139,8 +140,14 @@ impl RecordingTransport {
     }
 }
 
-impl HttpTransport for RecordingTransport {
-    fn post_json(&self, url: &str, headers: &[Header], body: &str) -> Result<HttpResponse, String> {
+impl RecordingTransport {
+    fn record(
+        &self,
+        url: &str,
+        headers: &[Header],
+        body: &str,
+        content_type: &str,
+    ) -> Result<HttpResponse, String> {
         for header in headers {
             if !header.is_writable() {
                 return Err(format!("header {:?} is not writable", header.name));
@@ -150,12 +157,23 @@ impl HttpTransport for RecordingTransport {
             url: url.to_string(),
             headers: headers.to_vec(),
             body: body.to_string(),
+            content_type: content_type.to_string(),
         });
         self.responses
             .lock()
             .expect("response lock")
             .pop_front()
             .unwrap_or(Err("the script ran out of responses".to_string()))
+    }
+}
+
+impl HttpTransport for RecordingTransport {
+    fn post_json(&self, url: &str, headers: &[Header], body: &str) -> Result<HttpResponse, String> {
+        self.record(url, headers, body, "application/json")
+    }
+
+    fn post_form(&self, url: &str, headers: &[Header], body: &str) -> Result<HttpResponse, String> {
+        self.record(url, headers, body, "application/x-www-form-urlencoded")
     }
 }
 

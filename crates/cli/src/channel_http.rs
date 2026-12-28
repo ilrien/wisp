@@ -52,6 +52,22 @@ impl Default for RealHttpTransport {
 
 impl HttpTransport for RealHttpTransport {
     fn post_json(&self, url: &str, headers: &[Header], body: &str) -> Result<HttpResponse, String> {
+        self.send(url, headers, body, "application/json")
+    }
+
+    fn post_form(&self, url: &str, headers: &[Header], body: &str) -> Result<HttpResponse, String> {
+        self.send(url, headers, body, "application/x-www-form-urlencoded")
+    }
+}
+
+impl RealHttpTransport {
+    fn send(
+        &self,
+        url: &str,
+        headers: &[Header],
+        body: &str,
+        content_type: &str,
+    ) -> Result<HttpResponse, String> {
         let target = validate_url(url)?;
         if body.len() > http::MAX_REQUEST_BYTES {
             return Err(format!(
@@ -76,7 +92,7 @@ impl HttpTransport for RealHttpTransport {
                 ));
             }
         }
-        let request = build_request(&target, headers, body);
+        let request = build_request(&target, headers, body, content_type);
         let deadline = Instant::now() + self.timeout;
         let addrs = resolve_with_deadline(&target.host, target.port, deadline)?;
         let tcp = connect_with_deadline(&addrs, deadline)?;
@@ -149,13 +165,15 @@ fn valid_header_value(value: &str) -> bool {
         .all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
 }
 
-fn build_request(target: &Target, headers: &[Header], body: &str) -> String {
+fn build_request(target: &Target, headers: &[Header], body: &str, content_type: &str) -> String {
     let mut request = String::new();
     request.push_str("POST ");
     request.push_str(&target.path);
     request.push_str(" HTTP/1.1\r\nHost: ");
     request.push_str(&target.host_header());
-    request.push_str("\r\nContent-Type: application/json\r\nContent-Length: ");
+    request.push_str("\r\nContent-Type: ");
+    request.push_str(content_type);
+    request.push_str("\r\nContent-Length: ");
     request.push_str(&body.len().to_string());
     request.push_str("\r\nConnection: close\r\n");
     for header in headers {

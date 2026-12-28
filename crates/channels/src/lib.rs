@@ -29,6 +29,7 @@ pub mod mention;
 pub mod sign;
 pub mod slack;
 pub mod telegram;
+pub mod twilio;
 pub mod webhook;
 
 use std::sync::atomic::AtomicBool;
@@ -958,6 +959,229 @@ pub fn linear_send(
         {
             return Err("linear send refused: commentCreate returned success=false".to_string());
         }
+    }
+    Ok(())
+}
+
+/// The Twilio SMS webhook adapter as the host holds it.
+pub struct TwilioChannel {
+    pub auth_token_env: String,
+    pub account_sid_env: String,
+    pub owner_phone_env: String,
+    pub webhook_url_env: String,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The Messages API base for outbound replies. `None` refuses `deliver`.
+    pub api_base: Option<String>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<twilio::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for TwilioChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TwilioChannel")
+            .field("auth_token_env", &self.auth_token_env)
+            .field("account_sid_env", &self.account_sid_env)
+            .field("owner_phone_env", &self.owner_phone_env)
+            .field("webhook_url_env", &self.webhook_url_env)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("api_base", &self.api_base)
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl TwilioChannel {
+    pub fn new() -> Self {
+        Self {
+            auth_token_env: "WISP_TWILIO_AUTH_TOKEN".to_string(),
+            account_sid_env: "WISP_TWILIO_ACCOUNT_SID".to_string(),
+            owner_phone_env: "WISP_TWILIO_OWNER_PHONE".to_string(),
+            webhook_url_env: "WISP_TWILIO_WEBHOOK_URL".to_string(),
+            sink: None,
+            post: None,
+            api_base: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+}
+
+impl Default for TwilioChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for TwilioChannel {
+    fn describe(&self) -> String {
+        "twilio".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for TwilioChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(auth_token) = env_value(&self.auth_token_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unverified requests",
+                self.auth_token_env
+            ));
+        };
+        let Some(owner_phone) = env_value(&self.owner_phone_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_phone_env
+            ));
+        };
+        let Some(account_sid) = env_value(&self.account_sid_env)? else {
+            return Err(format!(
+                "{} unset: the outbound Messages API has no account",
+                self.account_sid_env
+            ));
+        };
+        let Some(webhook_url) = env_value(&self.webhook_url_env)? else {
+            return Err(format!(
+                "{} unset: the signature base has no configured webhook URL",
+                self.webhook_url_env
+            ));
+        };
+        if !twilio::is_e164(&owner_phone) {
+            return Err(format!(
+                "{} is not an E.164 phone number",
+                self.owner_phone_env
+            ));
+        }
+        if !twilio::is_account_sid(&account_sid) {
+            return Err(format!(
+                "{} is not a Twilio account SID",
+                self.account_sid_env
+            ));
+        }
+        if !twilio::is_webhook_url(&webhook_url) {
+            return Err(format!(
+                "{} is not an absolute http:// or https:// URL",
+                self.webhook_url_env
+            ));
+        }
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let receiver = twilio::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = twilio::ReceiverConfig {
+            owner_phone,
+            auth_token,
+            webhook_url,
+            sink,
+            log: self.log.clone(),
+            replay: twilio::ReplayCache::default(),
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "twilio sms webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let Some(api_base) = self.api_base.as_deref() else {
+            return Err("no outbound endpoint configured".to_string());
+        };
+        let auth_token = std::env::var(&self.auth_token_env).unwrap_or_default();
+        if auth_token.is_empty() {
+            return Err(format!("{} unset", self.auth_token_env));
+        }
+        let account_sid = std::env::var(&self.account_sid_env).unwrap_or_default();
+        if account_sid.is_empty() {
+            return Err(format!("{} unset", self.account_sid_env));
+        }
+        twilio_send(post.as_ref(), api_base, &account_sid, &auth_token, reply)
+    }
+}
+
+/// Twilio's REST API origin, for a host that wants the default.
+pub const DEFAULT_TWILIO_API: &str = "https://api.twilio.com";
+
+/// The Messages API's documented body cap: 1600 characters. Longer replies
+/// are clipped on a character boundary and marked with the host's marker.
+const TWILIO_TEXT_CHARS: usize = 1600;
+
+fn bound_twilio_text(text: &str) -> String {
+    if text.chars().count() <= TWILIO_TEXT_CHARS {
+        return text.to_string();
+    }
+    let marker = "\n…[truncated]";
+    let limit = TWILIO_TEXT_CHARS.saturating_sub(marker.chars().count());
+    let mut out: String = text.chars().take(limit).collect();
+    out.push_str(marker);
+    out
+}
+
+/// Posts one reply through Twilio's Messages API as a form-encoded request.
+///
+/// The route is `<from>.<to>`: `<from>` is the owner's phone (the outbound
+/// `To`) and `<to>` is the Twilio number that received the SMS (the
+/// outbound `From`). The auth token and account SID are scrubbed from any
+/// transport error string returned here.
+pub fn twilio_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    account_sid: &str,
+    auth_token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let (owner_phone, twilio_number) = twilio::parse_reply_route(&reply.route)
+        .ok_or_else(|| format!("route {:?} names no Twilio conversation", reply.route))?;
+    if !twilio::is_account_sid(account_sid) {
+        return Err("twilio account sid is not an AC sid".to_string());
+    }
+    let text = bound_twilio_text(&reply.text);
+    let body = http::form_encode_pairs(&[
+        ("To", owner_phone.as_str()),
+        ("From", twilio_number.as_str()),
+        ("Body", text.as_str()),
+    ]);
+    let credential = format!("{account_sid}:{auth_token}");
+    let headers = [http::Header::new(
+        "Authorization",
+        format!("Basic {}", sign::base64_encode(credential.as_bytes())),
+    )];
+    let url = format!(
+        "{}/2010-04-01/Accounts/{account_sid}/Messages.json",
+        api_base.trim_end_matches('/')
+    );
+    let response = post.post_form(&url, &headers, &body).map_err(|error| {
+        let scrubbed = redact_token(&error, auth_token);
+        format!(
+            "twilio send failed: {}",
+            redact_token(&scrubbed, account_sid)
+        )
+    })?;
+    if !response.ok() {
+        return Err(format!(
+            "twilio send refused with status {}",
+            response.status
+        ));
     }
     Ok(())
 }

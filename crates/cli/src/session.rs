@@ -9102,7 +9102,8 @@ impl ChatSession {
                 messages,
                 self.agent_loop.high_water().map(|sequence| sequence.get()),
             );
-            if let Err(error) = self.memory_runtime.borrow_mut().begin_turn(turn_ctx) {
+            let recalled = self.memory_runtime.borrow_mut().begin_turn(turn_ctx);
+            if let Err(error) = recalled {
                 self.view
                     .show_error(&format!("memory recall failed: {error}"));
                 self.update_status("provider", "failed");
@@ -34517,6 +34518,7 @@ pub(crate) mod tests {
                 level: SandboxLevel::Off,
                 root: dir.to_path_buf(),
             })),
+            memory: Rc::new(RefCell::new(memlib::MemoryRuntime::disabled())),
             loadout_catalog: ToolCatalog::default(),
             loadout: None,
             mcp: Rc::new(RefCell::new(BTreeMap::new())),

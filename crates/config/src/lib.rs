@@ -1566,7 +1566,7 @@ mod tests {
             .join(",");
         for (case, raw) in [
             ("empty entry", "tool/a,,tool/b"),
-            ("bad identifier", "tool/a;drop table"),
+            ("bad identifier", "tool/a\"quote"),
             ("duplicate", "tool/a,tool/a"),
             ("too many", too_many.as_str()),
         ] {

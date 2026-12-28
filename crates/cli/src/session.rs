@@ -45224,7 +45224,8 @@ pub(crate) mod tests {
         let journal = journaled_message_text(&session);
         assert!(
             journal.contains("sibling settled"),
-            "the same-step sibling settled and the journal keeps it"
+            "the same-step sibling settled and the journal keeps it; journal head: {}",
+            &journal[..journal.len().min(800)]
         );
     }
 

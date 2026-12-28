@@ -1451,7 +1451,8 @@ fn an_unreadable_enabled_file_fails_the_session_load_not_silently() {
 fn abi_tool_shaping_fields_parse_and_refuse_malformed() {
     let source = br#"{"name":"shaped","version":"0.1.0","entry":"bin/plugin","files":[{"path":"bin/plugin","sha256":"abababababababababababababababababababababababababababababababab"}],"abi":{"protocol":"v0","contributions":[{"kind":"tool","name":"shaped/report"}],"tools":[{"name":"shaped/report","description":"shaped fixture","params":{"required":[],"optional":[]},"toModelOutput":["summary","count"],"offloadContent":{"maxBytes":5000,"fallback":"summary"},"endsTurn":true,"deferred":true}],"args":[]}}"#;
     let value = provider::parse_json(source).expect("manifest parses");
-    let descriptor = install::parse_abi_descriptor("shaped", &value).expect("shaping parses");
+    let abi = value.get("abi").expect("abi object");
+    let descriptor = install::parse_abi_descriptor("shaped", abi).expect("shaping parses");
     assert_eq!(descriptor.tools.len(), 1);
     let tool = &descriptor.tools[0];
     assert_eq!(
@@ -1475,7 +1476,8 @@ fn abi_tool_shaping_fields_parse_and_refuse_malformed() {
 fn abi_tool_shaping_fields_absent_mean_defaults() {
     let source = br#"{"name":"plain","version":"0.1.0","entry":"bin/plugin","files":[{"path":"bin/plugin","sha256":"abababababababababababababababababababababababababababababababab"}],"abi":{"protocol":"v0","contributions":[{"kind":"tool","name":"plain/read"}],"tools":[{"name":"plain/read","description":"plain fixture","params":{"required":[],"optional":[]}}],"args":[]}}"#;
     let value = provider::parse_json(source).expect("manifest parses");
-    let descriptor = install::parse_abi_descriptor("plain", &value).expect("plain parses");
+    let abi = value.get("abi").expect("abi object");
+    let descriptor = install::parse_abi_descriptor("plain", abi).expect("plain parses");
     assert_eq!(
         descriptor.tools[0].shaping,
         pluginapi::approval::ToolShaping::default()

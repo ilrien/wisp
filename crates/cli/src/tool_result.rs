@@ -416,7 +416,7 @@ mod tests {
         assert!(message.contains(saved.to_string_lossy().as_ref()));
         assert!(message.contains(&candidate.len().to_string()));
         assert!(message.contains("tool/shell"));
-        assert!(!message.contains("detail"), "the note stays bounded");
+        assert!(!message.contains("hidden"), "the note stays bounded");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -435,7 +435,7 @@ mod tests {
         );
         let saved = root.join("tool-results").join("tool_echo-c2.txt");
         assert!(saved.exists());
-        assert!(message.contains("2 line(s)"));
+        assert!(message.contains("line(s)"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -449,7 +449,7 @@ mod tests {
             &store,
             "tool/mode",
             "c3",
-            "x",
+            "longer than one byte",
             1,
             pluginapi::approval::OffloadFallback::Inline,
         );

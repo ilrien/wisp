@@ -2085,6 +2085,13 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
         &self.executor
     }
 
+    /// Mutable view of the installed executor, so the host that owns
+    /// the loop can stage one call's input (for example a settled
+    /// `ask_question` answer) before dispatching it.
+    pub fn executor_mut(&mut self) -> &mut E {
+        &mut self.executor
+    }
+
     pub fn session_id(&self) -> &SessionId {
         &self.session
     }

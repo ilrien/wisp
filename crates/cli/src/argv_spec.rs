@@ -112,7 +112,7 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
     ArgvCommand {
         name: "answer",
         verbs: &[],
-        flags: &["--dir", "--session"],
+        flags: &["--dir", "--session", "--text"],
         positionals: &[],
         values: &[],
     },

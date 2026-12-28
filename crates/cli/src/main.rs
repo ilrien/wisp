@@ -177,7 +177,7 @@ fn usage() -> ! {
     eprintln!("       wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]");
     eprintln!("       wisp schedules status [session-root] [--name <schedules>] [--json]");
     eprintln!("       wisp hooks list [project-dir] [--json]");
-    eprintln!("       wisp answer --dir <session-root> --session <id> <qid> <y|n>");
+    eprintln!("       wisp answer --dir <session-root> --session <id> <qid> <y|n> (or --text <answer> <qid>)");
     eprintln!(
         "       wisp ui --dir <session-root> --session <id> [--follow] [--poll-ms <milliseconds>]"
     );

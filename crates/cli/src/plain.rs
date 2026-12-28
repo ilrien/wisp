@@ -86,30 +86,94 @@ fn question(
     root: &std::path::Path,
     session: &str,
 ) -> Result<bool, String> {
+    match answer_prompt(
+        input,
+        diagnostics,
+        id,
+        crate::session::PromptKind::Approval,
+        detail,
+        root,
+        session,
+    )? {
+        crate::session::PromptAnswer::Approved { allowed, .. } => Ok(allowed),
+        crate::session::PromptAnswer::Answer(_) => {
+            Err("approval prompt returned an answer".to_string())
+        }
+    }
+}
+
+/// One prompt on the line surface: an approval question expects
+/// y/n, and an `ask_question` prompt takes any non-empty answer.
+/// A held stdin answers directly; closed stdin waits on the
+/// supervisor's UI answer file when the wait is scoped.
+fn answer_prompt(
+    input: &mut dyn BufRead,
+    diagnostics: &mut dyn Write,
+    id: &str,
+    kind: crate::session::PromptKind,
+    detail: &str,
+    root: &std::path::Path,
+    session: &str,
+) -> Result<crate::session::PromptAnswer, String> {
     loop {
-        writeln!(diagnostics, "{} [y/n]", printable(detail))
-            .and_then(|_| diagnostics.flush())
-            .map_err(|e| format!("write question: {e}"))?;
-        match line(input)?.as_deref().map(str::trim) {
-            Some(word) => match answer_words(word) {
-                Some(allowed) => return Ok(allowed),
-                None => {
-                    writeln!(diagnostics, "answer y or n; no permission has been granted")
-                        .map_err(|e| format!("write question: {e}"))?;
+        match kind {
+            crate::session::PromptKind::Approval => {
+                writeln!(diagnostics, "{} [y/n]", printable(detail))
+                    .and_then(|_| diagnostics.flush())
+                    .map_err(|e| format!("write question: {e}"))?;
+                match line(input)?.as_deref().map(str::trim) {
+                    Some(word) => match answer_words(word) {
+                        Some(allowed) => {
+                            return Ok(crate::session::PromptAnswer::Approved {
+                                allowed,
+                                caller: true,
+                            })
+                        }
+                        None => {
+                            writeln!(diagnostics, "answer y or n; no permission has been granted")
+                                .map_err(|e| format!("write question: {e}"))?;
+                        }
+                    },
+                    None => match ui_answer_wait_secs() {
+                        Some(secs) if !id.is_empty() => {
+                            let text = wait_ui_answer(root, session, id, secs, diagnostics, true)?;
+                            let allowed = answer_words(text.trim())
+                                .ok_or_else(|| "supervisor answer was not yes or no".to_string())?;
+                            return Ok(crate::session::PromptAnswer::Approved {
+                                allowed,
+                                caller: false,
+                            });
+                        }
+                        _ => {
+                            return Err(
+                                "input ended while approval was required; not approved".to_string()
+                            )
+                        }
+                    },
                 }
-            },
-            // Nobody holds stdin: a supervised session waits on the
-            // supervisor's answer instead of refusing outright. A
-            // held stdin (a terminal, a live pipe) never reaches
-            // here — whoever holds it answers.
-            None => match ui_answer_wait_secs() {
-                Some(secs) if !id.is_empty() => {
-                    return wait_ui_answer(root, session, id, secs, diagnostics)
+            }
+            crate::session::PromptKind::Question => {
+                writeln!(diagnostics, "{}", printable(detail))
+                    .and_then(|_| diagnostics.flush())
+                    .map_err(|e| format!("write question: {e}"))?;
+                match line(input)?.as_deref().map(str::trim) {
+                    Some(text) if !text.is_empty() => {
+                        return Ok(crate::session::PromptAnswer::Answer(text.to_string()))
+                    }
+                    Some(_) => {}
+                    None => match ui_answer_wait_secs() {
+                        Some(secs) if !id.is_empty() => {
+                            let text = wait_ui_answer(root, session, id, secs, diagnostics, false)?;
+                            return Ok(crate::session::PromptAnswer::Answer(
+                                text.trim().to_string(),
+                            ));
+                        }
+                        _ => {
+                            return Err("input ended while an answer was required".to_string());
+                        }
+                    },
                 }
-                _ => {
-                    return Err("input ended while approval was required; not approved".to_string())
-                }
-            },
+            }
         }
     }
 }
@@ -126,7 +190,8 @@ fn wait_ui_answer(
     id: &str,
     secs: u64,
     diagnostics: &mut dyn Write,
-) -> Result<bool, String> {
+    consent_only: bool,
+) -> Result<String, String> {
     writeln!(
         diagnostics,
         "stdin is closed; waiting up to {secs}s for the supervisor's answer to {id}"
@@ -143,13 +208,22 @@ fn wait_ui_answer(
         offset = next;
         for answer in answers {
             if answer.session == session && answer.token == id {
-                if let Some(allowed) = answer_words(answer.text.trim()) {
-                    return Ok(allowed);
+                let text = answer.text.trim();
+                if consent_only {
+                    if answer_words(text).is_some() {
+                        return Ok(text.to_string());
+                    }
+                } else if !text.is_empty() {
+                    return Ok(text.to_string());
                 }
             }
         }
         if std::time::Instant::now() >= deadline {
-            return Err(format!("no supervisor answer within {secs}s; not approved"));
+            return Err(if consent_only {
+                format!("no supervisor answer within {secs}s; not approved")
+            } else {
+                format!("no supervisor answer within {secs}s")
+            });
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -204,8 +278,8 @@ fn settle(
 ) -> Result<bool, String> {
     let ui_root = chat.root().to_path_buf();
     let ui_session = chat.session_id().as_str().to_string();
-    let result = chat.prompt_turn(text, pump, &mut |id, detail| {
-        question(input, diagnostics, id, detail, &ui_root, &ui_session)
+    let result = chat.prompt_turn(text, pump, &mut |id, kind, detail| {
+        answer_prompt(input, diagnostics, id, kind, detail, &ui_root, &ui_session)
     });
     match result {
         Ok(None) => Ok(false),

@@ -1081,10 +1081,12 @@ impl ApprovalGate {
         let request = ApprovalRequest { tool, plugin, args };
         match approver.decide(&request) {
             Ok(true) => {
-                let plain_ask_dominates = evaluation
-                    .asks
-                    .iter()
-                    .any(|source| matches!(source, AskSource::Always | AskSource::Auto | AskSource::Steered));
+                let plain_ask_dominates = evaluation.asks.iter().any(|source| {
+                    matches!(
+                        source,
+                        AskSource::Always | AskSource::Auto | AskSource::Steered
+                    )
+                });
                 let remember = if evaluation.once_remember {
                     true
                 } else if plain_ask_dominates || evaluation.asks.len() > 1 {
@@ -1235,7 +1237,8 @@ impl ApprovalGate {
                 }
             }
         }
-        let once_remember = !asks.is_empty() && asks.iter().all(|source| *source == AskSource::Once);
+        let once_remember =
+            !asks.is_empty() && asks.iter().all(|source| *source == AskSource::Once);
         let caller_only = asks.contains(&AskSource::Steered);
         Evaluation {
             base,

@@ -514,6 +514,7 @@ pub fn block_action_decision(
         session_id: key.session_id().to_string(),
         qid,
         allow,
+        answer: None,
         receipt,
     })
 }

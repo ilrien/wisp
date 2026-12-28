@@ -537,7 +537,8 @@ impl Config {
                 match kind {
                     LayerKind::User => {
                         let tool = approval_tool_name(&entry.key).unwrap_or("").to_string();
-                        self.user_approval.push((tool, entry.value.clone(), entry.line));
+                        self.user_approval
+                            .push((tool, entry.value.clone(), entry.line));
                     }
                     LayerKind::Project => self.project_approval_seen = true,
                     _ => {}
@@ -1372,7 +1373,10 @@ mod tests {
 
         let error = parse_layer("policy.approval.tool shell = always\n", Path::new("u"))
             .expect_err("whitespace key");
-        assert!(error.to_string().contains("expected `section.key = value`"), "{error}");
+        assert!(
+            error.to_string().contains("expected `section.key = value`"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1405,8 +1409,8 @@ mod tests {
             ]
         );
         let mut bad = Config::default();
-        let entries = parse_layer("tools.builtins = askquestion\n", Path::new("u"))
-            .expect("key is known");
+        let entries =
+            parse_layer("tools.builtins = askquestion\n", Path::new("u")).expect("key is known");
         bad.apply_layer(entries, LayerKind::User);
         let error = bad.builtin_tools().expect_err("unknown name");
         let text = error.to_string();

@@ -530,6 +530,11 @@ pub(crate) struct ChatExecutor {
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
     builtins: BuiltinFlags,
+    /// Settled answers for parked `tool/ask_question` calls, keyed by
+    /// durable call id. The session stages the outcome before it
+    /// dispatches the call, so the executor arm returns it as the
+    /// ordinary journaled tool result.
+    question_answers: BTreeMap<String, QuestionOutcome>,
     /// Tool stubs from the session server's `WISP_SESSION_STUBS` launch
     /// seam: an admitted call naming a stubbed tool returns the stub
     /// output verbatim and never reaches a dispatch arm.
@@ -770,7 +775,11 @@ impl ChatExecutor {
         }
         if !matches!(
             name,
-            SHELL_TOOL | EDIT_TOOL | SEARCH_TOOL | crate::diagnostics::DIAGNOSTICS_TOOL
+            SHELL_TOOL
+                | EDIT_TOOL
+                | SEARCH_TOOL
+                | crate::diagnostics::DIAGNOSTICS_TOOL
+                | crate::ask_question::ASK_QUESTION_TOOL
         ) && self.loadout_catalog.get(name).is_none()
         {
             return Err(looplib::ToolError::Unavailable(
@@ -873,6 +882,26 @@ impl ChatExecutor {
             };
             crate::diagnostics::run(&sandbox.root, args, &mut stop)
                 .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+        } else if name == crate::ask_question::ASK_QUESTION_TOOL {
+            if !self.builtins.ask_question {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in ask_question is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            let request = crate::ask_question::parse_request(args)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?;
+            let outcome = ctx
+                .call()
+                .and_then(|call| self.question_answers.remove(call.as_str()));
+            match outcome {
+                Some(QuestionOutcome::Answered(answer)) => {
+                    let normalized = crate::ask_question::normalize_answer(&request, &answer)
+                        .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?;
+                    crate::ask_question::answered_result(&normalized)
+                }
+                Some(QuestionOutcome::Interrupted) => crate::ask_question::interrupted_result(),
+                None => crate::ask_question::unavailable_result(),
+            }
         } else if name == SHELL_TOOL {
             match decode_command(args) {
                 Ok(command) => {
@@ -1573,6 +1602,70 @@ struct PendingTool {
     /// `None` for non-edit prompts and for proposals that never
     /// opened the overlay.
     diff_base: Option<usize>,
+    /// When the pending call is `tool/ask_question` and the session
+    /// can request input, the question to ask once a person approves
+    /// the call. Approving the call transitions to this question
+    /// instead of dispatching; denying it dispatches the refusal so
+    /// the gate records the denial and the question never parks.
+    question: Option<PendingQuestion>,
+}
+
+/// One parked `tool/ask_question` call waiting for its answer.
+struct PendingQuestion {
+    name: String,
+    args: Vec<u8>,
+    id: String,
+    request: crate::ask_question::QuestionRequest,
+    /// The question text plus option lines, for the UI outbox and the
+    /// interactive prompt.
+    body: String,
+    /// The draft answer the fullscreen question prompt is typing.
+    draft: String,
+    /// True when the call already passed an approval prompt; the
+    /// dispatch re-seeds the one-shot approval answer so the gate
+    /// check admits this exact call.
+    approved: bool,
+}
+
+/// What one settled `ask_question` call hands the executor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QuestionOutcome {
+    Answered(String),
+    Interrupted,
+}
+
+/// Which kind of park a line-surface answer callback is being asked
+/// about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptKind {
+    Approval,
+    Question,
+}
+
+/// One line-surface answer: approval consent (with whether the local
+/// caller or a supervisor surface supplied it) or a question answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PromptAnswer {
+    Approved { allowed: bool, caller: bool },
+    Answer(String),
+}
+
+impl PromptAnswer {
+    /// Approval from the local caller (stdin/TUI).
+    pub(crate) fn approved(allowed: bool) -> Self {
+        Self::Approved {
+            allowed,
+            caller: true,
+        }
+    }
+
+    /// Approval from a supervisor surface (the UI answer file).
+    pub(crate) fn supervised(allowed: bool) -> Self {
+        Self::Approved {
+            allowed,
+            caller: false,
+        }
+    }
 }
 
 /// A `/import <path>` that has resolved to a file inside the
@@ -3509,7 +3602,10 @@ impl ChatSession {
         // A pending approval owns the keyboard: a message cannot be
         // submitted while one is unanswered, so the queue waits for it
         // rather than losing the message.
-        if self.pending_tool.is_some() || self.pending_import.is_some() {
+        if self.pending_tool.is_some()
+            || self.pending_question.is_some()
+            || self.pending_import.is_some()
+        {
             return false;
         }
         if self.pending_messages.is_empty() && self.steer.queued.is_empty() {
@@ -4813,6 +4909,12 @@ pub(crate) struct ChatSession {
     /// because the gate only exposes the effective per-tool rule.
     /// Restored from durable UI state on open, persisted on mutate.
     policy_rule: PolicyRule,
+    /// A parked `tool/ask_question` call waiting for its answer.
+    pending_question: Option<PendingQuestion>,
+    /// The bounded UI wait configured for this headless exec turn
+    /// (`WISP_WEB_UI_APPROVAL=1` + `WISP_UI_ANSWER_WAIT_SECS`). A
+    /// question can park on that wait even with no interactive caller.
+    ask_question_wait_secs: Option<u64>,
     /// Exact names that cannot be dispatched. Includes immutable
     /// host denies plus names added by user/project config; the set is
     /// carried across every loop reopen.
@@ -5139,14 +5241,15 @@ impl ChatSession {
         }
         let memory_runtime: crate::memory_slots::SharedMemory = Rc::new(RefCell::new(memory_rt));
         let builtins = BuiltinFlags::from_setting(&builtin_setting);
-        let mut tool_catalog = chat_catalog_with_builtins(builtins.diagnostics, builtins.ask_question)
-        .merge(
-            &active_loadout
-                .as_ref()
-                .map(|active| active.catalog().clone())
-                .unwrap_or_default(),
-        )
-        .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?;
+        let mut tool_catalog =
+            chat_catalog_with_builtins(builtins.diagnostics, builtins.ask_question)
+                .merge(
+                    &active_loadout
+                        .as_ref()
+                        .map(|active| active.catalog().clone())
+                        .unwrap_or_default(),
+                )
+                .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?;
         tool_catalog = tool_catalog
             .merge(&memory_catalog)
             .map_err(|error| format!("memory catalog merge failed: {error}"))?;
@@ -5298,6 +5401,8 @@ impl ChatSession {
             checkpoints,
             goals,
             policy_rule: DEFAULT_TOOL_POLICY,
+            pending_question: None,
+            ask_question_wait_secs: None,
             hard_deny_tools,
             approval_shapes,
             caller_present: true,
@@ -6117,7 +6222,7 @@ impl ChatSession {
         &mut self,
         text: &str,
         pump: &mut dyn TurnPump,
-        answer: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
+        answer: &mut dyn FnMut(&str, PromptKind, &str) -> Result<PromptAnswer, String>,
     ) -> Result<Option<String>, String> {
         let mut track_phase = !command_line(text).starts_with('/');
         if track_phase {
@@ -6144,7 +6249,7 @@ impl ChatSession {
         &mut self,
         text: &str,
         pump: &mut dyn TurnPump,
-        answer: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
+        answer: &mut dyn FnMut(&str, PromptKind, &str) -> Result<PromptAnswer, String>,
         track_phase: &mut bool,
     ) -> Result<Option<String>, String> {
         let first_line = self.view.lines().len();
@@ -6159,7 +6264,10 @@ impl ChatSession {
         } else {
             self.submit_with_pump(text, &mut draw, pump);
         }
-        while self.pending_tool.is_some() || self.pending_import.is_some() {
+        while self.pending_tool.is_some()
+            || self.pending_import.is_some()
+            || self.pending_question.is_some()
+        {
             if !*track_phase {
                 if let Err(error) = self.journal_session_phase(SessionPhase::Running) {
                     self.handle_input_with_pump(InputKey::Char('n'), &mut draw, pump);
@@ -6172,6 +6280,43 @@ impl ChatSession {
                 self.handle_input_with_pump(InputKey::Char('n'), &mut draw, pump);
                 self.note_run_failure();
                 return Err(error);
+            }
+            if let Some(pending) = self.pending_question.as_ref() {
+                let body = pending.body.clone();
+                let request = pending.request.clone();
+                let qid = self.publish_ui("question", &body).unwrap_or_default();
+                let reply = match answer(&qid, PromptKind::Question, &body) {
+                    Ok(PromptAnswer::Answer(text)) => {
+                        if let Err(error) = self.journal_session_phase(SessionPhase::Running) {
+                            self.pending_question = None;
+                            self.view.clear_question();
+                            self.note_run_failure();
+                            return Err(error);
+                        }
+                        crate::ask_question::normalize_answer(&request, &text)
+                    }
+                    Ok(PromptAnswer::Approved { .. }) => {
+                        Err("a question needs a text answer".to_string())
+                    }
+                    Err(error) => Err(error),
+                };
+                match reply {
+                    Ok(normalized) => {
+                        let _ = self.finish_pending_question(
+                            QuestionOutcome::Answered(normalized),
+                            &mut draw,
+                            pump,
+                        );
+                        self.maybe_follow_up_with_pump(&mut draw, pump);
+                        continue;
+                    }
+                    Err(error) => {
+                        self.pending_question = None;
+                        self.view.clear_question();
+                        self.note_run_failure();
+                        return Err(error);
+                    }
+                }
             }
             let question = self
                 .view
@@ -6186,14 +6331,20 @@ impl ChatSession {
             // exact park; an unpublished park answers by stdin
             // alone.
             let qid = self.publish_ui("confirm", &question).unwrap_or_default();
-            let allowed = match answer(&qid, &question) {
-                Ok(allowed) => {
+            let (allowed, caller) = match answer(&qid, PromptKind::Approval, &question) {
+                Ok(PromptAnswer::Approved { allowed, caller }) => {
                     if let Err(error) = self.journal_session_phase(SessionPhase::Running) {
                         self.handle_input_with_pump(InputKey::Char('n'), &mut draw, pump);
                         self.note_run_failure();
                         return Err(error);
                     }
-                    allowed
+                    (allowed, caller)
+                }
+                Ok(PromptAnswer::Answer(_)) => {
+                    let error = "an approval needs y or n".to_string();
+                    self.handle_input_with_pump(InputKey::Char('n'), &mut draw, pump);
+                    self.note_run_failure();
+                    return Err(error);
                 }
                 Err(error) => {
                     // EOF or I/O failure is never consent. Settle the
@@ -6203,11 +6354,13 @@ impl ChatSession {
                     return Err(error);
                 }
             };
+            self.answer_from_supervisor = !caller;
             self.handle_input_with_pump(
                 InputKey::Char(if allowed { 'y' } else { 'n' }),
                 &mut draw,
                 pump,
             );
+            self.answer_from_supervisor = false;
         }
         if self.fanout_is_running() {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
@@ -6277,7 +6430,7 @@ impl ChatSession {
     /// here: the composer's Enter, the command palette's selection,
     /// and the line surface's prompt.
     fn note_dispatch_outcome(&mut self, first_line: usize, first_call: usize) {
-        let waiting_on_tool = self.pending_tool.is_some()
+        let waiting_on_tool = (self.pending_tool.is_some() || self.pending_question.is_some())
             && self.calls.borrow().len() == first_call
             && self.view.banner().is_none();
         if !waiting_on_tool && self.turn_failure(first_line, first_call).is_some() {
@@ -6474,11 +6627,21 @@ impl ChatSession {
         if self.pending_import.is_some() {
             self.cmd_import_cancel();
         }
+        let mut released = false;
         if let Some(pending) = self.pending_tool.take() {
             self.view.clear_permission();
             self.retract_proposal_diff(pending.diff_base);
             self.pending_model_calls.clear();
             self.end_chain();
+            released = true;
+        }
+        if self.pending_question.take().is_some() {
+            self.view.clear_question();
+            self.pending_model_calls.clear();
+            self.end_chain();
+            released = true;
+        }
+        if released {
             self.view.push_system(note);
         }
     }
@@ -6515,10 +6678,45 @@ impl ChatSession {
         }
     }
 
+    fn wait_exec_ui_question_answer(&self, qid: &str, secs: u64) -> Result<String, String> {
+        if qid.is_empty() {
+            return Err("could not publish question request".to_string());
+        }
+        let path = self.root.join(corelib::inbox::UI_ANSWER_FILE);
+        let session = self.session_id();
+        let session = session.as_str();
+        let deadline = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(secs))
+            .ok_or_else(|| format!("question wait deadline overflow ({secs}s)"))?;
+        let mut offset = 0u64;
+        loop {
+            if self.turn_cancel.is_cancelled() {
+                return Err("exec cancelled while waiting for a question answer".to_string());
+            }
+            let (answers, next) = corelib::inbox::read_ui_answers_from(&path, offset)
+                .map_err(|error| format!("read ui answers: {error}"))?;
+            offset = next;
+            for answer in answers {
+                if answer.session == session && answer.token == qid {
+                    let text = answer.text.trim();
+                    if !text.is_empty() {
+                        return Ok(text.to_string());
+                    }
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("no question answer within {secs}s"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     fn exec_turn_inner(&mut self, text: &str, wait_ui_secs: Option<u64>) -> Result<String, String> {
         self.caller_present = false;
+        self.ask_question_wait_secs = wait_ui_secs;
         let result = self.exec_turn_inner_body(text, wait_ui_secs);
         self.caller_present = true;
+        self.ask_question_wait_secs = None;
         result
     }
 
@@ -6563,7 +6761,10 @@ impl ChatSession {
             self.submit(text, &mut draw);
         }
         if let Some(secs) = wait_ui_secs {
-            while self.pending_tool.is_some() || self.pending_import.is_some() {
+            while self.pending_tool.is_some()
+                || self.pending_question.is_some()
+                || self.pending_import.is_some()
+            {
                 if self.turn_cancel.is_cancelled() {
                     self.release_pending_approval_headless(
                         "call cancelled: run interrupted while waiting for approval",
@@ -6577,6 +6778,67 @@ impl ChatSession {
                         "call cancelled: could not record waiting phase",
                     );
                     return Err(error);
+                }
+                if self.pending_question.is_some() {
+                    let body = self
+                        .pending_question
+                        .as_ref()
+                        .map(|pending| pending.body.clone())
+                        .unwrap_or_default();
+                    let qid = match self.publish_ui("question", &body) {
+                        Some(qid) => qid,
+                        None => {
+                            self.release_pending_approval_headless(
+                                "call cancelled: could not publish question request",
+                            );
+                            return Err("could not publish question request".to_string());
+                        }
+                    };
+                    let raw = match self.wait_exec_ui_question_answer(&qid, secs) {
+                        Ok(raw) => {
+                            if let Err(error) = self.journal_session_phase(SessionPhase::Running) {
+                                self.release_pending_approval_headless(
+                                    "call cancelled: could not resume running phase",
+                                );
+                                return Err(error);
+                            }
+                            raw
+                        }
+                        Err(error) => {
+                            let cancelled = self.turn_cancel.is_cancelled();
+                            self.release_pending_approval_headless(&format!(
+                                "call cancelled: {error}"
+                            ));
+                            if cancelled {
+                                self.view.show_cancelled(&error);
+                            }
+                            return Err(error);
+                        }
+                    };
+                    let normalized = self
+                        .pending_question
+                        .as_ref()
+                        .map(|pending| {
+                            crate::ask_question::normalize_answer(&pending.request, &raw)
+                        })
+                        .unwrap_or_else(|| Err("pending question vanished".to_string()));
+                    let normalized = match normalized {
+                        Ok(normalized) => normalized,
+                        Err(error) => {
+                            self.release_pending_approval_headless(&format!(
+                                "call cancelled: {error}"
+                            ));
+                            return Err(error);
+                        }
+                    };
+                    let mut pump = NullPump;
+                    self.finish_pending_question(
+                        QuestionOutcome::Answered(normalized),
+                        &mut draw,
+                        &mut pump,
+                    );
+                    self.maybe_follow_up_with_pump(&mut draw, &mut pump);
+                    continue;
                 }
                 let question = match self.view.permission().map(|prompt| prompt.ask()) {
                     Some(question) => question,
@@ -6616,7 +6878,7 @@ impl ChatSession {
                 );
                 self.answer_from_supervisor = false;
             }
-        } else if self.pending_tool.is_some() {
+        } else if self.pending_tool.is_some() || self.pending_question.is_some() {
             // Nothing headless can answer the prompt, so the parked
             // approval is released here. Leaving it parked wedged the
             // whole session: every later turn hit `run_turn_with_pump`'s
@@ -7737,6 +7999,7 @@ impl ChatSession {
                 share: Rc::clone(share),
                 hooks: hooks.to_vec(),
                 builtins,
+                question_answers: BTreeMap::new(),
                 stubs,
             },
             QueueProvider {
@@ -7858,6 +8121,62 @@ impl ChatSession {
                     // prompt stays open until the operator
                     // answers or quits.
                 }
+            }
+            draw(&self.view);
+            return KeyResult::redraw();
+        }
+        if self.pending_question.is_some() {
+            match key {
+                InputKey::ControlC | InputKey::ControlD => return KeyResult::QUIT,
+                InputKey::Char(character) if !character.is_control() => {
+                    if let Some(question) = self.pending_question.as_mut() {
+                        if question.draft.len() + character.len_utf8()
+                            <= crate::ask_question::ANSWER_MAX_BYTES
+                        {
+                            question.draft.push(character);
+                            let draft = question.draft.clone();
+                            self.view.set_question_draft(&draft);
+                        }
+                    }
+                }
+                InputKey::Backspace => {
+                    if let Some(question) = self.pending_question.as_mut() {
+                        question.draft.pop();
+                        let draft = question.draft.clone();
+                        self.view.set_question_draft(&draft);
+                    }
+                }
+                InputKey::Enter => {
+                    let draft = self
+                        .pending_question
+                        .as_ref()
+                        .map(|question| question.draft.clone())
+                        .unwrap_or_default();
+                    if draft.trim().is_empty() {
+                        self.view.show_error("type an answer before pressing Enter");
+                    } else {
+                        let normalized = self.pending_question.as_ref().map(|question| {
+                            crate::ask_question::normalize_answer(&question.request, &draft)
+                        });
+                        match normalized {
+                            Some(Ok(normalized)) => {
+                                self.finish_pending_question(
+                                    QuestionOutcome::Answered(normalized),
+                                    draw,
+                                    pump,
+                                );
+                                self.maybe_follow_up_with_pump(draw, pump);
+                            }
+                            Some(Err(message)) => self.view.show_error(&message),
+                            None => {}
+                        }
+                    }
+                }
+                InputKey::Esc => {
+                    self.finish_pending_question(QuestionOutcome::Interrupted, draw, pump);
+                    self.maybe_follow_up_with_pump(draw, pump);
+                }
+                _ => {}
             }
             draw(&self.view);
             return KeyResult::redraw();
@@ -8995,9 +9314,14 @@ impl ChatSession {
         // does settle it. (The retired workbench adapter `submit_web`
         // carried this same check; it moved here with the retirement in
         // `docs/design/web-retirement.md`.)
-        if self.pending_tool.is_some() || self.pending_import.is_some() {
+        if self.pending_tool.is_some()
+            || self.pending_question.is_some()
+            || self.pending_import.is_some()
+        {
             let reason = if self.pending_import.is_some() {
                 "an import is pending; answer it (y/n) before submitting another line".to_string()
+            } else if self.pending_question.is_some() {
+                "a question is pending; answer it before submitting another line".to_string()
             } else {
                 "an approval is pending; answer it before submitting another line".to_string()
             };
@@ -9717,7 +10041,10 @@ impl ChatSession {
         draw: &mut dyn FnMut(&ChatView),
         pump: &mut dyn TurnPump,
     ) -> bool {
-        if self.pending_tool.is_some() || self.pending_import.is_some() {
+        if self.pending_tool.is_some()
+            || self.pending_import.is_some()
+            || self.pending_question.is_some()
+        {
             return false;
         }
         // A stop pressed while a call ran ends the turn: the plans
@@ -9763,11 +10090,9 @@ impl ChatSession {
         // including contributed tools whose side effects the host
         // cannot classify: base rule + approval shapes + session
         // grants + the classifier seam, without recording anything.
-        let needs_prompt = self.agent_loop.approval_needs_prompt(
-            &plan.name,
-            &plan.args,
-            self.caller_present,
-        );
+        let needs_prompt =
+            self.agent_loop
+                .approval_needs_prompt(&plan.name, &plan.args, self.caller_present);
         if needs_prompt {
             self.update_status("tool", "awaiting-approval");
             // An edit proposal opens in the diff overlay beside the
@@ -9785,12 +10110,14 @@ impl ChatSession {
             // comment on it described a defence the code could not
             // perform. Under `Ask` the gate consults the answer itself,
             // which is the whole point of the rule.
+            let question = self.prepare_ask_question(&plan.id, &plan.name, &plan.args);
             self.pending_tool = Some(PendingTool {
                 name: plan.name,
                 args: plan.args,
                 id: Some(plan.id),
                 model_origin: true,
                 diff_base,
+                question,
             });
             let pending = self.pending_tool.as_ref().expect("pending tool");
             let destructive = is_destructive_tool_name(&pending.name);
@@ -9811,6 +10138,13 @@ impl ChatSession {
             self.view
                 .show_permission(&name, &detail, false, destructive);
             return false;
+        }
+        let base_denied = matches!(self.agent_loop.approval_rule(&plan.name), PolicyRule::Deny);
+        if !base_denied {
+            if let Some(question) = self.prepare_ask_question(&plan.id, &plan.name, &plan.args) {
+                self.park_pending_question(question);
+                return false;
+            }
         }
         self.update_status("tool", plan.name.as_str());
         if self.dispatch_model_plan(&plan.id, &plan.name, &plan.args, draw, pump) {
@@ -10033,6 +10367,96 @@ impl ChatSession {
         true
     }
 
+    /// Whether this surface can ask `tool/ask_question`: an
+    /// interactive caller is present, or a headless exec turn was
+    /// started with the bounded UI answer wait.
+    fn can_request_input(&self) -> bool {
+        self.caller_present || self.ask_question_wait_secs.is_some()
+    }
+
+    /// Builds the pending question for an `ask_question` call when the
+    /// built-in is enabled, the surface can request input, and the
+    /// arguments validate. Anything else leaves the call to dispatch:
+    /// invalid arguments fail visibly, and a surface that cannot ask
+    /// gets `{"status":"unavailable"}` from the executor arm.
+    fn prepare_ask_question(&self, id: &str, name: &str, args: &[u8]) -> Option<PendingQuestion> {
+        if !self.builtins.ask_question
+            || name != crate::ask_question::ASK_QUESTION_TOOL
+            || !self.can_request_input()
+        {
+            return None;
+        }
+        let request = crate::ask_question::parse_request(args).ok()?;
+        let body = crate::ask_question::outbox_body(&request);
+        Some(PendingQuestion {
+            name: name.to_string(),
+            args: args.to_vec(),
+            id: id.to_string(),
+            request,
+            body,
+            draft: String::new(),
+            approved: false,
+        })
+    }
+
+    /// Shows and stores one parked question.
+    fn park_pending_question(&mut self, question: PendingQuestion) {
+        self.update_status("tool", "awaiting-answer");
+        let name = question.name.clone();
+        let subject = crate::callargs::subject(&name, &question.args);
+        self.view
+            .set_tool_detail(&name, ToolStatus::Pending, &subject, "");
+        let options = question
+            .request
+            .options
+            .iter()
+            .map(|option| (option.label.clone(), option.description.clone()))
+            .collect();
+        self.view.show_question(&question.request.question, options);
+        self.pending_question = Some(question);
+    }
+
+    /// Settles one parked question: stages its outcome for the
+    /// executor, dispatches the original model plan through the same
+    /// gate/journal path as every tool call, and resumes the chain.
+    fn finish_pending_question(
+        &mut self,
+        outcome: QuestionOutcome,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        let Some(question) = self.pending_question.take() else {
+            return false;
+        };
+        self.view.clear_question();
+        self.agent_loop
+            .executor_mut()
+            .question_answers
+            .insert(question.id.clone(), outcome);
+        if question.approved {
+            self.agent_loop.set_approver(Box::new(OneShot::new(
+                question.name.clone(),
+                question.args.clone(),
+                Some(true),
+            )));
+        }
+        let committed =
+            self.dispatch_model_plan(&question.id, &question.name, &question.args, draw, pump);
+        if question.approved {
+            self.agent_loop.clear_approver();
+        }
+        if committed {
+            if self.process_next_model_call(draw, pump) {
+                self.update_status("journal", "committed");
+            }
+        } else {
+            self.pending_model_calls.clear();
+            self.update_status("tool", "failed");
+            self.end_chain();
+        }
+        committed
+    }
+
     /// Shared tool submission: `Allow` and session-approved `Ask`
     /// dispatch at once; fresh `Ask` parks the call and prompts
     /// (answered with `y`/`n`, `Esc` backs out journaling nothing);
@@ -10056,9 +10480,9 @@ impl ChatSession {
             self.view.show_error(&reason);
             return;
         }
-        let needs_prompt =
-            self.agent_loop
-                .approval_needs_prompt(name, &args, self.caller_present);
+        let needs_prompt = self
+            .agent_loop
+            .approval_needs_prompt(name, &args, self.caller_present);
         if needs_prompt {
             // Never replace a live prompt: the queued plan behind it would
             // be dropped with nothing journaled, and the caller that queued
@@ -10082,6 +10506,7 @@ impl ChatSession {
                 id: None,
                 model_origin: false,
                 diff_base,
+                question: None,
             });
             let destructive = is_destructive_tool_name(name);
             self.view.show_permission(name, &detail, false, destructive);
@@ -10118,14 +10543,19 @@ impl ChatSession {
                     if pending.model_origin || pending.name == "fs/edit" || !allowed {
                         self.retract_proposal_diff(pending.diff_base);
                     }
+                    if allowed {
+                        if let Some(mut question) = pending.question {
+                            question.approved = true;
+                            self.park_pending_question(question);
+                            self.persist_ui_state();
+                            return false;
+                        }
+                    }
                     let first_line = self.view.lines().len();
                     let first_call = self.calls.borrow().len();
                     dispatch_start = Some((first_line, first_call));
-                    let mut approver = OneShot::new(
-                        pending.name.clone(),
-                        pending.args.clone(),
-                        Some(allowed),
-                    );
+                    let mut approver =
+                        OneShot::new(pending.name.clone(), pending.args.clone(), Some(allowed));
                     if self.answer_from_supervisor {
                         approver = approver.supervised();
                     }
@@ -10646,7 +11076,10 @@ impl ChatSession {
             // are not in yet, so a message injected now would land
             // between an assistant's calls and their results. The
             // message waits for the round that can carry it.
-            if !self.pending_model_calls.is_empty() || self.pending_tool.is_some() {
+            if !self.pending_model_calls.is_empty()
+                || self.pending_tool.is_some()
+                || self.pending_question.is_some()
+            {
                 return;
             }
             // The bound is checked BEFORE any message is taken into the
@@ -11206,9 +11639,14 @@ impl ChatSession {
         // gate `submit` enforces. (The retired workbench adapter
         // `submit_web` carried this same check; it moved here with the
         // retirement in `docs/design/web-retirement.md`.)
-        if self.pending_tool.is_some() || self.pending_import.is_some() {
+        if self.pending_tool.is_some()
+            || self.pending_question.is_some()
+            || self.pending_import.is_some()
+        {
             let reason = if self.pending_import.is_some() {
                 "an import is pending; answer it (y/n) before submitting another line".to_string()
+            } else if self.pending_question.is_some() {
+                "a question is pending; answer it before submitting another line".to_string()
             } else {
                 "an approval is pending; answer it before submitting another line".to_string()
             };
@@ -16696,7 +17134,9 @@ impl ChatSession {
         // so the ledger is rebuilt from the restored bytes here.
         self.reattach_root_state(false);
         self.pending_tool = None;
+        self.pending_question = None;
         self.view.clear_permission();
+        self.view.clear_question();
         self.shell_output.borrow_mut().clear();
         // The restore rewound the journal the chain was built on, so the
         // chain and every un-dispatched plan describe a conversation that no
@@ -19958,7 +20398,12 @@ pub(crate) mod tests {
         let dir = scratch();
         let mut chat = session(&dir, None);
         let mut pump = NullPump;
-        let mut answer_question = |_: &str, _: &str| Ok(false);
+        let mut answer_question = |_: &str, _: PromptKind, _: &str| {
+            Ok(PromptAnswer::Approved {
+                allowed: false,
+                caller: true,
+            })
+        };
         // A line the journal does NOT hold: `/help` prints many system
         // lines that the replay will not rebuild, so the rebuilt view is
         // shorter than the one the baseline was captured from. That is
@@ -20011,7 +20456,12 @@ pub(crate) mod tests {
         let typed_dir = scratch();
         let mut typed = session(&typed_dir, None);
         let mut pump = NullPump;
-        let mut answer_question = |_: &str, _: &str| Ok(false);
+        let mut answer_question = |_: &str, _: PromptKind, _: &str| {
+            Ok(PromptAnswer::Approved {
+                allowed: false,
+                caller: true,
+            })
+        };
         let typed_answer = typed
             .prompt_turn("hello", &mut pump, &mut answer_question)
             .expect("the line-prompt turn answers");
@@ -22927,10 +23377,17 @@ pub(crate) mod tests {
         let mut pump = NullPump;
         // The answer is no, so the turn settles refused — the park
         // and its publication are what this covers, not the grant.
-        let _ = chat.prompt_turn("!echo hi", &mut pump, &mut |_: &str, question: &str| {
-            seen.push(question.to_string());
-            Ok(false)
-        });
+        let _ = chat.prompt_turn(
+            "!echo hi",
+            &mut pump,
+            &mut |_: &str, _: PromptKind, question: &str| {
+                seen.push(question.to_string());
+                Ok(PromptAnswer::Approved {
+                    allowed: false,
+                    caller: true,
+                })
+            },
+        );
         assert_eq!(seen.len(), 1, "one question parked");
         let (requests, _) = corelib::inbox::read_ui_from(&dir.join(corelib::inbox::UI_FILE), 0)
             .expect("the outbox reads");
@@ -34608,6 +35065,7 @@ pub(crate) mod tests {
             share: Rc::new(RefCell::new(BTreeMap::new())),
             hooks: Vec::new(),
             builtins: BuiltinFlags::default(),
+            question_answers: BTreeMap::new(),
             stubs: Vec::new(),
         };
         let ctx = looplib::ExecutorCtx::for_tests();
@@ -40930,7 +41388,16 @@ pub(crate) mod tests {
         let _project = bare_project(&mut session);
         session.apply_policy_rule(PolicyRule::Allow);
         let reply = session
-            .prompt_turn("run it", &mut NullPump, &mut |_: &str, _: &str| Ok(true))
+            .prompt_turn(
+                "run it",
+                &mut NullPump,
+                &mut |_: &str, _: PromptKind, _: &str| {
+                    Ok(PromptAnswer::Approved {
+                        allowed: true,
+                        caller: true,
+                    })
+                },
+            )
             .expect("the turn settles");
         server.join().expect("server drains");
         let bodies = bodies.lock().expect("reads");

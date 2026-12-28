@@ -531,17 +531,63 @@ impl SessionSink for ChannelHost {
         let outbox_path = root.join(inbox::UI_FILE);
         let (requests, _) = inbox::read_ui_from(&outbox_path, 0)
             .map_err(|error| format!("cannot read {}: {error}", outbox_path.display()))?;
-        let parked = requests.iter().any(|request| {
-            request.session == decision.session_id
-                && request.token == decision.qid
-                && request.text.split('\n').next() == Some("confirm")
+        let parked = requests.iter().find_map(|request| {
+            if request.session == decision.session_id && request.token == decision.qid {
+                request.text.split('\n').next()
+            } else {
+                None
+            }
         });
-        if !parked {
-            return Err(format!(
-                "decision refused: question {} is not a park in session {}",
-                decision.qid, decision.session_id
-            ));
-        }
+        let answer_text = match parked {
+            Some("confirm") => {
+                if decision.answer.is_some() {
+                    return Err(format!(
+                        "decision refused: question {} is a confirmation, not an answer prompt",
+                        decision.qid
+                    ));
+                }
+                if decision.allow {
+                    "y".to_string()
+                } else {
+                    "n".to_string()
+                }
+            }
+            Some("question") => {
+                let text = decision
+                    .answer
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if text.is_empty() {
+                    return Err(format!(
+                        "decision refused: question {} requires an answer text",
+                        decision.qid
+                    ));
+                }
+                if text.len() > crate::ask_question::ANSWER_MAX_BYTES {
+                    return Err(format!(
+                        "decision refused: answer for question {} is over {} bytes",
+                        decision.qid,
+                        crate::ask_question::ANSWER_MAX_BYTES
+                    ));
+                }
+                if text.chars().any(|character| {
+                    character.is_control() && character != '\n' && character != '\t'
+                }) {
+                    return Err(format!(
+                        "decision refused: answer for question {} carries a control character",
+                        decision.qid
+                    ));
+                }
+                text.to_string()
+            }
+            _ => {
+                return Err(format!(
+                    "decision refused: question {} is not a park in session {}",
+                    decision.qid, decision.session_id
+                ))
+            }
+        };
 
         let answers_path = root.join(inbox::UI_ANSWER_FILE);
         let (answers, _) = inbox::read_ui_answers_from(&answers_path, 0)
@@ -549,17 +595,17 @@ impl SessionSink for ChannelHost {
         let answered = answers.iter().any(|answer| {
             answer.session == decision.session_id
                 && answer.token == decision.qid
-                && crate::plain::answer_words(answer.text.trim()).is_some()
+                && if parked == Some("question") {
+                    !answer.text.trim().is_empty()
+                } else {
+                    crate::plain::answer_words(answer.text.trim()).is_some()
+                }
         });
         if !answered {
             let message = InboxMessage {
                 token: decision.qid.clone(),
                 session: decision.session_id.clone(),
-                text: if decision.allow {
-                    "y".to_string()
-                } else {
-                    "n".to_string()
-                },
+                text: answer_text,
             };
             inbox::append_ui_answer(&answers_path, &message)
                 .map_err(|error| format!("cannot write {}: {error}", answers_path.display()))?;
@@ -716,6 +762,7 @@ mod tests {
             session_id: session_id.to_string(),
             qid: qid.to_string(),
             allow,
+            answer: None,
             receipt: receipt.to_string(),
         }
     }

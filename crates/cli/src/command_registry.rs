@@ -1500,7 +1500,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
             // supervisor is watching from outside.
             CommandSurface::Argv,
             "answer a session's parked question by request id",
-            "wisp answer --dir <session-root> --session <id> <qid> <y|n>",
+            "wisp answer --dir <session-root> --session <id> <qid> <y|n> (or --text <answer> <qid>)",
         ),
         spec(
             CommandId::Ui,
@@ -1808,7 +1808,7 @@ fn spec(
         // settles only the question whose id it carries. The grant
         // itself runs through the session's own gate.
         CommandId::Answer => (
-            "--dir <session-root> --session <id> <qid> <y|n>",
+            "--dir <session-root> --session <id> <qid> <y|n> (or --text <answer> <qid>)",
             CommandTrust::Builtin,
             false,
         ),

@@ -94,6 +94,8 @@ pub(crate) fn subject(name: &str, args: &[u8]) -> String {
             .get(&["path"])
             .or_else(|| fields.get(&["query"]))
             .or_else(|| fields.get(&["action"]))
+    } else if name == "tool/ask_question" {
+        fields.get(&["question"])
     } else if name.starts_with("git/") {
         fields.get(&PATH_KEYS).or_else(|| fields.get(&REPO_KEYS))
     } else {

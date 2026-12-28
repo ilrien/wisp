@@ -1,5 +1,6 @@
-//! `wisp answer --dir <session-root> --session <id> <qid> <y|n>`: the
-//! supervisor's answer to a session's parked question.
+//! `wisp answer --dir <session-root> --session <id> <qid> <y|n>` or
+//! `wisp answer --dir <session-root> --session <id> --text <answer> <qid>`:
+//! the supervisor's answer to a session's parked question.
 //!
 //! A supervised session publishes its parked questions to the UI
 //! outbox (`wisp ui` reads them back), and when stdin holds nothing
@@ -25,7 +26,16 @@ use corelib::inbox::{self, InboxMessage};
 use corelib::SessionId;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: wisp answer --dir <session-root> --session <id> <qid> <y|n>";
+const USAGE: &str =
+    "usage: wisp answer --dir <session-root> --session <id> <qid> <y|n> (or --text <answer> <qid>)";
+
+/// What the answer says: a consent word for an approval prompt, or
+/// free-form text for an `ask_question` prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AnswerKind {
+    Consent(bool),
+    Text(String),
+}
 
 /// What one invocation of `wisp answer` is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +46,8 @@ pub(crate) struct Plan {
     pub(crate) session: String,
     /// The request id from the outbox.
     pub(crate) qid: String,
-    /// Whether the answer grants.
-    pub(crate) allowed: bool,
+    /// What the answer says.
+    pub(crate) answer: AnswerKind,
 }
 
 /// `wisp answer --dir <session-root> --session <id> <qid> <y|n>`,
@@ -50,6 +60,7 @@ pub(crate) struct Plan {
 pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
     let mut dir: Option<String> = None;
     let mut session: Option<String> = None;
+    let mut text: Option<String> = None;
     let mut words: Vec<String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -74,6 +85,16 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
                 }
                 session = Some(name.clone());
             }
+            "--text" => {
+                index += 1;
+                let Some(answer) = args.get(index) else {
+                    return Err(format!("--text needs an answer; {USAGE}"));
+                };
+                if text.is_some() {
+                    return Err(format!("--text given twice; {USAGE}"));
+                }
+                text = Some(answer.clone());
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unknown answer option {other:?}; {USAGE}"));
             }
@@ -91,21 +112,52 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
     // before a directory is touched.
     SessionId::new(session.clone())
         .map_err(|error| format!("--session {session:?} is not a usable id: {error}"))?;
-    if words.len() != 2 {
-        return Err(format!("a question id and an answer are required; {USAGE}"));
-    }
+    let answer = match text {
+        Some(text) => {
+            if words.len() != 1 {
+                return Err(format!(
+                    "--text takes the answer and one question id; {USAGE}"
+                ));
+            }
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(format!("--text needs a non-empty answer; {USAGE}"));
+            }
+            if trimmed.len() > crate::ask_question::ANSWER_MAX_BYTES {
+                return Err(format!(
+                    "--text answer is over {} bytes; {USAGE}",
+                    crate::ask_question::ANSWER_MAX_BYTES
+                ));
+            }
+            if trimmed
+                .chars()
+                .any(|character| character.is_control() && character != '\n' && character != '\t')
+            {
+                return Err(format!(
+                    "--text answer carries a control character; {USAGE}"
+                ));
+            }
+            AnswerKind::Text(trimmed.to_string())
+        }
+        None => {
+            if words.len() != 2 {
+                return Err(format!("a question id and an answer are required; {USAGE}"));
+            }
+            let Some(allowed) = crate::plain::answer_words(words[1].trim()) else {
+                return Err(format!("answer y or n; {USAGE}"));
+            };
+            AnswerKind::Consent(allowed)
+        }
+    };
     let qid = words[0].trim().to_string();
     if qid.is_empty() || qid.chars().any(char::is_whitespace) {
         return Err(format!("a question id carries no space; {USAGE}"));
     }
-    let Some(allowed) = crate::plain::answer_words(words[1].trim()) else {
-        return Err(format!("answer y or n; {USAGE}"));
-    };
     Ok(Plan {
         dir: PathBuf::from(dir),
         session,
         qid,
-        allowed,
+        answer,
     })
 }
 
@@ -120,14 +172,15 @@ pub(crate) fn run(args: Vec<String>) -> ! {
         }
     };
     let path = plan.dir.join(inbox::UI_ANSWER_FILE);
+    let (text, label) = match &plan.answer {
+        AnswerKind::Consent(true) => ("y".to_string(), "yes".to_string()),
+        AnswerKind::Consent(false) => ("n".to_string(), "no".to_string()),
+        AnswerKind::Text(text) => (text.clone(), format!("{text:?}")),
+    };
     let message = InboxMessage {
         token: plan.qid.clone(),
         session: plan.session.clone(),
-        text: if plan.allowed {
-            "y".to_string()
-        } else {
-            "n".to_string()
-        },
+        text,
     };
     if let Err(error) = inbox::append_ui_answer(&path, &message) {
         eprintln!("answer: {}: {error}", path.display());
@@ -139,7 +192,7 @@ pub(crate) fn run(args: Vec<String>) -> ! {
     // and one that assumes it was obeyed.
     println!(
         "answered: {} for question {} of session {} in {}",
-        if plan.allowed { "yes" } else { "no" },
+        label,
         plan.qid,
         plan.session,
         path.display()
@@ -174,9 +227,9 @@ mod tests {
     fn only_consent_words_answer() {
         let yes =
             plan(&words(&["--dir", "r", "--session", "s-1", "q-1", "yes"])).expect("yes parses");
-        assert!(yes.allowed);
+        assert_eq!(yes.answer, AnswerKind::Consent(true));
         let no = plan(&words(&["--dir", "r", "--session", "s-1", "q-1", "n"])).expect("no parses");
-        assert!(!no.allowed);
+        assert_eq!(no.answer, AnswerKind::Consent(false));
         let error = plan(&words(&["--dir", "r", "--session", "s-1", "q-1", "maybe"]))
             .expect_err("maybe refuses");
         assert!(
@@ -190,5 +243,54 @@ mod tests {
     #[test]
     fn a_question_id_carries_no_space() {
         assert!(plan(&words(&["--dir", "r", "--session", "s-1", "q 1", "y"])).is_err());
+    }
+
+    #[test]
+    fn text_answers_parse_and_refuse_empty_or_mixed_forms() {
+        let plan = plan(&words(&[
+            "--dir",
+            "r",
+            "--session",
+            "s-1",
+            "--text",
+            "  option two  ",
+            "q-1",
+        ]))
+        .expect("--text parses");
+        assert_eq!(plan.qid, "q-1");
+        assert_eq!(plan.answer, AnswerKind::Text("option two".to_string()));
+        assert!(plan(&words(&["--dir", "r", "--session", "s-1", "--text"])).is_err());
+        assert!(plan(&words(&[
+            "--dir",
+            "r",
+            "--session",
+            "s-1",
+            "--text",
+            "   ",
+            "q-1"
+        ]))
+        .is_err());
+        assert!(plan(&words(&[
+            "--dir",
+            "r",
+            "--session",
+            "s-1",
+            "--text",
+            "yes",
+            "q-1",
+            "n"
+        ]))
+        .is_err());
+        let long = "a".repeat(crate::ask_question::ANSWER_MAX_BYTES + 1);
+        assert!(plan(&words(&[
+            "--dir",
+            "r",
+            "--session",
+            "s-1",
+            "--text",
+            &long,
+            "q-1"
+        ]))
+        .is_err());
     }
 }

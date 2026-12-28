@@ -905,9 +905,13 @@ pub fn regions(area: Rect, view: &SessionView) -> Regions {
     // the detail is the part that may be long. The region's height is
     // the same wrap the renderer draws with, so the rows the operator
     // reads are the rows that were counted for.
-    let permission_height = match view.permission() {
-        Some(prompt) => {
-            let rows = wrapped_rows(&prompt.ask(), usize::from(area.width));
+    let prompt_text = view
+        .question()
+        .map(|question| question.ask())
+        .or_else(|| view.permission().map(|prompt| prompt.ask()));
+    let permission_height = match prompt_text {
+        Some(text) => {
+            let rows = wrapped_rows(&text, usize::from(area.width));
             rows.min(remaining)
         }
         None => 0,

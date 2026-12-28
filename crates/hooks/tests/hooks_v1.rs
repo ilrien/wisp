@@ -289,6 +289,7 @@ fn channel_scoped_hooks_fire_only_on_their_channel_facts() {
         session_id: session.to_string(),
         qid: "q-1".to_string(),
         allow: true,
+        answer: None,
         receipt: "slack:T1".to_string(),
     };
     let reply = ChannelReply {

@@ -8,8 +8,8 @@ use corelib::ids::PluginId;
 use pluginapi::approval::{
     always, auto, never, once, steered, ApprovalDecision, ApprovalError, ApprovalGate,
     ApprovalPolicy, ApprovalRequest, ApprovalShape, Approver, AutoClassifier, AutoVerdict,
-    ParamField, ParamKind, ParamSchema, PolicyRule, ScriptedClassifier,
-    ToolCatalog, ToolDescriptor, AUTO_MAX_INPUT_BYTES,
+    ParamField, ParamKind, ParamSchema, PolicyRule, ScriptedClassifier, ToolCatalog,
+    ToolDescriptor, AUTO_MAX_INPUT_BYTES,
 };
 use pluginapi::registry::{Activator, Contribution, ContributionKind, Disposable, Registry};
 use std::cell::RefCell;
@@ -45,10 +45,7 @@ fn catalog() -> ToolCatalog {
         .stage(plugin("p-tools"), contributions)
         .expect("shapes are valid");
     let activators: Vec<Activator> = (0..staged.manifest().contributions.len())
-        .map(|_| {
-            Box::new(|| Ok(Box::new(NullHandle) as Box<dyn Disposable>))
-                as Activator
-        })
+        .map(|_| Box::new(|| Ok(Box::new(NullHandle) as Box<dyn Disposable>)) as Activator)
         .collect();
     registry.activate(staged, activators).expect("commits");
     let field = |name: &str| ParamField {
@@ -121,13 +118,7 @@ fn helper_constructors_and_words_cover_the_five_shapes() {
     assert_eq!(auto(), ApprovalShape::Auto);
     assert_eq!(steered(), ApprovalShape::Steered);
     assert_eq!(ApprovalShape::default(), ApprovalShape::Never);
-    for shape in [
-        never(),
-        always(),
-        once(),
-        auto(),
-        steered(),
-    ] {
+    for shape in [never(), always(), once(), auto(), steered()] {
         assert_eq!(ApprovalShape::parse(shape.word()), Some(shape));
     }
     assert_eq!(ApprovalShape::parse("sometimes"), None);
@@ -264,10 +255,7 @@ fn auto_clear_runs_and_caution_asks_every_call() {
     gate.set_classifier(Box::new(ScriptedClassifier::clear()));
     gate.check("tool/read", br#"{"path":"a"}"#)
         .expect("clear runs");
-    assert_eq!(
-        decisions(&gate),
-        vec![ApprovalDecision::AllowedByPolicy]
-    );
+    assert_eq!(decisions(&gate), vec![ApprovalDecision::AllowedByPolicy]);
     assert!(
         gate.log()[0].detail.contains("auto classifier clear"),
         "the audit names the classifier authority: {:?}",
@@ -329,10 +317,7 @@ fn auto_without_a_classifier_error_or_oversize_input_asks_never_allows() {
         ApprovalPolicy::new(PolicyRule::Allow).with_shape("tool/read".to_string(), auto()),
     );
     gate.set_classifier(Box::new(classifier));
-    let huge = format!(
-        "{{\"path\":\"{}\"}}",
-        "x".repeat(AUTO_MAX_INPUT_BYTES + 10)
-    );
+    let huge = format!("{{\"path\":\"{}\"}}", "x".repeat(AUTO_MAX_INPUT_BYTES + 10));
     assert!(
         gate.needs_prompt("tool/read", huge.as_bytes(), true),
         "oversize auto input asks"
@@ -496,7 +481,11 @@ fn composition_hard_deny_and_base_deny_precede_shapes_and_classifier() {
         }
         other => panic!("unexpected: {other:?}"),
     }
-    assert_eq!(*seen.borrow(), 0, "the classifier never saw a hard-denied call");
+    assert_eq!(
+        *seen.borrow(),
+        0,
+        "the classifier never saw a hard-denied call"
+    );
 
     let mut gate = ApprovalGate::new(
         catalog(),

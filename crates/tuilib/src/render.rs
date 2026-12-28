@@ -1697,7 +1697,11 @@ fn fitted_activity(text: &str, width: usize) -> String {
 /// many rows as it needs: a question cut off before its risk marker
 /// says the opposite of what it means.
 fn draw_permission(frame: &mut Frame, view: &SessionView, area: Rect, roles: &Roles) {
-    let Some(prompt) = view.permission() else {
+    let text = view
+        .question()
+        .map(|question| question.ask())
+        .or_else(|| view.permission().map(|prompt| prompt.ask()));
+    let Some(text) = text else {
         return;
     };
     if area.height == 0 {
@@ -1705,7 +1709,7 @@ fn draw_permission(frame: &mut Frame, view: &SessionView, area: Rect, roles: &Ro
     }
     let style = roles.approval_prompt.resolve(Style::default());
     let width = usize::from(area.width);
-    let rows: Vec<Line> = wrap_row_text(&prompt.ask(), width, width)
+    let rows: Vec<Line> = wrap_row_text(&text, width, width)
         .into_iter()
         .take(usize::from(area.height))
         .map(|row| Line::from(Span::styled(row, style)))

@@ -296,8 +296,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
 
 /// Reads the user-layer approval shapes (`policy.approval`,
 /// `policy.approval.<tool>`) and the project-layer ignored notice.
-pub(crate) fn read_approval_shapes(
-) -> Result<(config::ApprovalShapes, Option<String>), String> {
+pub(crate) fn read_approval_shapes() -> Result<(config::ApprovalShapes, Option<String>), String> {
     approval_shapes_from_files(
         &config::default_config_path(),
         &config::default_project_config_path(),

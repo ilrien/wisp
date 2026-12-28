@@ -2057,6 +2057,31 @@ impl PermissionPrompt {
     }
 }
 
+/// One parked `ask_question` prompt: the question, optional choices,
+/// and the draft answer the operator is typing. The composer draft is
+/// untouched while this prompt owns the keyboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionPrompt {
+    pub question: String,
+    pub options: Vec<(String, String)>,
+    pub draft: String,
+}
+
+impl QuestionPrompt {
+    pub fn ask(&self) -> String {
+        let mut text = self.question.clone();
+        for (label, description) in &self.options {
+            text.push_str("\n- ");
+            text.push_str(label);
+            text.push_str(" — ");
+            text.push_str(description);
+        }
+        text.push_str("\nanswer: ");
+        text.push_str(&self.draft);
+        text
+    }
+}
+
 /// What the last composer edit was: consecutive kills
 /// accumulate into one ring entry, and yank-pop only follows a
 /// yank. The line editor's chain, kept identical here.
@@ -2159,6 +2184,7 @@ pub struct SessionView {
     queued: Vec<String>,
     banner: Option<Banner>,
     permission: Option<PermissionPrompt>,
+    question: Option<QuestionPrompt>,
     status: Option<StatusSnapshot>,
     input: String,
     cursor: usize,
@@ -2561,6 +2587,7 @@ impl Default for SessionView {
             queued: Vec::new(),
             banner: None,
             permission: None,
+            question: None,
             status: None,
             input: String::new(),
             cursor: 0,
@@ -3979,6 +4006,12 @@ impl SessionView {
         self.permission.as_ref()
     }
 
+    /// One parked `ask_question` prompt, when the session is waiting
+    /// for a typed answer or an option pick.
+    pub fn question(&self) -> Option<&QuestionPrompt> {
+        self.question.as_ref()
+    }
+
     pub fn push_system(&mut self, text: &str) {
         self.re_stick();
         self.bump_revision(self.lines.len());
@@ -4698,6 +4731,24 @@ impl SessionView {
 
     pub fn clear_permission(&mut self) {
         self.permission = None;
+    }
+
+    pub fn show_question(&mut self, question: &str, options: Vec<(String, String)>) {
+        self.question = Some(QuestionPrompt {
+            question: question.to_string(),
+            options,
+            draft: String::new(),
+        });
+    }
+
+    pub fn set_question_draft(&mut self, draft: &str) {
+        if let Some(prompt) = self.question.as_mut() {
+            prompt.draft = draft.to_string();
+        }
+    }
+
+    pub fn clear_question(&mut self) {
+        self.question = None;
     }
 
     pub fn set_status(&mut self, status: StatusSnapshot) {

@@ -598,6 +598,7 @@ mod tests {
             session_id: "s".to_string(),
             qid: "q-1".to_string(),
             allow: true,
+            answer: None,
             receipt: "slack:T1".to_string(),
         };
         let unscoped = HookFact::channel_decision(&decision, None).expect("decision fact");

@@ -358,6 +358,7 @@ pub fn interaction_decision(
         session_id: key.session_id().to_string(),
         qid,
         allow,
+        answer: None,
         receipt,
     })
 }

@@ -126,7 +126,9 @@ pub(crate) fn parse_request(args: &[u8]) -> Result<QuestionRequest, String> {
                     .iter()
                     .any(|existing: &OptionChoice| existing.label == label)
                 {
-                    return Err("options must be mutually exclusive with distinct labels".to_string());
+                    return Err(
+                        "options must be mutually exclusive with distinct labels".to_string()
+                    );
                 }
                 out.push(OptionChoice { label, description });
             }
@@ -217,11 +219,15 @@ mod tests {
         let one = parse_request(
             br#"{"question":"Pick","options":[{"label":"A","description":"first"}]}"#,
         );
-        assert!(one.expect_err("one option refuses").contains("two or three"));
+        assert!(one
+            .expect_err("one option refuses")
+            .contains("two or three"));
         let four = parse_request(
             br#"{"question":"Pick","options":[{"label":"A","description":"a"},{"label":"B","description":"b"},{"label":"C","description":"c"},{"label":"D","description":"d"}]}"#,
         );
-        assert!(four.expect_err("four options refuse").contains("two or three"));
+        assert!(four
+            .expect_err("four options refuse")
+            .contains("two or three"));
         let duplicate = parse_request(
             br#"{"question":"Pick","options":[{"label":"A","description":"a"},{"label":"A","description":"b"}]}"#,
         );
@@ -268,7 +274,10 @@ mod tests {
         assert!(parse_request(br#"{"question":"Q?","extra":1}"#)
             .expect_err("unknown field")
             .contains("extra"));
-        let huge = format!("{{\"question\":\"{}\"}}", "x".repeat(QUESTION_MAX_BYTES + 1));
+        let huge = format!(
+            "{{\"question\":\"{}\"}}",
+            "x".repeat(QUESTION_MAX_BYTES + 1)
+        );
         assert!(parse_request(huge.as_bytes())
             .expect_err("oversize question")
             .contains("exceeds"));

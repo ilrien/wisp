@@ -51,6 +51,9 @@ pub struct ChannelDecision {
     pub session_id: String,
     pub qid: String,
     pub allow: bool,
+    /// Free-form answer text for a parked `question` request; `None`
+    /// on a consent decision (`confirm`).
+    pub answer: Option<String>,
     pub receipt: String,
 }
 

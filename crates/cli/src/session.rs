@@ -45078,7 +45078,7 @@ pub(crate) mod tests {
         let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
         let dir = scratch();
         let marker = "JOURNAL_KEEPS_THIS_FULL_TEXT";
-        let big = format!("{marker} {}", "x".repeat(40_000));
+        let big = format!("{} {}", "x".repeat(40_000), marker);
         let stub = format!(
             r#"[{{"tool":"tool/big","output":{}}}]"#,
             provider::esc(&big)
@@ -45325,7 +45325,7 @@ pub(crate) mod tests {
         let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
         let dir = scratch();
         let marker = "LEGACY_CAP_FULL_JOURNAL";
-        let big = format!("{marker} {}", "y".repeat(20_000));
+        let big = format!("{} {}", "y".repeat(20_000), marker);
         let stub = format!(
             r#"[{{"tool":"tool/plain","output":{}}}]"#,
             provider::esc(&big)

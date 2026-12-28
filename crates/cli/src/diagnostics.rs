@@ -1603,6 +1603,7 @@ mod tests {
             "{invalid:?}"
         );
 
+        write_config(&project, "# empty project config\n");
         write_config(
             &user,
             "tools.builtins = web_fetch,web_search\nweb.url_policy = seen-only\nweb.search_endpoint = http://127.0.0.1:9/search\nweb.search_api_key_env = WISP_SEARCH_KEY\n",

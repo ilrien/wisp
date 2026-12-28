@@ -89,8 +89,11 @@ pub(crate) fn exchange(request: &ExchangeRequest<'_>) -> Result<ExchangeResponse
     if !visible_ascii(request.host_header) {
         return Err("request host is not writable".to_string());
     }
-    if !visible_ascii(request.tls_name) || !visible_ascii(request.user_agent) {
-        return Err("request host or user agent is not writable".to_string());
+    if !visible_ascii(request.tls_name) {
+        return Err("request tls name is not writable".to_string());
+    }
+    if !valid_header_value(request.user_agent) {
+        return Err("request user agent is not writable".to_string());
     }
     for &(name, value) in request.headers {
         if !valid_header(name, value) {
@@ -158,6 +161,13 @@ fn visible_ascii(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
+fn valid_header_value(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
+}
+
 fn valid_header(name: &str, value: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|byte| {
@@ -180,9 +190,7 @@ fn valid_header(name: &str, value: &str) -> bool {
                         | b'~'
                 )
         })
-        && value
-            .bytes()
-            .all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
+        && valid_header_value(value)
 }
 
 fn remaining(deadline: Instant) -> Result<Duration, String> {

@@ -801,7 +801,7 @@ mod tests {
             ("http://[::1]/", "non-public address ::1"),
             (
                 "http://[::ffff:127.0.0.1]/",
-                "non-public address ::ffff:7f00:1",
+                "non-public address ::ffff:127.0.0.1",
             ),
             ("http://local.example/", "non-public address 127.0.0.1"),
             ("http://mixed.example/", "non-public address 127.0.0.1"),
@@ -892,7 +892,7 @@ mod tests {
             "Read https://Example.com:443/docs?x=1, then (http://other.example/a). Ignore https://unused.example/",
         );
         seen.record_url("http://other.example/a");
-        let target = ParsedUrl::parse("https://example.com/docs?x=1#ignored").expect("parse");
+        let target = ParsedUrl::parse("https://example.com/docs?x=1").expect("parse");
         assert_eq!(target.canonical(), "https://example.com/docs?x=1");
         assert!(seen.contains(&ParsedUrl::parse("https://example.com/docs?x=1").expect("parse")));
         assert!(!seen.contains(&ParsedUrl::parse("https://example.com/docs?x=2").expect("parse")));

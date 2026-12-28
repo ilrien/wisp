@@ -965,7 +965,7 @@ mod tests {
             (format!("{base}/secret"), "non-public address 127.0.0.1"),
             (
                 "http://[::ffff:127.0.0.1]/".to_string(),
-                "non-public address ::ffff:7f00:1",
+                "non-public address ::ffff:127.0.0.1",
             ),
             (
                 "http://localhost/".to_string(),

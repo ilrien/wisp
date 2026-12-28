@@ -21,6 +21,114 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const MAX_DESCRIPTION_BYTES: usize = 1024;
 /// Maximum required + optional schema fields per tool.
 pub const MAX_SCHEMA_FIELDS: usize = 32;
+/// Default `offloadContent` inline threshold in UTF-8 bytes (eve's default).
+pub const DEFAULT_OFFLOAD_MAX_BYTES: usize = 20_000;
+/// Hard ceiling for an offloaded result: larger results are never written.
+pub const MAX_OFFLOAD_RESULT_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum named top-level fields in a `toModelOutput` JSON projection.
+pub const MAX_MODEL_OUTPUT_FIELDS: usize = 32;
+/// Maximum bytes per projected field name.
+pub const MAX_MODEL_OUTPUT_FIELD_BYTES: usize = 128;
+/// The exact sentence eve appends to an `endsTurn` tool's model-facing
+/// description (never stored in the authored descriptor).
+pub const ENDS_TURN_DESCRIPTION: &str = "Calling this tool ends your turn once it succeeds, after any other tool calls in the same step finish: do not write a reply, and you will not see those calls' results. If it fails, you will see the error and can continue.";
+
+/// Eve-compatible tool result shaping: `toModelOutput`, `offloadContent`,
+/// `endsTurn`, and `deferred`. Declared on a [`ToolDescriptor`] as inert
+/// data; the host applies it when it builds the model-facing tool message,
+/// while the journal keeps the full output. See
+/// `docs/design/tool-result-shaping-v0.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ToolShaping {
+    /// `toModelOutput`: the model-facing projection. Default is `Full`.
+    pub model_output: ModelOutputShape,
+    /// `offloadContent`: oversized model-facing results go to a bounded
+    /// file instead of inline. Default is off.
+    pub offload: Option<OffloadContent>,
+    /// `endsTurn`: a successful call ends the turn. Default false.
+    pub ends_turn: bool,
+    /// `deferred`: hidden from the advertised tool list until surfaced.
+    /// Default false.
+    pub deferred: bool,
+}
+
+/// Model-facing result projection (`toModelOutput`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ModelOutputShape {
+    /// No projection: the model sees the tool output (subject to the
+    /// inline cap or an `offloadContent` policy).
+    #[default]
+    Full,
+    /// Keep only these top-level fields of a JSON object; the model sees
+    /// a compact JSON object holding the present fields. Output that is
+    /// not a JSON object fails closed to a bounded shaping error.
+    JsonFields(Vec<String>),
+}
+
+/// `offloadContent` declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffloadContent {
+    /// Largest UTF-8 byte length that reaches the model unchanged.
+    pub max_bytes: usize,
+    /// What the model gets when the result cannot be saved.
+    pub fallback: OffloadFallback,
+}
+
+impl Default for OffloadContent {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_OFFLOAD_MAX_BYTES,
+            fallback: OffloadFallback::Inline,
+        }
+    }
+}
+
+/// What the model gets when an oversized result cannot be offloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OffloadFallback {
+    /// Send the shaped candidate unchanged (eve's default).
+    #[default]
+    Inline,
+    /// Send only the bounded size and shape note, without a path.
+    Summary,
+}
+
+/// Validates the shaping declaration against the documented bounds.
+/// Returns a bounded reason on the first violation.
+pub fn validate_shaping(shaping: &ToolShaping) -> Result<(), String> {
+    match &shaping.model_output {
+        ModelOutputShape::Full => {}
+        ModelOutputShape::JsonFields(fields) => {
+            if fields.is_empty() || fields.len() > MAX_MODEL_OUTPUT_FIELDS {
+                return Err(format!(
+                    "toModelOutput json fields must name 1-{MAX_MODEL_OUTPUT_FIELDS} fields"
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for field in fields {
+                if field.is_empty() || field.len() > MAX_MODEL_OUTPUT_FIELD_BYTES {
+                    return Err(format!(
+                        "toModelOutput field name must be 1-{MAX_MODEL_OUTPUT_FIELD_BYTES} bytes"
+                    ));
+                }
+                if field.chars().any(char::is_control) {
+                    return Err("toModelOutput field name contains a control character".to_string());
+                }
+                if !seen.insert(field.as_str()) {
+                    return Err(format!("duplicate toModelOutput field {field:?}"));
+                }
+            }
+        }
+    }
+    if let Some(offload) = &shaping.offload {
+        if offload.max_bytes == 0 || offload.max_bytes > MAX_OFFLOAD_RESULT_BYTES {
+            return Err(format!(
+                "offloadContent maxBytes must be 1..={MAX_OFFLOAD_RESULT_BYTES}"
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// One tool parameter type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,12 +159,16 @@ pub struct ParamSchema {
     pub optional: Vec<ParamField>,
 }
 
-/// Host-provided tool metadata: discovery entry plus call schema.
+/// Host-provided tool metadata: discovery entry plus call schema and
+/// optional result shaping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDescriptor {
     pub name: String,
     pub description: String,
     pub params: ParamSchema,
+    /// Result shaping and advertisement policy; default is existing
+    /// behavior (full model output, no offload, no endsTurn, advertised).
+    pub shaping: ToolShaping,
 }
 
 /// One cataloged tool: its descriptor plus the owning plugin resolved
@@ -225,6 +337,7 @@ fn validate_descriptor(descriptor: &ToolDescriptor) -> Result<(), CatalogError> 
             return Err(invalid("duplicate field name"));
         }
     }
+    validate_shaping(&descriptor.shaping).map_err(|reason| invalid(&reason))?;
     Ok(())
 }
 
@@ -858,6 +971,14 @@ impl ApprovalGate {
 
     pub fn clear_approver(&mut self) {
         self.approver = None;
+    }
+
+    /// Replaces the catalog the gate approves against while keeping the
+    /// policy, hard denies, allowlist, session grants, and audit log.
+    /// Hosts use this when a catalog gains or loses entries mid-session.
+    pub fn replace_catalog(&mut self, catalog: ToolCatalog) {
+        self.catalog = catalog;
+        self.auto_cache = None;
     }
 
     /// Installs the decision-model seam behind `auto()`. Replacing it

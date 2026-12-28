@@ -986,6 +986,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     field("limit", ParamKind::Integer),
                 ],
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: "fs/list".to_string(),
@@ -994,6 +995,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 required: vec![field("path", ParamKind::String)],
                 optional: vec![],
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: "fs/write".to_string(),
@@ -1005,6 +1007,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 ],
                 optional: vec![],
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: "fs/edit".to_string(),
@@ -1017,6 +1020,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 ],
                 optional: vec![],
             },
+            shaping: Default::default(),
         },
     ]
 }

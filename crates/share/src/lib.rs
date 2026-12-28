@@ -43,21 +43,53 @@ pub const SIGNATURE_LEN: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShareError {
     BadMagic,
-    UnsupportedVersion { got: u16 },
+    UnsupportedVersion {
+        got: u16,
+    },
     Truncated,
-    TrailingBytes { len: usize },
-    TooManyEntries { count: usize },
-    OversizeEntry { tool: String, len: usize },
-    OversizeEnvelope { len: usize },
-    BadParamKind { tool: String, tag: u8 },
+    TrailingBytes {
+        len: usize,
+    },
+    TooManyEntries {
+        count: usize,
+    },
+    OversizeEntry {
+        tool: String,
+        len: usize,
+    },
+    OversizeEnvelope {
+        len: usize,
+    },
+    BadParamKind {
+        tool: String,
+        tag: u8,
+    },
     EmptyToolName,
-    Expired { now: u64, expires: u64 },
-    NotYetValid { now: u64, issued: u64 },
-    BadLifetime { issued: u64, expires: u64 },
-    UnknownSigner { key_id: String },
+    Expired {
+        now: u64,
+        expires: u64,
+    },
+    NotYetValid {
+        now: u64,
+        issued: u64,
+    },
+    BadLifetime {
+        issued: u64,
+        expires: u64,
+    },
+    UnknownSigner {
+        key_id: String,
+    },
     BadSignature,
-    NameCollision { tool: String },
+    NameCollision {
+        tool: String,
+    },
     Crypto(String),
+    /// Export refused: the v1 envelope carries name/description/params
+    /// only, so shaping would be silently dropped.
+    ShapedTool {
+        tool: String,
+    },
 }
 
 impl core::fmt::Display for ShareError {
@@ -99,6 +131,10 @@ impl core::fmt::Display for ShareError {
                     "share envelope: bad lifetime (issued {issued}, expires {expires})"
                 )
             }
+            Self::ShapedTool { tool } => write!(
+                f,
+                "share envelope: tool {tool:?} carries tool result shaping; the v1 envelope carries name/description/params only"
+            ),
             Self::UnknownSigner { key_id } => {
                 write!(f, "share envelope: unknown signer {key_id}")
             }
@@ -371,6 +407,13 @@ pub fn export(
         });
     }
     let mut sorted: Vec<&ShareEntry> = entries.iter().collect();
+    for entry in &sorted {
+        if entry.descriptor.shaping != pluginapi::approval::ToolShaping::default() {
+            return Err(ShareError::ShapedTool {
+                tool: entry.descriptor.name.clone(),
+            });
+        }
+    }
     sorted.sort_by(|a, b| a.descriptor.name.cmp(&b.descriptor.name));
     let mut body = Vec::new();
     body.extend_from_slice(MAGIC);
@@ -482,6 +525,7 @@ pub fn verify(
                 name,
                 description,
                 params,
+                shaping: Default::default(),
             },
             plugin,
         });

@@ -67,6 +67,7 @@ mod spend;
 mod steer;
 mod stop;
 mod summary;
+mod tool_result;
 #[cfg(feature = "tui")]
 mod tui;
 mod turn;
@@ -2646,6 +2647,7 @@ fn run_headless(root: &Path, session: Option<&str>, require_history: bool) {
                 }],
                 optional: vec![],
             },
+            shaping: Default::default(),
         }],
     )
     .unwrap_or_else(|error| {

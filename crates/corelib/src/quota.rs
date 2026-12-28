@@ -71,6 +71,15 @@ pub enum Category {
     /// directory — and [`classify_name`]'s `in_assets` flag carries
     /// that place to the decision.
     Assets,
+    /// Offloaded tool results under `<root>/tool-results/`.
+    ///
+    /// The files carry caller-chosen names (`<tool>-<call>.json`), so
+    /// no leaf rule can name them either; the walk decides by place —
+    /// files directly under the root's `tool-results` directory —
+    /// and [`classify_name`]'s `in_tool_results` flag carries that
+    /// place to the decision. A deeper tree under `tool-results` is
+    /// not the sanctioned place and still refuses as foreign.
+    ToolResults,
 }
 
 impl CategoryUsage {
@@ -89,6 +98,7 @@ impl CategoryUsage {
             Category::Caches => &mut self.caches,
             Category::Inbox => &mut self.inbox,
             Category::Assets => &mut self.assets,
+            Category::ToolResults => &mut self.tool_results,
         };
         *slot = slot.saturating_add(files.saturating_add(bytes));
     }
@@ -102,6 +112,7 @@ impl CategoryUsage {
             .saturating_add(self.caches)
             .saturating_add(self.inbox)
             .saturating_add(self.assets)
+            .saturating_add(self.tool_results)
     }
 }
 
@@ -138,15 +149,24 @@ pub fn is_project_resource_dir(name: &str) -> bool {
 /// Classifies one file name into its accounted category, with the
 /// file's place: `in_assets` is true when the file sits directly under
 /// the session root's `assets` directory, the one place the image
-/// assets live (see [`Category::Assets`]).
+/// assets live (see [`Category::Assets`]); `in_tool_results` is true
+/// when the file sits directly under the session root's `tool-results`
+/// directory, the one place offloaded tool results live (see
+/// [`Category::ToolResults`]).
 ///
 /// The authoritative classifier. [`QuotaLedger::refresh`] uses it, and so
 /// does `observe`'s storage walk, which is what makes the
 /// "mirrors the ledger walk" claim checkable rather than aspirational.
 /// A name this refuses is refused by both walks, and a `.session.cache.tmp.*`
 /// crash leftover is `temp` for both.
-pub fn classify_name(name: &str, in_assets: bool) -> Result<Category, WriterError> {
-    if in_assets {
+pub fn classify_name(
+    name: &str,
+    in_assets: bool,
+    in_tool_results: bool,
+) -> Result<Category, WriterError> {
+    if in_tool_results {
+        Ok(Category::ToolResults)
+    } else if in_assets {
         Ok(Category::Assets)
     } else if name.starts_with("seg-") && name.ends_with(".wispj") {
         Ok(Category::Segments)
@@ -195,10 +215,11 @@ pub fn classify_name(name: &str, in_assets: bool) -> Result<Category, WriterErro
 fn classify_and_charge(
     name: &str,
     in_assets: bool,
+    in_tool_results: bool,
     usage: &mut CategoryUsage,
     cost: u64,
 ) -> Result<(), WriterError> {
-    usage.charge(classify_name(name, in_assets)?, 0, cost);
+    usage.charge(classify_name(name, in_assets, in_tool_results)?, 0, cost);
     Ok(())
 }
 
@@ -231,7 +252,7 @@ impl QuotaLedger {
     /// Re-reads disk truth; reservations are untouched.
     pub fn refresh(&mut self) -> Result<(), WriterError> {
         let mut usage = CategoryUsage::default();
-        self.walk(&self.root.clone(), 0, false, &mut usage)?;
+        self.walk(&self.root.clone(), 0, false, false, &mut usage)?;
         self.usage = usage;
         Ok(())
     }
@@ -241,6 +262,7 @@ impl QuotaLedger {
         dir: &Path,
         depth: usize,
         in_assets: bool,
+        in_tool_results: bool,
         usage: &mut CategoryUsage,
     ) -> Result<(), WriterError> {
         if depth > MAX_SCAN_DEPTH {
@@ -272,7 +294,18 @@ impl QuotaLedger {
                 // assets flag, and only to its direct children: a
                 // deeper tree is not the sanctioned asset place.
                 let child_assets = depth == 0 && dir_name == Some("assets");
-                self.walk(&entry.path(), depth + 1, child_assets, usage)?;
+                // Same place rule for offloaded tool results: only the
+                // root's own `tool-results` directory carries the flag,
+                // and only to its direct children; a deeper tree is not
+                // the sanctioned offload place and still refuses.
+                let child_tool_results = depth == 0 && dir_name == Some("tool-results");
+                self.walk(
+                    &entry.path(),
+                    depth + 1,
+                    child_assets,
+                    child_tool_results,
+                    usage,
+                )?;
                 continue;
             }
             let name = entry.file_name();
@@ -284,6 +317,7 @@ impl QuotaLedger {
             classify_and_charge(
                 name,
                 in_assets,
+                in_tool_results,
                 usage,
                 accounted_len(entry.metadata()?.len()),
             )?;

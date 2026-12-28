@@ -338,6 +338,7 @@ impl Skill {
                 name: self.qualified_tool_name(&tool.name),
                 description: tool.description.clone(),
                 params: tool.params.clone(),
+                shaping: Default::default(),
             })
             .collect()
     }
@@ -2386,6 +2387,7 @@ mod tests {
                     name: "host/missing".to_string(),
                     description: "not committed".to_string(),
                     params: ParamSchema::default(),
+                    shaping: Default::default(),
                 }],
             )
             .unwrap_err();

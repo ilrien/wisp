@@ -83,6 +83,7 @@ fn catalog() -> ToolCatalog {
                 }],
                 optional: vec![],
             },
+            shaping: Default::default(),
         }],
     )
     .expect("catalog builds")

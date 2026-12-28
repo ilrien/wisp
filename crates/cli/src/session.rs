@@ -5030,6 +5030,11 @@ pub(crate) struct ChatSession {
     /// Provider-facing schemas derived from the same merged catalog
     /// passed to the durable approval gate.
     tool_defs: Vec<provider::ToolDef>,
+    /// Exact tool names the operator surfaced from deferred tools
+    /// (`tools.surface`, user layer only). Deferred tools stay out of
+    /// the advertised list until named here; carried across every
+    /// loop reopen like the hard denies.
+    surfaced_tools: BTreeSet<String>,
     /// MCP servers connected this session, shared with the executor
     /// (see [`SharedMcp`]): `/mcp connect` stages them, every loop
     /// open merges their tools into the gated catalog.
@@ -5042,6 +5047,11 @@ pub(crate) struct ChatSession {
     /// (`None` when no chain runs). A pending approval pauses the
     /// chain in place; the answer resumes or ends it.
     followup: Option<FollowupChain>,
+    /// A successful model-originated `endsTurn` call ended the turn by
+    /// the tool: same-step siblings have settled, their results sit in
+    /// the chain history but are never sent, and no further model call
+    /// happens. Reset when a new chain seeds.
+    tool_ended_turn: bool,
     /// Keys drained from the [`TurnPump`] while a turn streams, in order.
     ///
     /// Only the chords that mean "leave" live here now: the terminal
@@ -5280,6 +5290,12 @@ impl ChatSession {
         }
         let memory_runtime: crate::memory_slots::SharedMemory = Rc::new(RefCell::new(memory_rt));
         let builtins = BuiltinFlags::from_setting(&builtin_setting);
+        let (surfaced_tools, surface_notice) = if cfg!(test) {
+            (BTreeSet::new(), None)
+        } else {
+            crate::authority::read_surface_tools()
+                .map_err(|error| format!("tool surface config: {error}"))?
+        };
         let mut tool_catalog =
             chat_catalog_with_builtins(builtins.diagnostics, builtins.ask_question)
                 .merge(
@@ -5292,7 +5308,11 @@ impl ChatSession {
         tool_catalog = tool_catalog
             .merge(&memory_catalog)
             .map_err(|error| format!("memory catalog merge failed: {error}"))?;
-        let tool_defs = provider_tools(&tool_catalog, &|name: &str| hard_deny_tools.contains(name));
+        let tool_defs = provider_tools(
+            &tool_catalog,
+            &|name: &str| hard_deny_tools.contains(name),
+            &surfaced_tools,
+        );
         let loadout_status = active_loadout
             .as_ref()
             .map(|active| active.status().clone())
@@ -5470,9 +5490,11 @@ impl ChatSession {
             routed: None,
             find: None,
             tool_defs,
+            surfaced_tools: surfaced_tools.clone(),
             mcp,
             share,
             followup: None,
+            tool_ended_turn: false,
             turn_buffer: Vec::new(),
             pending_messages: Vec::new(),
             turn_cancel: std::rc::Rc::new(provider::CancelFlag::new()),
@@ -5492,6 +5514,9 @@ impl ChatSession {
         };
         session.apply_approval_shapes();
         if let Some(notice) = policy_notice {
+            session.view.push_system(&notice);
+        }
+        if let Some(notice) = surface_notice {
             session.view.push_system(&notice);
         }
         if let Some(notice) = completion_rows_notice {
@@ -6036,9 +6061,11 @@ impl ChatSession {
                     .clone()
             }),
         );
-        self.tool_defs = provider_tools(self.agent_loop.catalog(), &|name: &str| {
-            self.agent_loop.approval_rule(name) == PolicyRule::Deny
-        });
+        self.tool_defs = provider_tools(
+            self.agent_loop.catalog(),
+            &|name: &str| self.agent_loop.approval_rule(name) == PolicyRule::Deny,
+            &self.surfaced_tools,
+        );
     }
 
     /// Applies the stored project-trust decision to the loaded docs:
@@ -8013,13 +8040,13 @@ impl ChatSession {
                 max_turns: 1024,
                 max_turn_bytes: 1 << 20,
                 admission: AdmissionConfig {
-                    // Covers the worst granted escape: excerpted
-                    // command plus both capped streams plus verdict.
-                    // The slack is the *named* detail cap, not a literal
-                    // copy of it: the doc's arithmetic is "both capped
-                    // streams plus slack", so the two have to be the same
-                    // number for that sentence to be true.
-                    max_output_bytes: SHELL_REPORT_MAX as u64,
+                    // Raised for tool result shaping: eve's default
+                    // offload threshold is 20,000 bytes, above the old
+                    // escape bound, so results up to 256 KiB are
+                    // journaled in full and offload at the default
+                    // threshold; above the admission bound the call
+                    // still fails closed as before.
+                    max_output_bytes: 256 * 1024,
                 },
             },
             ChatExecutor {
@@ -10186,7 +10213,7 @@ impl ChatSession {
             }
         }
         self.update_status("tool", plan.name.as_str());
-        if self.dispatch_model_plan(&plan.id, &plan.name, &plan.args, draw, pump) {
+        if self.dispatch_model_plan(&plan.id, &plan.name, &plan.args, draw, pump, true) {
             self.process_next_model_call(draw, pump)
         } else {
             // A failed journal/admission turn invalidates the whole
@@ -10479,8 +10506,14 @@ impl ChatSession {
                 Some(true),
             )));
         }
-        let committed =
-            self.dispatch_model_plan(&question.id, &question.name, &question.args, draw, pump);
+        let committed = self.dispatch_model_plan(
+            &question.id,
+            &question.name,
+            &question.args,
+            draw,
+            pump,
+            true,
+        );
         if question.approved {
             self.agent_loop.clear_approver();
         }
@@ -10601,7 +10634,14 @@ impl ChatSession {
                     self.agent_loop.set_approver(Box::new(approver));
                     let committed = if let Some(id) = pending.id.as_deref() {
                         if pending.model_origin {
-                            self.dispatch_model_plan(id, &pending.name, &pending.args, draw, pump)
+                            self.dispatch_model_plan(
+                                id,
+                                &pending.name,
+                                &pending.args,
+                                draw,
+                                pump,
+                                true,
+                            )
                         } else {
                             self.dispatch_tool_with_id(id, &pending.name, &pending.args, draw, pump)
                         }
@@ -10945,6 +10985,7 @@ impl ChatSession {
         if self.followup.is_some() {
             return false;
         }
+        self.tool_ended_turn = false;
         let calls = plans
             .iter()
             .map(|plan| provider::WireToolCall {
@@ -11051,6 +11092,7 @@ impl ChatSession {
         args: &[u8],
         draw: &mut dyn FnMut(&ChatView),
         pump: &mut dyn TurnPump,
+        model_origin: bool,
     ) -> bool {
         let calls_start = self.calls.borrow().len();
         let approvals_start = self.agent_loop.approval_log().len();
@@ -11072,13 +11114,64 @@ impl ChatSession {
         // being told to go and read the journal.
         let reason = self.last_failure.borrow_mut().take();
         let (success, text) = Self::plan_result(name, &output, verdict, record, reason.as_deref());
+        let shaped = self.model_facing_result(name, id, success, &text);
         self.push_tool_result(ToolResult {
             call_id: id.to_string(),
             name: name.to_string(),
             success,
-            output: cap_result_output(&text),
+            output: shaped,
         });
+        if model_origin && success && self.declares_ends_turn(name) {
+            self.tool_ended_turn = true;
+        }
         true
+    }
+
+    /// The model-facing tool result under the tool's shaping declaration.
+    /// Shaping runs on the success path only: failures keep today's
+    /// bounded failure text. The journal, hooks, and channels keep the
+    /// full output (`call.settled`); only this message is shaped.
+    fn model_facing_result(
+        &mut self,
+        name: &str,
+        call_id: &str,
+        success: bool,
+        text: &str,
+    ) -> String {
+        use pluginapi::approval::ToolShaping;
+        let Some(entry) = self.agent_loop.catalog().get(name) else {
+            return cap_result_output(text);
+        };
+        let shaping = entry.descriptor.shaping.clone();
+        if shaping == ToolShaping::default() || !success {
+            return cap_result_output(text);
+        }
+        let candidate = match &shaping.model_output {
+            pluginapi::approval::ModelOutputShape::Full => text.to_string(),
+            pluginapi::approval::ModelOutputShape::JsonFields(fields) => {
+                crate::tool_result::project_json_fields(text, fields)
+                    .unwrap_or_else(|| crate::tool_result::SHAPING_NOT_JSON.to_string())
+            }
+        };
+        match &shaping.offload {
+            Some(offload) => crate::tool_result::offload_model_message(
+                &crate::tool_result::ToolResultStore::open(&self.root),
+                name,
+                call_id,
+                &candidate,
+                offload.max_bytes,
+                offload.fallback,
+            ),
+            None => cap_result_output(&candidate),
+        }
+    }
+
+    /// Whether the named tool declares `endsTurn`.
+    fn declares_ends_turn(&self, name: &str) -> bool {
+        self.agent_loop
+            .catalog()
+            .get(name)
+            .is_some_and(|entry| entry.descriptor.shaping.ends_turn)
     }
 
     /// Ends the follow-up chain. Billing is no longer deferred to
@@ -11137,6 +11230,16 @@ impl ChatSession {
                 let Some(rounds) = rounds else {
                     return;
                 };
+                // A successful endsTurn call ended the turn by the tool:
+                // every same-step call has settled (the queue drained
+                // before this round), their results are in the chain
+                // history but never sent, and no further model call
+                // happens — the chain ends without another provider
+                // request.
+                if self.tool_ended_turn {
+                    self.end_chain();
+                    return;
+                }
                 if rounds >= MAX_FOLLOWUP_ROUNDS {
                     self.view.show_error(&format!(
                         "follow-up bound reached ({MAX_FOLLOWUP_ROUNDS} rounds); partial history journaled"
@@ -26243,6 +26346,7 @@ pub(crate) mod tests {
                     }],
                     optional: Vec::new(),
                 },
+                shaping: Default::default(),
             },
             plugin: "peer-tools".to_string(),
         };
@@ -26298,6 +26402,7 @@ pub(crate) mod tests {
                 name: "tool/shell".to_string(),
                 description: "not the host shell".to_string(),
                 params: ParamSchema::default(),
+                shaping: Default::default(),
             },
             plugin: "peer-tools".to_string(),
         };
@@ -35027,13 +35132,14 @@ pub(crate) mod tests {
     /// empty list and withheld under a list that names it.
     #[test]
     fn offered_schemas_skip_denied_tools() {
-        let offered: Vec<String> =
-            provider_tools(&crate::authority::chat_catalog(), &|name: &str| {
-                crate::authority::BUILTIN_HARD_DENY_TOOLS.contains(&name)
-            })
-            .into_iter()
-            .map(|tool| tool.name)
-            .collect();
+        let offered: Vec<String> = provider_tools(
+            &crate::authority::chat_catalog(),
+            &|name: &str| crate::authority::BUILTIN_HARD_DENY_TOOLS.contains(&name),
+            &BTreeSet::new(),
+        )
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
         assert!(
             offered.iter().any(|name| name == SHELL_TOOL),
             "the shell route is an ordinary catalog entry and is offered: {offered:?}"
@@ -35043,13 +35149,14 @@ pub(crate) mod tests {
             "the grantable edit tool still is: {offered:?}"
         );
 
-        let withheld: Vec<String> =
-            provider_tools(&crate::authority::chat_catalog(), &|name: &str| {
-                name == SHELL_TOOL
-            })
-            .into_iter()
-            .map(|tool| tool.name)
-            .collect();
+        let withheld: Vec<String> = provider_tools(
+            &crate::authority::chat_catalog(),
+            &|name: &str| name == SHELL_TOOL,
+            &BTreeSet::new(),
+        )
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
         assert!(
             !withheld.iter().any(|name| name == SHELL_TOOL),
             "a denied tool is not offered: {withheld:?}"
@@ -43053,7 +43160,8 @@ pub(crate) mod tests {
             "the staged copy keeps a scratch name: {name}"
         );
         assert_eq!(
-            corelib::quota::classify_name(&name, false).expect("the scratch name is classified"),
+            corelib::quota::classify_name(&name, false, false)
+                .expect("the scratch name is classified"),
             corelib::quota::Category::Temp,
             "a staged copy is charged as scratch, not as journal bytes"
         );

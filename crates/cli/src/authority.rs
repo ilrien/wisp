@@ -38,10 +38,14 @@ pub(crate) fn is_destructive_tool_name(name: &str) -> bool {
 pub(crate) fn provider_tools(
     catalog: &ToolCatalog,
     deny: &impl Fn(&str) -> bool,
+    surfaced: &BTreeSet<String>,
 ) -> Vec<provider::ToolDef> {
     catalog
         .iter()
         .filter(|(name, _)| !deny(name))
+        .filter(|(name, entry)| {
+            !entry.descriptor.shaping.deferred || surfaced.contains(name.as_str())
+        })
         .map(|(_, entry)| {
             let descriptor = &entry.descriptor;
             let mut properties = String::from("{");
@@ -89,7 +93,7 @@ pub(crate) fn provider_tools(
             };
             provider::ToolDef {
                 name: descriptor.name.clone(),
-                description: descriptor.description.clone(),
+                description: model_facing_description(descriptor),
                 parameters_json: format!(
                     "{{\"type\":\"object\",\"properties\":{}{required}}}",
                     properties
@@ -97,6 +101,21 @@ pub(crate) fn provider_tools(
             }
         })
         .collect()
+}
+
+/// The model-facing description: the authored blurb, plus eve's exact
+/// `endsTurn` sentence after a blank line when the tool declares it.
+/// The authored descriptor text (`wisp info`, the catalog) keeps the
+/// plain blurb; only the advertisement carries the sentence.
+fn model_facing_description(descriptor: &pluginapi::approval::ToolDescriptor) -> String {
+    if !descriptor.shaping.ends_turn {
+        return descriptor.description.clone();
+    }
+    format!(
+        "{}\n\n{}",
+        descriptor.description,
+        pluginapi::approval::ENDS_TURN_DESCRIPTION
+    )
 }
 
 /// One-shot Ask answer: the session seeds exactly one decision per
@@ -221,6 +240,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
                 }],
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: SEARCH_TOOL.to_string(),
@@ -232,6 +252,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
                 }],
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: EDIT_TOOL.to_string(),
@@ -253,6 +274,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
                 ],
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         },
     ];
     if diagnostics {
@@ -275,6 +297,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
                     },
                 ],
             },
+            shaping: Default::default(),
         });
     }
     if ask_question {
@@ -291,6 +314,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
                     kind: ParamKind::Json,
                 }],
             },
+            shaping: Default::default(),
         });
     }
     pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("host catalog builds")
@@ -327,6 +351,43 @@ pub(crate) fn approval_shapes_from_files(
             .to_string()
     });
     Ok((shapes, notice))
+}
+
+/// Reads the user-layer surfaced tool names (`tools.surface`) and the
+/// project-layer ignored notice. Invalid values fail closed: an invalid
+/// surface value stops startup rather than silently hiding a deferred
+/// tool the operator meant to surface.
+pub(crate) fn read_surface_tools() -> Result<(BTreeSet<String>, Option<String>), String> {
+    surface_tools_from_files(
+        &config::default_config_path(),
+        &config::default_project_config_path(),
+    )
+}
+
+/// Explicit-path form for tests and callers that already resolved the
+/// config paths.
+pub(crate) fn surface_tools_from_files(
+    user_path: &Path,
+    project_path: &Path,
+) -> Result<(BTreeSet<String>, Option<String>), String> {
+    let mut config = config::Config::default();
+    config
+        .load(user_path, config::LayerKind::User)
+        .map_err(|error| format!("user tool surface config: {error}"))?;
+    config
+        .load(project_path, config::LayerKind::Project)
+        .map_err(|error| format!("project tool surface config: {error}"))?;
+    let surfaced = config
+        .surfaced_tools()
+        .map_err(|error| format!("tool surface config: {error}"))?;
+    let notice = config
+        .project_surface_suggestion()
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|_| {
+            "project tools.surface is ignored; deferred tools are surfaced only in the user config"
+                .to_string()
+        });
+    Ok((surfaced.into_iter().collect(), notice))
 }
 
 /// Read the host hard-deny names plus additive exact restrictions from
@@ -664,13 +725,17 @@ mod tests {
     #[test]
     fn offered_schemas_skip_denied_tools_and_keep_required_fields() {
         let catalog = chat_catalog();
-        let offered = provider_tools(&catalog, &|name| BUILTIN_HARD_DENY_TOOLS.contains(&name));
+        let offered = provider_tools(
+            &catalog,
+            &|name| BUILTIN_HARD_DENY_TOOLS.contains(&name),
+            &BTreeSet::new(),
+        );
         let names: Vec<&str> = offered.iter().map(|tool| tool.name.as_str()).collect();
         assert!(names.contains(&SHELL_TOOL));
         assert!(names.contains(&EDIT_TOOL));
         assert!(names.contains(&SEARCH_TOOL));
 
-        let withheld = provider_tools(&catalog, &|name| name == SHELL_TOOL);
+        let withheld = provider_tools(&catalog, &|name| name == SHELL_TOOL, &BTreeSet::new());
         assert!(!withheld.iter().any(|tool| tool.name == SHELL_TOOL));
         let edit = withheld
             .iter()
@@ -691,7 +756,11 @@ mod tests {
         assert!(plain.get(crate::diagnostics::DIAGNOSTICS_TOOL).is_none());
         let enabled = chat_catalog_with(true);
         assert!(enabled.get(crate::diagnostics::DIAGNOSTICS_TOOL).is_some());
-        let offered = provider_tools(&enabled, &|name| BUILTIN_HARD_DENY_TOOLS.contains(&name));
+        let offered = provider_tools(
+            &enabled,
+            &|name| BUILTIN_HARD_DENY_TOOLS.contains(&name),
+            &BTreeSet::new(),
+        );
         let tool = offered
             .iter()
             .find(|tool| tool.name == crate::diagnostics::DIAGNOSTICS_TOOL)
@@ -711,9 +780,11 @@ mod tests {
             "optional diagnostics schema adds {wire_bytes} bytes per request; keep it bounded"
         );
         // The same catalog gate withholds a denied optional tool.
-        let denied = provider_tools(&enabled, &|name| {
-            name == crate::diagnostics::DIAGNOSTICS_TOOL
-        });
+        let denied = provider_tools(
+            &enabled,
+            &|name| name == crate::diagnostics::DIAGNOSTICS_TOOL,
+            &BTreeSet::new(),
+        );
         assert!(!denied
             .iter()
             .any(|tool| tool.name == crate::diagnostics::DIAGNOSTICS_TOOL));

@@ -2797,7 +2797,11 @@ fn render_manifest(manifest: &Manifest) -> String {
                 out.push_str(&esc(param_kind(field.kind)));
                 out.push('}');
             }
-            out.push_str("]}}");
+            out.push_str("]}");
+            // Tool result shaping re-emits only when non-default, so an
+            // unshaped manifest serializes byte-identically to before.
+            emit_shaping(&mut out, &tool.shaping);
+            out.push('}');
         }
         out.push_str("],\"args\":[");
         for (index, arg) in abi.args.iter().enumerate() {
@@ -2826,6 +2830,43 @@ fn render_manifest(manifest: &Manifest) -> String {
     }
     out.push('}');
     out
+}
+
+/// Tool result shaping fields re-emit only when non-default, so an
+/// unshaped manifest serializes byte-identically to before the field
+/// existed. Field order is fixed: `toModelOutput`, `offloadContent`,
+/// `endsTurn`, `deferred`.
+fn emit_shaping(out: &mut String, shaping: &pluginapi::approval::ToolShaping) {
+    use pluginapi::approval::{ModelOutputShape, OffloadFallback};
+    match &shaping.model_output {
+        ModelOutputShape::Full => {}
+        ModelOutputShape::JsonFields(fields) => {
+            out.push_str(",\"toModelOutput\":[");
+            for (index, field) in fields.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&provider::esc(field));
+            }
+            out.push(']');
+        }
+    }
+    if let Some(offload) = &shaping.offload {
+        out.push_str(",\"offloadContent\":{\"maxBytes\":");
+        out.push_str(&offload.max_bytes.to_string());
+        out.push_str(",\"fallback\":");
+        out.push_str(match offload.fallback {
+            OffloadFallback::Inline => "\"inline\"",
+            OffloadFallback::Summary => "\"summary\"",
+        });
+        out.push('}');
+    }
+    if shaping.ends_turn {
+        out.push_str(",\"endsTurn\":true");
+    }
+    if shaping.deferred {
+        out.push_str(",\"deferred\":true");
+    }
 }
 
 #[cfg(test)]

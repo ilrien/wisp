@@ -71,6 +71,7 @@ fn describe(name: &str, required: Vec<ParamField>, optional: Vec<ParamField>) ->
         name: name.to_string(),
         description: format!("does {name}"),
         params: ParamSchema { required, optional },
+        shaping: Default::default(),
     }
 }
 
@@ -702,6 +703,7 @@ fn descriptor_description_and_field_caps_hold_at_their_boundaries() {
                 name: "tool/cap".to_string(),
                 description: desc,
                 params: ParamSchema { required, optional },
+                shaping: Default::default(),
             }],
         )
     };
@@ -783,6 +785,7 @@ fn each_parameter_kind_accepts_its_own_values_and_nothing_else() {
                     required: vec![field("v", kind)],
                     optional: vec![],
                 },
+                shaping: Default::default(),
             }],
         )
         .expect("catalog builds")
@@ -1152,6 +1155,7 @@ fn descriptor_and_field_names_hold_the_registry_name_rule() {
                     required: vec![],
                     optional: vec![],
                 },
+                shaping: Default::default(),
             }],
         )
         .expect_err("an undescribed name never builds");

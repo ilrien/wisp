@@ -78,6 +78,7 @@ fn catalog(methods: &[&str]) -> ToolCatalog {
                     required: vec![],
                     optional: vec![],
                 },
+                shaping: Default::default(),
             })
             .collect(),
     )

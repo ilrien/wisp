@@ -1100,5 +1100,6 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 },
             ],
         },
+        shaping: Default::default(),
     }]
 }

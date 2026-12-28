@@ -2129,6 +2129,20 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
         &self.catalog
     }
 
+    /// Adds another validated catalog to the live loop, updating the
+    /// approval gate's catalog as well. Policy, hard denies, session
+    /// grants, and the audit log stay in place; a duplicate name is a
+    /// collision and changes nothing.
+    pub fn merge_catalog(
+        &mut self,
+        other: &ToolCatalog,
+    ) -> Result<(), pluginapi::approval::CatalogError> {
+        let merged = self.catalog.merge(other)?;
+        self.gate.replace_catalog(merged.clone());
+        self.catalog = merged;
+        Ok(())
+    }
+
     /// Tools approved for this session so far (asked and allowed).
     /// A second call needs no prompt; its dispatch still records
     /// `AllowedBySession`.

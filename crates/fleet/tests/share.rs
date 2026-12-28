@@ -12,6 +12,7 @@ fn shared_entry() -> ShareEntry {
             name: "shared-echo".to_string(),
             description: "operator A's echo".to_string(),
             params: ParamSchema::default(),
+            shaping: Default::default(),
         },
         plugin: "operator-a".to_string(),
     }

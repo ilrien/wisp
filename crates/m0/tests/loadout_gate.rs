@@ -445,6 +445,7 @@ fn open_loadout_loop(
             }],
             optional: Vec::new(),
         },
+        shaping: Default::default(),
     };
     let catalog = ToolCatalog::build(&registry, vec![descriptor]).expect("catalog builds");
     std::fs::create_dir_all(set_dir).expect("session dir exists");

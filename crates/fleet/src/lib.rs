@@ -525,6 +525,7 @@ fn session_catalog(tools: &[String]) -> Result<ToolCatalog, String> {
                     name: name.clone(),
                     description: "fleet fixture tool".to_string(),
                     params: ParamSchema::default(),
+                    shaping: Default::default(),
                 })
         })
         .collect();

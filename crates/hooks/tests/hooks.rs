@@ -158,6 +158,7 @@ fn catalog_with_tool(registry: &Registry) -> ToolCatalog {
                 required: vec![],
                 optional: vec![],
             },
+            shaping: Default::default(),
         }],
     )
     .expect("catalog builds")

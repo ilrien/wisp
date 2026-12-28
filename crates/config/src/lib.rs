@@ -254,6 +254,7 @@ fn is_known_key(key: &str) -> bool {
             | "plugins.allow"
             | "plugins.dir"
             | "tools.builtins"
+            | "tools.surface"
             | "policy.deny_tools"
             | "policy.approval"
             | "policy.destructive_ask" // legacy no-op; retained so old configs do not block startup
@@ -455,6 +456,13 @@ pub struct Config {
     /// that the suggestion was ignored.
     user_builtins: Option<(String, u32)>,
     project_builtins: Option<String>,
+    /// Raw user-layer `tools.surface` entry: exact tool names the
+    /// operator surfaces from deferred tools, so they read the user
+    /// layer only. A project config cannot surface a tool for the
+    /// operator; its raw value is retained only to report that the
+    /// suggestion was ignored.
+    user_surface: Option<(String, u32)>,
+    project_surface: Option<String>,
     /// Raw user-layer approval-shape entries: `(tool or "", value,
     /// 1-based line)`. Shapes set the operator's approval posture, so
     /// they read the user layer only; a project-layer suggestion is
@@ -476,6 +484,8 @@ impl Default for Config {
             user_hooks: Vec::new(),
             user_builtins: None,
             project_builtins: None,
+            user_surface: None,
+            project_surface: None,
             user_approval: Vec::new(),
             project_approval_seen: false,
         };
@@ -550,6 +560,12 @@ impl Config {
                 }
                 (LayerKind::Project, "tools.builtins") => {
                     self.project_builtins = Some(entry.value.clone());
+                }
+                (LayerKind::User, "tools.surface") => {
+                    self.user_surface = Some((entry.value.clone(), entry.line));
+                }
+                (LayerKind::Project, "tools.surface") => {
+                    self.project_surface = Some(entry.value.clone());
                 }
                 _ => {}
             }
@@ -1117,6 +1133,68 @@ impl Config {
     /// "ignored" notice rather than applying the suggestion.
     pub fn project_builtin_suggestion(&self) -> Option<&str> {
         self.project_builtins.as_deref()
+    }
+
+    /// Exact tool names the user layer surfaces from deferred tools
+    /// (`tools.surface`). A project-layer value never reaches this
+    /// list; it is only reported by [`Self::project_surface_suggestion`]
+    /// so the session can say the suggestion was ignored.
+    ///
+    /// Comma-separated exact tool names, 1–32 of them, no empty entries
+    /// or duplicates; each name follows the identifier rule (1–128
+    /// printable ASCII bytes, no quotes or backslash). An empty value
+    /// surfaces nothing. An invalid value is `InvalidValue` naming the
+    /// user file and line and stops session startup.
+    pub fn surfaced_tools(&self) -> Result<Vec<String>, ConfigError> {
+        let Some((raw, line)) = &self.user_surface else {
+            return Ok(Vec::new());
+        };
+        if raw.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = self
+            .user_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("<user>"));
+        let mut names: Vec<String> = Vec::new();
+        for item in raw.split(',') {
+            let name = item.trim();
+            if name.is_empty() || !corelib::ids::is_valid_id_syntax(name) {
+                return Err(ConfigError::InvalidValue {
+                    path,
+                    key: "tools.surface".to_string(),
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: format!(
+                        "expected comma-separated exact tool names; {name:?} is not a valid identifier"
+                    ),
+                });
+            }
+            if names.len() >= 32 {
+                return Err(ConfigError::InvalidValue {
+                    path,
+                    key: "tools.surface".to_string(),
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: "more than 32 surfaced tool names".to_string(),
+                });
+            }
+            if names.contains(&name.to_string()) {
+                return Err(ConfigError::InvalidValue {
+                    path,
+                    key: "tools.surface".to_string(),
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: format!("duplicate surfaced tool `{name}`"),
+                });
+            }
+            names.push(name.to_string());
+        }
+        Ok(names)
+    }
+
+    /// Raw project-layer `tools.surface` value, when present. Deferred
+    /// tools are surfaced only in the user config, so callers use this
+    /// for an honest "ignored" notice rather than applying it.
+    pub fn project_surface_suggestion(&self) -> Option<&str> {
+        self.project_surface.as_deref()
     }
 
     /// Approval shapes declared in the user layer: the agent-wide

@@ -931,6 +931,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 required: vec![],
                 optional: vec![field("repo", ParamKind::String), field("timeout_ms", ParamKind::Integer)],
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: "git/diff".to_string(),
@@ -944,6 +945,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     field("timeout_ms", ParamKind::Integer),
                 ],
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: "git/log".to_string(),
@@ -956,6 +958,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     field("timeout_ms", ParamKind::Integer),
                 ],
             },
+            shaping: Default::default(),
         },
     ]
 }

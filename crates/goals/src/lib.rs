@@ -734,6 +734,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 required: vec![field("objective", ParamKind::String)],
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: METHODS[1].to_string(),
@@ -746,6 +747,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 ],
                 optional: vec![field("checkpoint", ParamKind::String)],
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: METHODS[2].to_string(),
@@ -754,6 +756,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 required: Vec::new(),
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: METHODS[3].to_string(),
@@ -762,6 +765,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 required: vec![field("reason", ParamKind::String)],
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         },
     ]
 }

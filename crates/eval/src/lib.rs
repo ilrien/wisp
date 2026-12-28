@@ -614,6 +614,7 @@ fn session_catalog(tools: &[String]) -> Result<ToolCatalog, String> {
             name: name.clone(),
             description: "eval fixture tool".to_string(),
             params: ParamSchema::default(),
+            shaping: Default::default(),
         })
         .collect();
     ToolCatalog::build(&registry, descriptors).map_err(|e| format!("catalog: {e}"))

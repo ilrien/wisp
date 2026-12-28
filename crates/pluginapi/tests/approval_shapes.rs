@@ -59,6 +59,7 @@ fn catalog() -> ToolCatalog {
             required: vec![field("path")],
             optional: Vec::new(),
         },
+        shaping: Default::default(),
     };
     ToolCatalog::build(
         &registry,
@@ -563,6 +564,7 @@ fn json_parameter_kind_accepts_any_json_and_needs_a_schema_name() {
                 kind: ParamKind::Json,
             }],
         },
+        shaping: Default::default(),
     };
     let catalog = ToolCatalog::build(&registry, vec![descriptor]).expect("builds");
     let mut gate = ApprovalGate::new(catalog, ApprovalPolicy::new(PolicyRule::Allow));

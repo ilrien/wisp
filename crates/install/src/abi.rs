@@ -155,6 +155,7 @@ fn descriptor(name: &str, value: &JVal) -> Result<ToolDescriptor, InstallError> 
     if description.is_empty() || description.len() > MAX_ABI_TEXT {
         return Err(bad(name, "ABI tool description must be 1-1024 bytes"));
     }
+    let shaping = shaping(name, &tool_name, value)?;
     Ok(ToolDescriptor {
         name: tool_name,
         description,
@@ -162,7 +163,114 @@ fn descriptor(name: &str, value: &JVal) -> Result<ToolDescriptor, InstallError> 
             required: required_params,
             optional: optional_params,
         },
+        shaping,
     })
+}
+
+/// Optional tool result shaping fields on one `abi.tools[]` entry:
+/// `toModelOutput`, `offloadContent`, `endsTurn`, `deferred`. Absent
+/// means default (existing behavior); the installed manifest re-emits
+/// them only when non-default, so an unshaped manifest round-trips
+/// byte-identically.
+fn shaping(
+    name: &str,
+    tool: &str,
+    value: &JVal,
+) -> Result<pluginapi::approval::ToolShaping, InstallError> {
+    use pluginapi::approval::{ModelOutputShape, OffloadContent, OffloadFallback, ToolShaping};
+    let model_output = match value.get("toModelOutput") {
+        None => ModelOutputShape::Full,
+        Some(JVal::Arr(items)) => {
+            let mut fields = Vec::with_capacity(items.len());
+            for item in items {
+                let field = item
+                    .as_str()
+                    .ok_or_else(|| bad(name, "abi.tools toModelOutput entries must be strings"))?
+                    .to_string();
+                fields.push(field);
+            }
+            ModelOutputShape::JsonFields(fields)
+        }
+        Some(other) => {
+            return Err(bad(
+                name,
+                format!("abi.tools toModelOutput must be an array of field names, got {other:?}"),
+            ))
+        }
+    };
+    let offload = match value.get("offloadContent") {
+        None => None,
+        Some(JVal::Obj(pairs)) => {
+            let max_bytes = match pairs.iter().find(|(key, _)| key == "maxBytes") {
+                None => pluginapi::approval::DEFAULT_OFFLOAD_MAX_BYTES,
+                Some((_, JVal::Int(n))) if *n > 0 => *n as usize,
+                Some((_, other)) => {
+                    return Err(bad(
+                        name,
+                        format!("abi.tools offloadContent maxBytes must be a positive integer, got {other:?}"),
+                    ))
+                }
+            };
+            let fallback = match pairs.iter().find(|(key, _)| key == "fallback") {
+                None => OffloadFallback::Inline,
+                Some((_, JVal::Str(word))) => match word.as_str() {
+                    "inline" => OffloadFallback::Inline,
+                    "summary" => OffloadFallback::Summary,
+                    other => {
+                        return Err(bad(
+                            name,
+                            format!("abi.tools offloadContent fallback must be inline or summary, got {other:?}"),
+                        ))
+                    }
+                },
+                Some((_, other)) => {
+                    return Err(bad(
+                        name,
+                        format!("abi.tools offloadContent fallback must be a string, got {other:?}"),
+                    ))
+                }
+            };
+            Some(OffloadContent {
+                max_bytes,
+                fallback,
+            })
+        }
+        Some(other) => {
+            return Err(bad(
+                name,
+                format!("abi.tools offloadContent must be an object, got {other:?}"),
+            ))
+        }
+    };
+    let ends_turn = match value.get("endsTurn") {
+        None => false,
+        Some(JVal::Bool(flag)) => *flag,
+        Some(other) => {
+            return Err(bad(
+                name,
+                format!("abi.tools endsTurn must be a boolean, got {other:?}"),
+            ))
+        }
+    };
+    let deferred = match value.get("deferred") {
+        None => false,
+        Some(JVal::Bool(flag)) => *flag,
+        Some(other) => {
+            return Err(bad(
+                name,
+                format!("abi.tools deferred must be a boolean, got {other:?}"),
+            ))
+        }
+    };
+    let shaping = ToolShaping {
+        model_output,
+        offload,
+        ends_turn,
+        deferred,
+    };
+    pluginapi::approval::validate_shaping(&shaping)
+        .map_err(|reason| bad(name, format!("ABI tool {tool:?} shaping invalid: {reason}")))?;
+    Ok(shaping)
 }
 
 /// Parse the optional static `abi` object carried by a plugin manifest.

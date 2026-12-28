@@ -267,6 +267,7 @@ impl MemoryRuntime {
                     name: qualified.clone(),
                     description: description.clone(),
                     params: tool.params.clone(),
+                    shaping: Default::default(),
                 };
                 if !descriptor_is_valid(&descriptor) {
                     return Err(format!(
@@ -343,6 +344,7 @@ impl MemoryRuntime {
                     name: tool.qualified.clone(),
                     description: tool.description.clone(),
                     params: tool.params.clone(),
+                    shaping: Default::default(),
                 });
                 contributions.push(Contribution {
                     models: Vec::new(),

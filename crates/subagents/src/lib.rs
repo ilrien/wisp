@@ -1368,6 +1368,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     field("review", ParamKind::String),
                 ],
             },
+            shaping: Default::default(),
         },
         ToolDescriptor {
             name: METHODS[1].to_string(),
@@ -1376,6 +1377,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 required: vec![field("child", ParamKind::String)],
                 optional: vec![field("prompt", ParamKind::String)],
             },
+            shaping: Default::default(),
         },
     ]
 }

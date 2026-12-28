@@ -16,6 +16,7 @@ fn descriptor(name: &str) -> ToolDescriptor {
             }],
             optional: Vec::new(),
         },
+        shaping: Default::default(),
     }
 }
 
@@ -139,6 +140,7 @@ fn share_bounds_refused() {
             name: "huge".to_string(),
             description: big,
             params: ParamSchema::default(),
+            shaping: Default::default(),
         },
         plugin: "plug-a".to_string(),
     }];
@@ -265,6 +267,7 @@ fn share_caps_hold_at_both_ends_of_every_constant() {
             name: "probe".to_string(),
             description: desc.to_string(),
             params: ParamSchema::default(),
+            shaping: Default::default(),
         },
         plugin: "p".to_string(),
     };
@@ -337,6 +340,7 @@ fn share_caps_hold_at_both_ends_of_every_constant() {
                     name: name.to_string(),
                     description: "x".repeat(MAX_ENTRY_BYTES),
                     params: ParamSchema::default(),
+                    shaping: Default::default(),
                 },
                 plugin: "p".to_string(),
             }],
@@ -355,6 +359,7 @@ fn share_caps_hold_at_both_ends_of_every_constant() {
                 name: format!("t-{i:04}"),
                 description: "x".repeat(full),
                 params: ParamSchema::default(),
+                shaping: Default::default(),
             },
             plugin: "p".to_string(),
         })

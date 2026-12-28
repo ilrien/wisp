@@ -322,6 +322,7 @@ fn catalog() -> ToolCatalog {
                 }],
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         }],
     )
     .expect("catalog builds")

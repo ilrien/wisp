@@ -221,6 +221,7 @@ pub fn descriptor(server: &str, tool: &McpTool) -> ToolDescriptor {
             tool.description.clone()
         },
         params: ParamSchema { required, optional },
+        shaping: Default::default(),
     }
 }
 

@@ -85,6 +85,7 @@ fn catalog() -> ToolCatalog {
                     required: vec![field("path", ParamKind::String)],
                     optional: vec![field("limit", ParamKind::Integer)],
                 },
+                shaping: Default::default(),
             },
             ToolDescriptor {
                 name: "tool/write".to_string(),
@@ -93,6 +94,7 @@ fn catalog() -> ToolCatalog {
                     required: vec![field("path", ParamKind::String)],
                     optional: vec![],
                 },
+                shaping: Default::default(),
             },
         ],
     )

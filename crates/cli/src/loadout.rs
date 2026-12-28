@@ -2748,6 +2748,7 @@ mod tests {
                         required: Vec::new(),
                         optional: Vec::new(),
                     },
+                    shaping: Default::default(),
                 })
                 .collect(),
         }
@@ -2793,6 +2794,7 @@ mod tests {
                     required: Vec::new(),
                     optional: Vec::new(),
                 },
+                shaping: Default::default(),
             }],
         };
         let collide = planned_for_conflicts("collide", "collide", &["fs/read"]);
@@ -2817,6 +2819,7 @@ mod tests {
                 required: Vec::new(),
                 optional: Vec::new(),
             },
+            shaping: Default::default(),
         }];
         let conflicts = detect_conflicts(&[broken]);
         assert!(

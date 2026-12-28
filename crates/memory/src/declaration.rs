@@ -557,7 +557,7 @@ mod tests {
             .contains("description"));
         let multiline_description = valid("description: two\n");
         assert!(
-            parse(multiline_description).is_ok(),
+            parse(&multiline_description).is_ok(),
             "one-line description is fine"
         );
         let unterminated = valid("description: \"open\n");

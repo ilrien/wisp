@@ -33,6 +33,19 @@ pub const MAX_MODEL_OUTPUT_FIELD_BYTES: usize = 128;
 /// description (never stored in the authored descriptor).
 pub const ENDS_TURN_DESCRIPTION: &str = "Calling this tool ends your turn once it succeeds, after any other tool calls in the same step finish: do not write a reply, and you will not see those calls' results. If it fails, you will see the error and can continue.";
 
+/// The plugin id that owns the host's reserved `eve__*` catalog tools.
+pub const HOST_TOOL_PLUGIN_ID: &str = "eve-host";
+/// Prefix of the reserved `eve` tool namespace.
+pub const RESERVED_EVE_PREFIX: &str = "eve__";
+
+/// Whether `name` lives in the reserved `eve` namespace: exactly `eve`
+/// or any name starting with `eve__`. Only the host catalog built with
+/// [`ToolCatalog::build_host`] may carry such a name; every other
+/// catalog producer is refused at build time.
+pub fn is_reserved_eve_name(name: &str) -> bool {
+    name == "eve" || name.starts_with(RESERVED_EVE_PREFIX)
+}
+
 /// Eve-compatible tool result shaping: `toModelOutput`, `offloadContent`,
 /// `endsTurn`, and `deferred`. Declared on a [`ToolDescriptor`] as inert
 /// data; the host applies it when it builds the model-facing tool message,
@@ -225,10 +238,30 @@ pub struct ToolCatalog {
 impl ToolCatalog {
     /// Validates descriptors against the registry in both directions:
     /// every descriptor names a committed tool, and every committed
-    /// tool is described exactly once.
+    /// tool is described exactly once. Refuses every descriptor in the
+    /// reserved `eve` namespace; only [`Self::build_host`] admits those.
     pub fn build(
         registry: &Registry,
         descriptors: Vec<ToolDescriptor>,
+    ) -> Result<Self, CatalogError> {
+        Self::build_with(registry, descriptors, false)
+    }
+
+    /// Builds the host tool catalog. Like [`Self::build`], but admits
+    /// descriptors in the reserved `eve` namespace only when their
+    /// owning plugin is [`HOST_TOOL_PLUGIN_ID`]. A reserved name owned
+    /// by any other plugin id is still refused.
+    pub fn build_host(
+        registry: &Registry,
+        descriptors: Vec<ToolDescriptor>,
+    ) -> Result<Self, CatalogError> {
+        Self::build_with(registry, descriptors, true)
+    }
+
+    fn build_with(
+        registry: &Registry,
+        descriptors: Vec<ToolDescriptor>,
+        host: bool,
     ) -> Result<Self, CatalogError> {
         let mut entries = BTreeMap::new();
         for descriptor in &descriptors {
@@ -243,6 +276,15 @@ impl ToolCatalog {
                     name: descriptor.name.clone(),
                 });
             };
+            if is_reserved_eve_name(&descriptor.name)
+                && (!host || plugin.as_str() != HOST_TOOL_PLUGIN_ID)
+            {
+                return Err(CatalogError::InvalidDescriptor {
+                    name: descriptor.name.clone(),
+                    reason: "tool names `eve` and `eve__*` are reserved for host framework tools"
+                        .to_string(),
+                });
+            }
             entries.insert(
                 descriptor.name.clone(),
                 CatalogEntry {
@@ -291,6 +333,13 @@ impl ToolCatalog {
         for (name, entry) in &other.entries {
             if entries.contains_key(name) {
                 return Err(CatalogError::DuplicateTool { name: name.clone() });
+            }
+            if is_reserved_eve_name(name) && entry.plugin.as_str() != HOST_TOOL_PLUGIN_ID {
+                return Err(CatalogError::InvalidDescriptor {
+                    name: name.clone(),
+                    reason: "tool names `eve` and `eve__*` are reserved for host framework tools"
+                        .to_string(),
+                });
             }
             entries.insert(name.clone(), entry.clone());
         }

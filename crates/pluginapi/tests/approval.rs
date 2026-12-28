@@ -231,6 +231,73 @@ fn catalog_build_fails_in_every_direction() {
     ));
 }
 
+
+#[test]
+fn reserved_eve_namespace_is_refused_at_catalog_build() {
+    assert!(pluginapi::approval::is_reserved_eve_name("eve"));
+    assert!(pluginapi::approval::is_reserved_eve_name("eve__search"));
+    assert!(!pluginapi::approval::is_reserved_eve_name("tool/eve__search"));
+    assert!(!pluginapi::approval::is_reserved_eve_name("eve_"));
+
+    // A foreign plugin's reserved tool is refused by the ordinary
+    // catalog builder even before any host call.
+    let foreign = registered("p-tools", &["eve__search"]);
+    let err =
+        ToolCatalog::build(&foreign, vec![describe("eve__search", vec![], vec![])]).unwrap_err();
+    assert!(
+        matches!(&err, CatalogError::InvalidDescriptor { name, reason }
+            if name == "eve__search" && reason.contains("reserved")),
+        "reserved foreign name refused: {err:?}"
+    );
+    let bare = registered("p-tools", &["eve"]);
+    let err = ToolCatalog::build(&bare, vec![describe("eve", vec![], vec![])]).unwrap_err();
+    assert!(
+        matches!(&err, CatalogError::InvalidDescriptor { name, .. } if name == "eve"),
+        "bare eve refused: {err:?}"
+    );
+
+    // A lookalike outside the prefix rule stays an ordinary tool.
+    let lookalike = registered("p-tools", &["tool/eve__ok"]);
+    let catalog =
+        ToolCatalog::build(&lookalike, vec![describe("tool/eve__ok", vec![], vec![])]).unwrap();
+    assert!(catalog.get("tool/eve__ok").is_some());
+
+    // build_host admits reserved names only for the host plugin id.
+    let host = registered("eve-host", &["eve__search"]);
+    let catalog =
+        ToolCatalog::build_host(&host, vec![describe("eve__search", vec![], vec![])]).unwrap();
+    assert_eq!(
+        catalog.get("eve__search").expect("host tool").plugin,
+        plugin("eve-host")
+    );
+    let err =
+        ToolCatalog::build(&host, vec![describe("eve__search", vec![], vec![])]).unwrap_err();
+    assert!(
+        matches!(err, CatalogError::InvalidDescriptor { .. }),
+        "ordinary build refuses eve__ even for the host registry id: {err:?}"
+    );
+    let wrong_owner = registered("p-tools", &["eve__search"]);
+    let err = ToolCatalog::build_host(
+        &wrong_owner,
+        vec![describe("eve__search", vec![], vec![])],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CatalogError::InvalidDescriptor { .. }),
+        "host build refuses a reserved name owned by a foreign plugin: {err:?}"
+    );
+
+    // Merging a host catalog into another catalog keeps its ownership.
+    let other = registered("p-tools", &["tool/read"]);
+    let plain =
+        ToolCatalog::build(&other, vec![describe("tool/read", vec![], vec![])]).unwrap();
+    let merged = plain.merge(&catalog).expect("merge admits host reserved tools");
+    assert_eq!(
+        merged.get("eve__search").expect("merged").plugin,
+        plugin("eve-host")
+    );
+}
+
 #[test]
 fn schema_rejects_before_policy_is_consulted() {
     // Even an allow-all policy never sees malformed calls: rejection

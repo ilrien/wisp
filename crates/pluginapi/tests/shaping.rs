@@ -166,6 +166,7 @@ fn descriptor_is_valid_considers_shaping() {
     assert!(!pluginapi::approval::descriptor_is_valid(&good));
 }
 
+#[derive(Debug)]
 struct NullHandle;
 impl Disposable for NullHandle {
     fn describe(&self) -> String {

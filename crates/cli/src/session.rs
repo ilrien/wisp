@@ -18872,6 +18872,9 @@ const SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// truncate with a marker past this.
 const SHELL_OUTPUT_MAX: usize = 8 << 10;
 /// The command excerpt, both streams, and the fixed report labels.
+/// Production no longer admits against this bound (tool result shaping
+/// raised the loop's admission ceiling), so only the report test reads it.
+#[cfg(test)]
 const SHELL_REPORT_MAX: usize = 2 * SHELL_OUTPUT_MAX + SHELL_COMMAND_EXCERPT * 4 + 256;
 /// Unique handshake suffixes for detecting an `unshare` failure
 /// before its script starts (which otherwise has no child marker).

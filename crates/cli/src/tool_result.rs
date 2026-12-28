@@ -280,7 +280,7 @@ impl ToolResultStore {
                 metadata.len(),
             ));
         }
-        entries.sort_by(|a, b| (a.0, a.1.clone()).cmp(&(b.0, b.1.clone())));
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut total: u64 = entries.iter().map(|(_, _, len)| *len).sum();
         let mut count = entries.len() as u64;
         for (_, name, len) in &entries {

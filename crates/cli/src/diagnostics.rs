@@ -43,6 +43,7 @@ const SUPPORTED_EXTENSIONS: &str = ".rs, .py, .js, .mjs, .cjs, .jsx, .ts, .tsx, 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct BuiltinSetting {
     pub(crate) diagnostics: bool,
+    pub(crate) ask_question: bool,
     pub(crate) notices: Vec<String>,
 }
 
@@ -67,6 +68,7 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
         ));
         return BuiltinSetting {
             diagnostics: false,
+            ask_question: false,
             notices,
         };
     }
@@ -76,6 +78,7 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
         ));
         return BuiltinSetting {
             diagnostics: false,
+            ask_question: false,
             notices,
         };
     }
@@ -91,12 +94,16 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
     match config.builtin_tools() {
         Ok(names) => BuiltinSetting {
             diagnostics: names.iter().any(|name| name == BUILTIN_NAME),
+            ask_question: names
+                .iter()
+                .any(|name| name == crate::ask_question::BUILTIN_NAME),
             notices,
         },
         Err(error) => {
             notices.push(format!("optional built-ins disabled: {error}"));
             BuiltinSetting {
                 diagnostics: false,
+                ask_question: false,
                 notices,
             }
         }
@@ -1542,7 +1549,13 @@ mod tests {
         write_config(&user, "tools.builtins = diagnostics\n");
         let enabled = read_setting_from_files(&user, &project);
         assert!(enabled.diagnostics);
+        assert!(!enabled.ask_question);
         assert!(enabled.notices.is_empty());
+
+        write_config(&user, "tools.builtins = diagnostics,ask_question\n");
+        let both = read_setting_from_files(&user, &project);
+        assert!(both.diagnostics && both.ask_question);
+        assert!(both.notices.is_empty());
 
         write_config(&project, "tools.builtins = diagnostics\n");
         let ignored = read_setting_from_files(&user, &project);

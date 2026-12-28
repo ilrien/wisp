@@ -57,15 +57,21 @@ pub(crate) fn provider_tools(
                     properties.push(',');
                 }
                 let kind = match field.kind {
-                    pluginapi::approval::ParamKind::String => "string",
-                    pluginapi::approval::ParamKind::Integer => "integer",
-                    pluginapi::approval::ParamKind::Number => "number",
-                    pluginapi::approval::ParamKind::Boolean => "boolean",
+                    pluginapi::approval::ParamKind::String => Some("string"),
+                    pluginapi::approval::ParamKind::Integer => Some("integer"),
+                    pluginapi::approval::ParamKind::Number => Some("number"),
+                    pluginapi::approval::ParamKind::Boolean => Some("boolean"),
+                    pluginapi::approval::ParamKind::Json => None,
                 };
                 properties.push_str(&provider::esc(&field.name));
-                properties.push_str(":{\"type\":\"");
-                properties.push_str(kind);
-                properties.push_str("\"}");
+                match kind {
+                    Some(kind) => {
+                        properties.push_str(":{\"type\":\"");
+                        properties.push_str(kind);
+                        properties.push_str("\"}");
+                    }
+                    None => properties.push_str(":{}"),
+                }
                 if descriptor
                     .params
                     .required
@@ -101,11 +107,25 @@ pub(crate) struct OneShot {
     tool: String,
     args: Vec<u8>,
     answer: Option<bool>,
+    caller: bool,
 }
 
 impl OneShot {
     pub(crate) fn new(tool: String, args: Vec<u8>, answer: Option<bool>) -> Self {
-        Self { tool, args, answer }
+        Self {
+            tool,
+            args,
+            answer,
+            caller: true,
+        }
+    }
+
+    /// Marks this answer as coming from a supervisor surface (the UI
+    /// answer file, a channel/web decision) rather than the local
+    /// caller. A `steered()`-triggered prompt refuses a non-caller.
+    pub(crate) fn supervised(mut self) -> Self {
+        self.caller = false;
+        self
     }
 }
 
@@ -124,6 +144,10 @@ impl pluginapi::approval::Approver for OneShot {
     fn remember_approval(&self) -> bool {
         false
     }
+
+    fn is_caller(&self) -> bool {
+        self.caller
+    }
 }
 
 /// Builds the host tool catalog used alongside the coding loadout.
@@ -136,6 +160,14 @@ pub(crate) fn chat_catalog() -> ToolCatalog {
 /// the optional tool; only a session whose user config enabled
 /// `tools.builtins = diagnostics` offers it.
 pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
+    chat_catalog_with_builtins(diagnostics, false)
+}
+
+/// Builds the host tool catalog with any optional built-ins enabled:
+/// `diagnostics` (`tool/diagnostics`) and `ask_question`
+/// (`tool/ask_question`). Neither is in the default catalog; each is
+/// user-config opt-in (`tools.builtins`).
+pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) -> ToolCatalog {
     use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
     use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
     #[derive(Debug)]
@@ -151,6 +183,9 @@ pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
     let mut names = vec![SHELL_TOOL, EDIT_TOOL, SEARCH_TOOL];
     if diagnostics {
         names.push(crate::diagnostics::DIAGNOSTICS_TOOL);
+    }
+    if ask_question {
+        names.push(crate::ask_question::ASK_QUESTION_TOOL);
     }
     let activate = || -> Activator {
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
@@ -240,7 +275,57 @@ pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
             },
         });
     }
+    if ask_question {
+        descriptors.push(ToolDescriptor {
+            name: crate::ask_question::ASK_QUESTION_TOOL.to_string(),
+            description: crate::ask_question::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "question".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: vec![ParamField {
+                    name: "options".to_string(),
+                    kind: ParamKind::Json,
+                }],
+            },
+        });
+    }
     pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("host catalog builds")
+}
+
+/// Reads the user-layer approval shapes (`policy.approval`,
+/// `policy.approval.<tool>`) and the project-layer ignored notice.
+pub(crate) fn read_approval_shapes(
+) -> Result<(config::ApprovalShapes, Option<String>), String> {
+    approval_shapes_from_files(
+        &config::default_config_path(),
+        &config::default_project_config_path(),
+    )
+}
+
+/// Explicit-path form for tests and callers that already resolved the
+/// config paths. Invalid shapes fail closed: an invalid policy value
+/// stops startup rather than silently dropping a gate.
+pub(crate) fn approval_shapes_from_files(
+    user_path: &Path,
+    project_path: &Path,
+) -> Result<(config::ApprovalShapes, Option<String>), String> {
+    let mut config = config::Config::default();
+    config
+        .load(user_path, config::LayerKind::User)
+        .map_err(|error| format!("user tool policy config: {error}"))?;
+    config
+        .load(project_path, config::LayerKind::Project)
+        .map_err(|error| format!("project tool policy config: {error}"))?;
+    let shapes = config
+        .approval_shapes()
+        .map_err(|error| format!("tool policy config: {error}"))?;
+    let notice = config.project_approval_suggestion().then(|| {
+        "project policy.approval is ignored; approval shapes are set only in the user config"
+            .to_string()
+    });
+    Ok((shapes, notice))
 }
 
 /// Read the host hard-deny names plus additive exact restrictions from

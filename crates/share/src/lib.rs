@@ -200,6 +200,7 @@ fn param_tag(kind: &ParamKind) -> u8 {
         ParamKind::Integer => 2,
         ParamKind::Number => 3,
         ParamKind::Boolean => 4,
+        ParamKind::Json => 5,
     }
 }
 
@@ -209,6 +210,7 @@ fn param_kind(tool: &str, tag: u8) -> Result<ParamKind, ShareError> {
         2 => Ok(ParamKind::Integer),
         3 => Ok(ParamKind::Number),
         4 => Ok(ParamKind::Boolean),
+        5 => Ok(ParamKind::Json),
         _ => Err(ShareError::BadParamKind {
             tool: tool.to_string(),
             tag,

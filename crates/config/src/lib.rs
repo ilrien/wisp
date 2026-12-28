@@ -36,6 +36,8 @@ pub const PROJECT_CONFIG_ENV: &str = "WISP_PROJECT_CONFIG_FILE";
 /// Optional built-in capability names accepted by `tools.builtins`.
 /// Keeping the set here lets config validation and the host agree.
 pub const BUILTIN_DIAGNOSTICS: &str = "diagnostics";
+/// The opt-in `ask_question` tool (eve parity: not in the default loadout).
+pub const BUILTIN_ASK_QUESTION: &str = "ask_question";
 
 /// Resolves the project config file: explicit env override, else
 /// `<cwd>/.wisp/config`. The project layer is checked into repos
@@ -253,11 +255,20 @@ fn is_known_key(key: &str) -> bool {
             | "plugins.dir"
             | "tools.builtins"
             | "policy.deny_tools"
+            | "policy.approval"
             | "policy.destructive_ask" // legacy no-op; retained so old configs do not block startup
             | "session.quota_bytes"
             | "ui.completion_rows"
     ) || is_virtual_key(key)
         || is_hook_key(key)
+        || approval_tool_name(key).is_some()
+}
+
+/// The tool name in a `policy.approval.<tool>` key, when the key has
+/// that shape and the tool name is a valid protocol name.
+fn approval_tool_name(key: &str) -> Option<&str> {
+    let name = key.strip_prefix("policy.approval.")?;
+    (!name.is_empty() && corelib::ids::is_valid_id_syntax(name)).then_some(name)
 }
 
 /// Whether the key is a well-shaped virtual-model key:
@@ -360,6 +371,15 @@ pub struct PluginSettings {
     pub allow: Vec<String>,
 }
 
+/// Validated user-layer approval shapes: the agent-wide default and
+/// per-tool declarations. `None` default means the shape is omitted
+/// (`never()`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ApprovalShapes {
+    pub default: Option<pluginapi::approval::ApprovalShape>,
+    pub tools: BTreeMap<String, pluginapi::approval::ApprovalShape>,
+}
+
 /// One virtual model from the user layer: a selectable name that
 /// picks a physical `(provider, model)` pair per turn. See
 /// `docs/design/virtual-models-v0.md`.
@@ -435,6 +455,12 @@ pub struct Config {
     /// that the suggestion was ignored.
     user_builtins: Option<(String, u32)>,
     project_builtins: Option<String>,
+    /// Raw user-layer approval-shape entries: `(tool or "", value,
+    /// 1-based line)`. Shapes set the operator's approval posture, so
+    /// they read the user layer only; a project-layer suggestion is
+    /// ignored and reported.
+    user_approval: Vec<(String, String, u32)>,
+    project_approval_seen: bool,
 }
 
 impl Default for Config {
@@ -450,6 +476,8 @@ impl Default for Config {
             user_hooks: Vec::new(),
             user_builtins: None,
             project_builtins: None,
+            user_approval: Vec::new(),
+            project_approval_seen: false,
         };
         config.values.insert(
             "provider.base_url".to_string(),
@@ -504,6 +532,16 @@ impl Config {
             if entry.key == "policy.deny_tools" {
                 self.deny_tool_entries
                     .push((entry.value.clone(), kind, entry.line));
+            }
+            if entry.key == "policy.approval" || approval_tool_name(&entry.key).is_some() {
+                match kind {
+                    LayerKind::User => {
+                        let tool = approval_tool_name(&entry.key).unwrap_or("").to_string();
+                        self.user_approval.push((tool, entry.value.clone(), entry.line));
+                    }
+                    LayerKind::Project => self.project_approval_seen = true,
+                    _ => {}
+                }
             }
             match (kind, entry.key.as_str()) {
                 (LayerKind::User, "tools.builtins") => {
@@ -1049,14 +1087,15 @@ impl Config {
                         .to_string(),
                 });
             }
-            if name != crate::BUILTIN_DIAGNOSTICS {
+            if name != crate::BUILTIN_DIAGNOSTICS && name != crate::BUILTIN_ASK_QUESTION {
                 return Err(ConfigError::InvalidValue {
                     path,
                     key: "tools.builtins".to_string(),
                     line: if *line == 0 { None } else { Some(*line) },
                     reason: format!(
-                        "unknown optional built-in `{name}` (available: {})",
-                        crate::BUILTIN_DIAGNOSTICS
+                        "unknown optional built-in `{name}` (available: {}, {})",
+                        crate::BUILTIN_DIAGNOSTICS,
+                        crate::BUILTIN_ASK_QUESTION
                     ),
                 });
             }
@@ -1077,6 +1116,49 @@ impl Config {
     /// "ignored" notice rather than applying the suggestion.
     pub fn project_builtin_suggestion(&self) -> Option<&str> {
         self.project_builtins.as_deref()
+    }
+
+    /// Approval shapes declared in the user layer: the agent-wide
+    /// shape (`policy.approval`) and per-tool shapes
+    /// (`policy.approval.<tool>`). Values are one of `never`, `always`,
+    /// `once`, `auto`, `steered`; an unknown word or a malformed key
+    /// value is an `InvalidValue` naming the user file and line.
+    pub fn approval_shapes(&self) -> Result<ApprovalShapes, ConfigError> {
+        let path = self
+            .user_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("<user>"));
+        let mut shapes = ApprovalShapes::default();
+        for (tool, raw, line) in &self.user_approval {
+            let word = raw.trim();
+            let Some(shape) = pluginapi::approval::ApprovalShape::parse(word) else {
+                let key = if tool.is_empty() {
+                    "policy.approval".to_string()
+                } else {
+                    format!("policy.approval.{tool}")
+                };
+                return Err(ConfigError::InvalidValue {
+                    path: path.clone(),
+                    key,
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: format!(
+                        "unknown approval shape `{raw}` (available: never, always, once, auto, steered)"
+                    ),
+                });
+            };
+            if tool.is_empty() {
+                shapes.default = Some(shape);
+            } else {
+                shapes.tools.insert(tool.clone(), shape);
+            }
+        }
+        Ok(shapes)
+    }
+
+    /// Whether a project layer set any `policy.approval*` key; the
+    /// caller reports the suggestion as ignored.
+    pub fn project_approval_suggestion(&self) -> bool {
+        self.project_approval_seen
     }
 
     /// Names of project/session-suggested plugins that resolved to
@@ -1250,6 +1332,86 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("unknown key"), "{text}");
         assert!(text.contains("_env"), "{text}");
+    }
+
+    #[test]
+    fn approval_shapes_parse_from_the_user_layer() {
+        let mut config = Config::default();
+        let entries = parse_layer(
+            "policy.approval = steered\npolicy.approval.tool/shell = always\npolicy.approval.fs/edit = once\n",
+            Path::new("user"),
+        )
+        .expect("keys are known");
+        config.apply_layer(entries, LayerKind::User);
+        let shapes = config.approval_shapes().expect("shapes validate");
+        assert_eq!(
+            shapes.default,
+            Some(pluginapi::approval::ApprovalShape::Steered)
+        );
+        assert_eq!(
+            shapes.tools.get("tool/shell"),
+            Some(&pluginapi::approval::ApprovalShape::Always)
+        );
+        assert_eq!(
+            shapes.tools.get("fs/edit"),
+            Some(&pluginapi::approval::ApprovalShape::Once)
+        );
+        assert!(!config.project_approval_suggestion());
+    }
+
+    #[test]
+    fn unknown_approval_shape_words_and_malformed_keys_refuse() {
+        let mut config = Config::default();
+        let entries = parse_layer("policy.approval.tool/shell = sometimes\n", Path::new("u"))
+            .expect("key is known");
+        config.apply_layer(entries, LayerKind::User);
+        let error = config.approval_shapes().expect_err("bad word");
+        let text = error.to_string();
+        assert!(text.contains("unknown approval shape"), "{text}");
+        assert!(text.contains("policy.approval.tool/shell"), "{text}");
+
+        let error = parse_layer("policy.approval.tool shell = always\n", Path::new("u"))
+            .expect_err("whitespace key");
+        assert!(error.to_string().contains("expected `section.key = value`"), "{error}");
+    }
+
+    #[test]
+    fn project_approval_shapes_are_only_a_suggestion() {
+        let mut config = Config::default();
+        let entries = parse_layer("policy.approval.tool/shell = always\n", Path::new("p"))
+            .expect("key is known");
+        config.apply_layer(entries, LayerKind::Project);
+        let shapes = config.approval_shapes().expect("no user shapes");
+        assert!(shapes.default.is_none());
+        assert!(shapes.tools.is_empty(), "project shapes never apply");
+        assert!(config.project_approval_suggestion());
+    }
+
+    #[test]
+    fn tools_builtins_accepts_ask_question_alongside_diagnostics() {
+        let mut config = Config::default();
+        let entries = parse_layer(
+            "tools.builtins = diagnostics,ask_question\n",
+            Path::new("u"),
+        )
+        .expect("key is known");
+        config.apply_layer(entries, LayerKind::User);
+        let names = config.builtin_tools().expect("names validate");
+        assert_eq!(
+            names,
+            vec![
+                BUILTIN_ASK_QUESTION.to_string(),
+                BUILTIN_DIAGNOSTICS.to_string()
+            ]
+        );
+        let mut bad = Config::default();
+        let entries = parse_layer("tools.builtins = askquestion\n", Path::new("u"))
+            .expect("key is known");
+        bad.apply_layer(entries, LayerKind::User);
+        let error = bad.builtin_tools().expect_err("unknown name");
+        let text = error.to_string();
+        assert!(text.contains("unknown optional built-in"), "{text}");
+        assert!(text.contains("ask_question"), "{text}");
     }
 
     /// `default_project_config_path` resolves to

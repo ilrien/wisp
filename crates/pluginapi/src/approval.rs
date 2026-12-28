@@ -15,7 +15,7 @@
 use crate::json::{parse, Value};
 use crate::registry::{valid_name, Registry};
 use corelib::ids::PluginId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Maximum tool description bytes (human text, UTF-8 allowed).
 pub const MAX_DESCRIPTION_BYTES: usize = 1024;
@@ -29,6 +29,9 @@ pub enum ParamKind {
     Integer,
     Number,
     Boolean,
+    /// Any JSON value; the owning tool validates its own shape. Used by
+    /// the optional `tool/ask_question` built-in's `options` array.
+    Json,
 }
 
 /// One named schema field.
@@ -234,6 +237,7 @@ fn kind_matches(kind: ParamKind, value: &Value) -> bool {
             let digits = text.strip_prefix('-').unwrap_or(text);
             !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
         }
+        (ParamKind::Json, _) => true,
         _ => false,
     }
 }
@@ -244,6 +248,7 @@ fn kind_name(kind: ParamKind) -> &'static str {
         ParamKind::Integer => "integer",
         ParamKind::Number => "number",
         ParamKind::Boolean => "boolean",
+        ParamKind::Json => "json",
     }
 }
 
@@ -300,6 +305,153 @@ pub enum PolicyRule {
     Allow,
     Ask,
     Deny,
+}
+
+/// Eve-compatible approval helper shapes.
+///
+/// Eve attaches one of these (`never()`, `always()`, `once()`,
+/// `auto()`, `steered()`) to a tool and can add an agent-wide policy
+/// shape on top. They compose inside the existing approval gate with
+/// `Allow`/`Ask`/`Deny`, the destructive gate, hard denies, and
+/// session grants — never beside it. See
+/// `docs/design/tool-approval-shapes-v0.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApprovalShape {
+    /// Never require approval from this source (the default when omitted).
+    #[default]
+    Never,
+    /// Require approval before every call; the answer is not remembered.
+    Always,
+    /// Ask once and remember the latest answer for the session.
+    Once,
+    /// Ask a decision classifier; `clear` runs, caution/failure asks.
+    Auto,
+    /// Ask the caller while other people's messages joined the turn.
+    Steered,
+}
+
+impl ApprovalShape {
+    /// The config/audit word for this shape.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Always => "always",
+            Self::Once => "once",
+            Self::Auto => "auto",
+            Self::Steered => "steered",
+        }
+    }
+
+    /// Parses a config word (`never`, `always`, `once`, `auto`,
+    /// `steered`). Unknown words return `None`.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "never" => Some(Self::Never),
+            "always" => Some(Self::Always),
+            "once" => Some(Self::Once),
+            "auto" => Some(Self::Auto),
+            "steered" => Some(Self::Steered),
+            _ => None,
+        }
+    }
+}
+
+/// `never()`: no gate from this source.
+pub fn never() -> ApprovalShape {
+    ApprovalShape::Never
+}
+
+/// `always()`: ask before every call; never remembered.
+pub fn always() -> ApprovalShape {
+    ApprovalShape::Always
+}
+
+/// `once()`: ask and remember the answer for the session.
+pub fn once() -> ApprovalShape {
+    ApprovalShape::Once
+}
+
+/// `auto()`: classify the exact call with the decision-model seam.
+pub fn auto() -> ApprovalShape {
+    ApprovalShape::Auto
+}
+
+/// `steered()`: ask the caller while another person steered the turn.
+pub fn steered() -> ApprovalShape {
+    ApprovalShape::Steered
+}
+
+/// Maximum argument bytes `auto()` sends to the classifier; larger
+/// calls are incomplete input and ask a person (eve's 64 KiB cap).
+pub const AUTO_MAX_INPUT_BYTES: usize = 64 * 1024;
+
+/// What a decision classifier returns for one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoVerdict {
+    Clear,
+    Caution,
+}
+
+/// The exact call handed to the classifier: tool name plus validated
+/// argument bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct ClassifierRequest<'a> {
+    pub tool: &'a str,
+    pub input: &'a [u8],
+}
+
+/// The decision-model seam behind `auto()`. A host may inject one
+/// through [`ApprovalGate::set_classifier`]; wisp ships no decision
+/// model, so an absent classifier is a failed review (ask, never
+/// silently allow). Any `Err` is treated the same way.
+pub trait AutoClassifier: std::fmt::Debug {
+    fn classify(&mut self, request: &ClassifierRequest<'_>) -> Result<AutoVerdict, String>;
+}
+
+/// Deterministic conformance fixture for the classifier seam. Every
+/// verdict is consumed in order; an exhausted script errors (which the
+/// gate treats as a failed review). `seen` records the calls the
+/// classifier was given so tests can pin what crossed the seam.
+#[derive(Debug, Default)]
+pub struct ScriptedClassifier {
+    verdicts: VecDeque<Result<AutoVerdict, String>>,
+    seen: Vec<(String, Vec<u8>)>,
+}
+
+impl ScriptedClassifier {
+    pub fn new(verdicts: Vec<Result<AutoVerdict, String>>) -> Self {
+        Self {
+            verdicts: verdicts.into_iter().collect(),
+            seen: Vec::new(),
+        }
+    }
+
+    pub fn clear() -> Self {
+        Self::new(vec![Ok(AutoVerdict::Clear)])
+    }
+
+    pub fn caution() -> Self {
+        Self::new(vec![Ok(AutoVerdict::Caution)])
+    }
+
+    pub fn error(reason: &str) -> Self {
+        Self::new(vec![Err(reason.to_string())])
+    }
+
+    pub fn seen(&self) -> &[(String, Vec<u8>)] {
+        &self.seen
+    }
+}
+
+impl AutoClassifier for ScriptedClassifier {
+    fn classify(&mut self, request: &ClassifierRequest<'_>) -> Result<AutoVerdict, String> {
+        self.seen
+            .push((request.tool.to_string(), request.input.to_vec()));
+        match self.verdicts.pop_front() {
+            Some(verdict) => verdict,
+            None => Err("scripted classifier has no verdict left".to_string()),
+        }
+    }
 }
 
 /// Why a tool name is destructive (EVE-85): the policy UX classes
@@ -390,6 +542,13 @@ pub struct ApprovalPolicy {
     /// past an owner Allow pin. Default false keeps the substrate's
     /// per-tool-both-directions oracle intact.
     pub danger_outranks_owner_allow: bool,
+    /// Agent-wide approval shape (eve's `approval` in `agent.ts`).
+    /// Defaults to `never()`. Composes stricter with the tool's own
+    /// shape and the base rule — a shape adds a gate, never removes one.
+    pub default_shape: ApprovalShape,
+    /// Per-tool approval shapes (eve's tool-level `approval`).
+    /// Undeclared tools are `never()`.
+    pub tool_shapes: BTreeMap<String, ApprovalShape>,
 }
 
 impl ApprovalPolicy {
@@ -399,6 +558,8 @@ impl ApprovalPolicy {
             per_tool: BTreeMap::new(),
             destructive_gate: false,
             danger_outranks_owner_allow: false,
+            default_shape: ApprovalShape::Never,
+            tool_shapes: BTreeMap::new(),
         }
     }
 
@@ -422,6 +583,26 @@ impl ApprovalPolicy {
     pub fn with_danger_outranks_owner_allow(mut self, on: bool) -> Self {
         self.danger_outranks_owner_allow = on;
         self
+    }
+
+    /// Sets the agent-wide approval shape (eve's `agent.ts` approval).
+    pub fn with_default_shape(mut self, shape: ApprovalShape) -> Self {
+        self.default_shape = shape;
+        self
+    }
+
+    /// Declares one tool's own approval shape.
+    pub fn with_shape(mut self, tool: String, shape: ApprovalShape) -> Self {
+        self.tool_shapes.insert(tool, shape);
+        self
+    }
+
+    /// The tool's declared approval shape, or `never()` when omitted.
+    pub fn tool_shape(&self, tool: &str) -> ApprovalShape {
+        self.tool_shapes
+            .get(tool)
+            .copied()
+            .unwrap_or(ApprovalShape::Never)
     }
 
     /// Resolves the rule for one tool: explicit per-tool overrides
@@ -487,6 +668,13 @@ pub trait Approver: std::fmt::Debug {
     fn remember_approval(&self) -> bool {
         true
     }
+
+    /// Whether this approver is the running turn's caller. Only the
+    /// caller can approve a `steered()`-triggered prompt; an answer
+    /// arriving through a supervisor surface is not the caller.
+    fn is_caller(&self) -> bool {
+        true
+    }
 }
 
 /// How one `check` settled. Denials name their cause; grants name
@@ -499,6 +687,7 @@ pub enum ApprovalDecision {
     DeniedByPolicy,
     DeniedByHardDeny,
     DeniedByAsk,
+    DeniedBySteered,
     DeniedHookFailed,
     DeniedHeadless,
     SchemaRejected,
@@ -602,7 +791,39 @@ pub struct ApprovalGate {
     session_approved: BTreeSet<String>,
     log: Vec<ApprovalRecord>,
     approver: Option<Box<dyn Approver>>,
+    /// Decision-model seam for `auto()`. `None` is a failed review:
+    /// `auto()` asks (and headless denies), never silently allows.
+    classifier: Option<Box<dyn AutoClassifier>>,
+    /// Who else joined the running turn (steer-inbox delivery tokens).
+    /// Empty means the caller is the only voice; a non-empty list sets
+    /// `steered()`'s trigger.
+    steered_by: Vec<String>,
+    /// One cached classifier verdict shared between the host's peek
+    /// (`needs_prompt`) and the dispatched `check` of the same call,
+    /// so `auto()` classifies the exact call once, not twice. Cleared
+    /// when `check` completes (or a different call is peeked).
+    auto_cache: Option<(String, Vec<u8>, Result<AutoVerdict, String>)>,
     next_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskSource {
+    /// The base policy rule (`PolicyRule::Ask` / `always()`).
+    Policy,
+    Always,
+    Once,
+    Auto,
+    Steered,
+}
+
+#[derive(Debug, Clone)]
+struct Evaluation {
+    base: PolicyRule,
+    asks: Vec<AskSource>,
+    auto_clear: bool,
+    auto_detail: Option<String>,
+    once_remember: bool,
+    caller_only: bool,
 }
 
 impl ApprovalGate {
@@ -615,6 +836,9 @@ impl ApprovalGate {
             session_approved: BTreeSet::new(),
             log: Vec::new(),
             approver: None,
+            classifier: None,
+            steered_by: Vec::new(),
+            auto_cache: None,
             next_seq: 1,
         }
     }
@@ -636,11 +860,62 @@ impl ApprovalGate {
         self.approver = None;
     }
 
-    /// Resolves one call: unknown tool → schema → policy → (session |
-    /// approver). Every path appends exactly one audit record and
+    /// Installs the decision-model seam behind `auto()`. Replacing it
+    /// keeps prior session approvals; an absent classifier makes every
+    /// `auto()` evaluation ask.
+    pub fn set_classifier(&mut self, classifier: Box<dyn AutoClassifier>) {
+        self.classifier = Some(classifier);
+        self.auto_cache = None;
+    }
+
+    pub fn clear_classifier(&mut self) {
+        self.classifier = None;
+        self.auto_cache = None;
+    }
+
+    /// Sets the list of other people's messages that joined the running
+    /// turn (wisp's surface-provenance `steeredBy`). Empty clears it.
+    pub fn set_steered_by(&mut self, tokens: Vec<String>) {
+        self.steered_by = tokens;
+    }
+
+    /// Records one other-person steer joining the running turn.
+    pub fn mark_steered(&mut self, token: String) {
+        if !self.steered_by.iter().any(|existing| existing == &token) {
+            self.steered_by.push(token);
+        }
+    }
+
+    /// Clears `steeredBy`: the caller sent a message or approved a call.
+    pub fn clear_steered(&mut self) {
+        self.steered_by.clear();
+    }
+
+    pub fn steered_by(&self) -> &[String] {
+        &self.steered_by
+    }
+
+    pub fn set_tool_shape(&mut self, tool: &str, shape: ApprovalShape) {
+        self.policy.tool_shapes.insert(tool.to_string(), shape);
+    }
+
+    pub fn set_default_shape(&mut self, shape: ApprovalShape) {
+        self.policy.default_shape = shape;
+    }
+
+    /// Resolves one call: unknown tool → schema → hard deny →
+    /// allowlist → base policy rule → approval shapes (with the
+    /// session grant / `once()` memory and the classifier seam) →
+    /// approver. Every path appends exactly one audit record and
     /// grants only through the three allow decisions; all denials are
     /// `Err` and must prevent dispatch.
     pub fn check(&mut self, tool: &str, args: &[u8]) -> Result<ApprovalGrant, ApprovalError> {
+        let outcome = self.check_inner(tool, args);
+        self.auto_cache = None;
+        outcome
+    }
+
+    fn check_inner(&mut self, tool: &str, args: &[u8]) -> Result<ApprovalGrant, ApprovalError> {
         // The scope every record of this check carries: the arguments
         // the decision was about. Computed once, here, so all the
         // records of one check agree on what was being approved.
@@ -700,46 +975,54 @@ impl ApprovalGate {
                 reason: reason.to_string(),
             });
         }
-        match self.policy.rule_for(tool) {
-            PolicyRule::Allow => {
-                self.record(
-                    tool,
-                    Some(&plugin),
-                    ApprovalDecision::AllowedByPolicy,
-                    "policy allow",
-                    &scope,
-                );
-                Ok(ApprovalGrant {
-                    tool: tool.to_string(),
-                    plugin,
-                })
-            }
-            PolicyRule::Deny => {
-                self.record(
-                    tool,
-                    Some(&plugin),
-                    ApprovalDecision::DeniedByPolicy,
-                    "policy deny",
-                    &scope,
-                );
-                Err(ApprovalError::Denied {
-                    tool: tool.to_string(),
-                    decision: ApprovalDecision::DeniedByPolicy,
-                    reason: "policy denies this tool".to_string(),
-                })
-            }
-            PolicyRule::Ask => self.check_ask(tool, &plugin, args, &scope),
+        let evaluation = self.evaluate(tool, args);
+        if evaluation.base == PolicyRule::Deny {
+            self.record(
+                tool,
+                Some(&plugin),
+                ApprovalDecision::DeniedByPolicy,
+                "policy deny",
+                &scope,
+            );
+            return Err(ApprovalError::Denied {
+                tool: tool.to_string(),
+                decision: ApprovalDecision::DeniedByPolicy,
+                reason: "policy denies this tool".to_string(),
+            });
         }
+        if evaluation.asks.is_empty() {
+            let detail = if evaluation.auto_clear {
+                evaluation
+                    .auto_detail
+                    .as_deref()
+                    .unwrap_or("auto classifier clear")
+            } else {
+                "policy allow"
+            };
+            self.record(
+                tool,
+                Some(&plugin),
+                ApprovalDecision::AllowedByPolicy,
+                detail,
+                &scope,
+            );
+            return Ok(ApprovalGrant {
+                tool: tool.to_string(),
+                plugin,
+            });
+        }
+        self.resolve_ask(tool, &plugin, args, &scope, &evaluation)
     }
 
-    fn check_ask(
+    fn resolve_ask(
         &mut self,
         tool: &str,
         plugin: &PluginId,
         args: &[u8],
         scope: &str,
+        evaluation: &Evaluation,
     ) -> Result<ApprovalGrant, ApprovalError> {
-        if self.session_approved.contains(tool) {
+        if self.session_grant_applies(tool, &evaluation.asks) {
             self.record(
                 tool,
                 Some(plugin),
@@ -753,6 +1036,20 @@ impl ApprovalGate {
             });
         }
         let Some(approver) = self.approver.as_mut() else {
+            if evaluation.caller_only {
+                self.record(
+                    tool,
+                    Some(plugin),
+                    ApprovalDecision::DeniedBySteered,
+                    "steered call has no caller to approve",
+                    scope,
+                );
+                return Err(ApprovalError::Denied {
+                    tool: tool.to_string(),
+                    decision: ApprovalDecision::DeniedBySteered,
+                    reason: "steered call has no signed-in caller (headless): denied".to_string(),
+                });
+            }
             self.record(
                 tool,
                 Some(plugin),
@@ -766,11 +1063,45 @@ impl ApprovalGate {
                 reason: "ask-ruled tool with no approver (headless): denied".to_string(),
             });
         };
+        if evaluation.caller_only && !approver.is_caller() {
+            self.record(
+                tool,
+                Some(plugin),
+                ApprovalDecision::DeniedBySteered,
+                "only the turn's caller can approve while steered",
+                scope,
+            );
+            return Err(ApprovalError::Denied {
+                tool: tool.to_string(),
+                decision: ApprovalDecision::DeniedBySteered,
+                reason: "only the turn's caller can approve while steered".to_string(),
+            });
+        }
+        let caller_approver = approver.is_caller();
         let request = ApprovalRequest { tool, plugin, args };
         match approver.decide(&request) {
             Ok(true) => {
-                let detail = if approver.remember_approval() {
+                let plain_ask_dominates = evaluation
+                    .asks
+                    .iter()
+                    .any(|source| matches!(source, AskSource::Always | AskSource::Auto | AskSource::Steered));
+                let remember = if evaluation.once_remember {
+                    true
+                } else if plain_ask_dominates || evaluation.asks.len() > 1 {
+                    false
+                } else {
+                    approver.remember_approval()
+                };
+                if remember {
                     self.session_approved.insert(tool.to_string());
+                }
+                if caller_approver {
+                    // The caller approving any call clears the other-
+                    // person steer list; a supervisor answer (or a
+                    // denial) leaves it set.
+                    self.steered_by.clear();
+                }
+                let detail = if remember {
                     "approver allowed"
                 } else {
                     "approver allowed this call"
@@ -788,6 +1119,13 @@ impl ApprovalGate {
                 })
             }
             Ok(false) => {
+                if evaluation
+                    .asks
+                    .iter()
+                    .any(|source| *source == AskSource::Once)
+                {
+                    self.session_approved.remove(tool);
+                }
                 self.record(
                     tool,
                     Some(plugin),
@@ -817,6 +1155,129 @@ impl ApprovalGate {
                 })
             }
         }
+    }
+
+    /// Full resolution without recording or admitting anything: the
+    /// host asks this before deciding whether to park a call for a
+    /// person. Classifier evaluation is cached for the matching
+    /// `check`. `caller_present` is false on a surface with no
+    /// interactive caller (a headless run): a `steered()` trigger
+    /// denies at dispatch instead of asking.
+    pub fn needs_prompt(&mut self, tool: &str, args: &[u8], caller_present: bool) -> bool {
+        if self.hard_denied.contains(tool) || self.outside_tool_allowlist(tool) {
+            return false;
+        }
+        let Some(entry) = self.catalog.get(tool) else {
+            return false;
+        };
+        if validate_args(entry, args).is_err() {
+            return false;
+        }
+        let evaluation = self.evaluate(tool, args);
+        if evaluation.base == PolicyRule::Deny || evaluation.asks.is_empty() {
+            return false;
+        }
+        if self.session_grant_applies(tool, &evaluation.asks) {
+            return false;
+        }
+        if evaluation.caller_only && !caller_present {
+            return false;
+        }
+        true
+    }
+
+    fn evaluate(&mut self, tool: &str, args: &[u8]) -> Evaluation {
+        let base = self.policy.rule_for(tool);
+        if base == PolicyRule::Deny {
+            return Evaluation {
+                base,
+                asks: Vec::new(),
+                auto_clear: false,
+                auto_detail: None,
+                once_remember: false,
+                caller_only: false,
+            };
+        }
+        let mut asks = Vec::new();
+        if base == PolicyRule::Ask {
+            asks.push(AskSource::Policy);
+        }
+        let tool_shape = self.policy.tool_shape(tool);
+        let default_shape = self.policy.default_shape;
+        let mut auto_clear = false;
+        let mut auto_detail = None;
+        for shape in [tool_shape, default_shape] {
+            match shape {
+                ApprovalShape::Never => {}
+                ApprovalShape::Always => asks.push(AskSource::Always),
+                ApprovalShape::Once => asks.push(AskSource::Once),
+                ApprovalShape::Auto => {}
+                ApprovalShape::Steered => {
+                    if !self.steered_by.is_empty() && !asks.contains(&AskSource::Steered) {
+                        asks.push(AskSource::Steered);
+                    }
+                }
+            }
+        }
+        if tool_shape == ApprovalShape::Auto || default_shape == ApprovalShape::Auto {
+            match self.classify_cached(tool, args) {
+                Ok(AutoVerdict::Clear) => {
+                    auto_clear = true;
+                    auto_detail = Some("auto classifier clear".to_string());
+                }
+                Ok(AutoVerdict::Caution) => {
+                    asks.push(AskSource::Auto);
+                    auto_detail = Some("auto classifier caution".to_string());
+                }
+                Err(reason) => {
+                    asks.push(AskSource::Auto);
+                    auto_detail = Some(format!("auto classifier unavailable: {reason}"));
+                }
+            }
+        }
+        let once_remember = !asks.is_empty() && asks.iter().all(|source| *source == AskSource::Once);
+        let caller_only = asks.contains(&AskSource::Steered);
+        Evaluation {
+            base,
+            asks,
+            auto_clear,
+            auto_detail,
+            once_remember,
+            caller_only,
+        }
+    }
+
+    fn classify_cached(&mut self, tool: &str, args: &[u8]) -> Result<AutoVerdict, String> {
+        if let Some((cached_tool, cached_args, verdict)) = &self.auto_cache {
+            if cached_tool == tool && cached_args.as_slice() == args {
+                return verdict.clone();
+            }
+        }
+        let verdict = if args.len() > AUTO_MAX_INPUT_BYTES {
+            Err(format!(
+                "input is {} bytes, over the {AUTO_MAX_INPUT_BYTES}-byte cap",
+                args.len()
+            ))
+        } else if let Some(classifier) = self.classifier.as_mut() {
+            classifier.classify(&ClassifierRequest { tool, input: args })
+        } else {
+            Err("no decision classifier configured".to_string())
+        };
+        self.auto_cache = Some((tool.to_string(), args.to_vec(), verdict.clone()));
+        verdict
+    }
+
+    fn session_grant_applies(&self, tool: &str, asks: &[AskSource]) -> bool {
+        if !self.session_approved.contains(tool) {
+            return false;
+        }
+        if asks.iter().all(|source| *source == AskSource::Once) {
+            return true;
+        }
+        // Legacy/base Ask honors a restored grant; a plain Ask next to
+        // any other asking source dominates once() memory and asks
+        // every call, as eve specifies.
+        asks.len() == 1 && asks[0] == AskSource::Policy
     }
 
     fn record(

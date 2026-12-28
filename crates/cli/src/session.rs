@@ -7,7 +7,8 @@
 //! `/` dispatch to slash commands; anything else submits a turn.
 
 use crate::authority::{
-    chat_catalog_with, is_destructive_tool_name, provider_tools, workspace_sandbox_verdict, OneShot,
+    chat_catalog_with_builtins, is_destructive_tool_name, provider_tools,
+    workspace_sandbox_verdict, OneShot,
 };
 use crate::context::{load_project_docs, ProjectDoc};
 use crate::loadout::{self, ActiveLoadout, LoadoutName, LoadoutStatus, SharedProviders};
@@ -79,6 +80,23 @@ impl looplib::Provider for QueueProvider {
 pub(crate) const SHELL_TOOL: &str = "tool/shell";
 pub(crate) const SEARCH_TOOL: &str = "tool/search";
 const DEFAULT_TOOL_POLICY: PolicyRule = PolicyRule::Allow;
+
+/// Optional built-ins enabled by the user config (`tools.builtins`).
+/// Copied into every loop open so a reopen keeps the same catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct BuiltinFlags {
+    pub(crate) diagnostics: bool,
+    pub(crate) ask_question: bool,
+}
+
+impl BuiltinFlags {
+    fn from_setting(setting: &crate::diagnostics::BuiltinSetting) -> Self {
+        Self {
+            diagnostics: setting.diagnostics,
+            ask_question: setting.ask_question,
+        }
+    }
+}
 /// File edits proposed through `/edit`, dispatched through the
 /// same gate: the Ask prompt shows the unified diff, the grant
 /// journals it as the call output.
@@ -511,7 +529,7 @@ pub(crate) struct ChatExecutor {
     /// Empty is the off state: admission falls through to the
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
-    diagnostics_enabled: bool,
+    builtins: BuiltinFlags,
     /// Tool stubs from the session server's `WISP_SESSION_STUBS` launch
     /// seam: an admitted call naming a stubbed tool returns the stub
     /// output verbatim and never reaches a dispatch arm.
@@ -842,7 +860,7 @@ impl ChatExecutor {
             crate::repo::search_text(&sandbox.root, query, MAX_TOOL_RESULT_BYTES - 256, &mut stop)
                 .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
         } else if name == crate::diagnostics::DIAGNOSTICS_TOOL {
-            if !self.diagnostics_enabled {
+            if !self.builtins.diagnostics {
                 return Err(looplib::ToolError::Unavailable(
                     "optional built-in diagnostics is not enabled in the user config (tools.builtins)",
                 ));
@@ -3339,6 +3357,7 @@ impl ChatSession {
     fn begin_turn(&mut self) {
         self.turn_cancel.reset();
         self.agent_loop.reset_cancel();
+        self.agent_loop.clear_approval_steered();
         self.turn_provider_failure = None;
     }
 
@@ -3978,6 +3997,9 @@ impl ChatSession {
             self.view.push_user(text);
         }
         if count > 0 {
+            // The caller spoke: messages that arrived from others
+            // before this point are no longer steering this turn.
+            self.agent_loop.clear_approval_steered();
             self.view.push_system(&format!(
                 "steered into the running turn: {count} message{} — {excerpt}",
                 if count == 1 { "" } else { "s" },
@@ -4001,6 +4023,9 @@ impl ChatSession {
                 self.view.show_error("steering message not journaled");
                 continue;
             }
+            // Someone other than the turn's caller joined this turn:
+            // steered() now asks the caller before a gated call runs.
+            self.agent_loop.mark_approval_steered(message.token.clone());
             if let Some(chain) = self.followup.as_mut() {
                 chain.history.push(provider::ChatMessage {
                     role: provider::ChatRole::User,
@@ -4792,6 +4817,19 @@ pub(crate) struct ChatSession {
     /// host denies plus names added by user/project config; the set is
     /// carried across every loop reopen.
     hard_deny_tools: BTreeSet<String>,
+    /// User-layer approval shapes (`policy.approval`,
+    /// `policy.approval.<tool>`), reapplied on every loop open and
+    /// policy change like the hard denies.
+    approval_shapes: config::ApprovalShapes,
+    /// Whether the current surface is the local caller (interactive
+    /// stdin/TUI) or a headless/wait surface with no caller. A
+    /// `steered()` trigger on a no-caller surface denies instead of
+    /// asking.
+    caller_present: bool,
+    /// True while the session is applying an answer that came from a
+    /// supervisor surface (the UI answer file), not the local caller.
+    /// Seeds the gate's `OneShot` with `is_caller() == false`.
+    answer_from_supervisor: bool,
     /// Hook subscriptions from the user config, in chain order,
     /// carried across every loop reopen like the hard denies. Empty
     /// is the normal off state: the executor's dispatch arms run
@@ -4833,7 +4871,7 @@ pub(crate) struct ChatSession {
     /// Executable coding profile selected at session startup.
     loadout_status: LoadoutStatus,
     /// Optional built-ins enabled by the user config for this session.
-    diagnostics_enabled: bool,
+    builtins: BuiltinFlags,
     /// Display name for the session, set by `/name` (a follow-up
     /// item). Lives on the session object only for now — persistence
     /// ships with `/name` itself, so a fresh process starts with an
@@ -4984,12 +5022,27 @@ impl ChatSession {
     /// Open a session for the line-oriented prompt loop.
     pub(crate) fn open(root: &Path, live: Option<LiveProvider>) -> Result<Self, String> {
         let (hard_deny_tools, policy_notice) = crate::authority::read_hard_deny_tools()?;
-        Self::open_with_policy(root, live, hard_deny_tools, policy_notice)
+        let (approval_shapes, shape_notice) = crate::authority::read_approval_shapes()?;
+        let policy_notice = match (policy_notice, shape_notice) {
+            (Some(mut first), Some(second)) => {
+                first.push(' ');
+                first.push_str(&second);
+                Some(first)
+            }
+            (first, second) => first.or(second),
+        };
+        Self::open_with_policy(root, live, hard_deny_tools, policy_notice, approval_shapes)
     }
 
     #[cfg(test)]
     fn open_without_hard_denies(root: &Path, live: Option<LiveProvider>) -> Result<Self, String> {
-        Self::open_with_policy(root, live, BTreeSet::new(), None)
+        Self::open_with_policy(
+            root,
+            live,
+            BTreeSet::new(),
+            None,
+            config::ApprovalShapes::default(),
+        )
     }
 
     fn open_with_policy(
@@ -4997,6 +5050,7 @@ impl ChatSession {
         live: Option<LiveProvider>,
         hard_deny_tools: BTreeSet<String>,
         policy_notice: Option<String>,
+        approval_shapes: config::ApprovalShapes,
     ) -> Result<Self, String> {
         // A hard kill leaves the CLI's own scratch trees behind, and the
         // quota walk charges the staged copy of the journal as journal
@@ -5084,11 +5138,8 @@ impl ChatSession {
             let _ = crate::memory_slots::attach_receipts(&mut memory_rt, root, &session_id);
         }
         let memory_runtime: crate::memory_slots::SharedMemory = Rc::new(RefCell::new(memory_rt));
-        let mut tool_catalog = if builtin_setting.diagnostics {
-            chat_catalog_with(true)
-        } else {
-            crate::authority::chat_catalog()
-        }
+        let builtins = BuiltinFlags::from_setting(&builtin_setting);
+        let mut tool_catalog = chat_catalog_with_builtins(builtins.diagnostics, builtins.ask_question)
         .merge(
             &active_loadout
                 .as_ref()
@@ -5160,7 +5211,7 @@ impl ChatSession {
             &mcp,
             &share,
             &live_handle,
-            builtin_setting.diagnostics,
+            builtins,
             &memory_runtime,
         )?;
         let recovery_notice = agent_loop.recovery_notice();
@@ -5248,6 +5299,9 @@ impl ChatSession {
             goals,
             policy_rule: DEFAULT_TOOL_POLICY,
             hard_deny_tools,
+            approval_shapes,
+            caller_present: true,
+            answer_from_supervisor: false,
             hooks,
             keybindings,
             trust: None,
@@ -5259,7 +5313,7 @@ impl ChatSession {
             memory: Err("project memory has not been opened".to_string()),
             memory_runtime,
             loadout_status,
-            diagnostics_enabled: builtin_setting.diagnostics,
+            builtins,
             name: String::new(),
             usage: SessionUsage::default(),
             spend_limit: None,
@@ -5292,6 +5346,7 @@ impl ChatSession {
             #[cfg(test)]
             restore_fallback_failures: 0,
         };
+        session.apply_approval_shapes();
         if let Some(notice) = policy_notice {
             session.view.push_system(&notice);
         }
@@ -5800,7 +5855,22 @@ impl ChatSession {
     fn apply_policy_rule(&mut self, rule: PolicyRule) {
         self.agent_loop.set_approval_default(rule);
         self.policy_rule = rule;
+        self.apply_approval_shapes();
         self.sync_agent_profile();
+    }
+
+    /// Reapplies the user-layer approval shapes to the live gate. A
+    /// fresh or reopened loop starts bare, so every path that installs
+    /// a loop calls this (through `apply_policy_rule` or at open).
+    fn apply_approval_shapes(&mut self) {
+        self.agent_loop.set_approval_default_shape(
+            self.approval_shapes
+                .default
+                .unwrap_or(pluginapi::approval::ApprovalShape::Never),
+        );
+        for (tool, shape) in &self.approval_shapes.tools {
+            self.agent_loop.set_approval_tool_shape(tool, *shape);
+        }
     }
 
     fn select_agent(&mut self, agent: Option<crate::agents::AgentDef>) {
@@ -6446,6 +6516,17 @@ impl ChatSession {
     }
 
     fn exec_turn_inner(&mut self, text: &str, wait_ui_secs: Option<u64>) -> Result<String, String> {
+        self.caller_present = false;
+        let result = self.exec_turn_inner_body(text, wait_ui_secs);
+        self.caller_present = true;
+        result
+    }
+
+    fn exec_turn_inner_body(
+        &mut self,
+        text: &str,
+        wait_ui_secs: Option<u64>,
+    ) -> Result<String, String> {
         let mut draw = |_: &ChatView| {};
         self.begin_turn();
         if self.turn_cancel.is_cancelled() {
@@ -6527,11 +6608,13 @@ impl ChatSession {
                     }
                 };
                 let mut pump = NullPump;
+                self.answer_from_supervisor = true;
                 self.handle_input_with_pump(
                     InputKey::Char(if allowed { 'y' } else { 'n' }),
                     &mut draw,
                     &mut pump,
                 );
+                self.answer_from_supervisor = false;
             }
         } else if self.pending_tool.is_some() {
             // Nothing headless can answer the prompt, so the parked
@@ -7098,7 +7181,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
-        diagnostics: bool,
+        builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         Self::open_loop_direct(
@@ -7118,7 +7201,7 @@ impl ChatSession {
             mcp,
             share,
             live_handle,
-            diagnostics,
+            builtins,
             memory,
         )
     }
@@ -7168,7 +7251,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.diagnostics_enabled,
+            self.builtins,
             &self.memory_runtime,
         )
     }
@@ -7205,7 +7288,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.diagnostics_enabled,
+            self.builtins,
             &self.memory_runtime,
         );
         let parked = match parked {
@@ -7282,7 +7365,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
-        diagnostics: bool,
+        builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         let start = std::time::Instant::now();
@@ -7323,7 +7406,7 @@ impl ChatSession {
                 mcp,
                 share,
                 live_handle,
-                diagnostics,
+                builtins,
                 memory,
             ) {
                 Ok(loop_) => return Ok(loop_),
@@ -7365,7 +7448,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.diagnostics_enabled,
+            self.builtins,
             &self.memory_runtime,
         )
     }
@@ -7524,7 +7607,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.diagnostics_enabled,
+            self.builtins,
             &self.memory_runtime,
         ) {
             Ok(loop_) => Ok((root, loop_, queue)),
@@ -7553,7 +7636,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
-        diagnostics: bool,
+        builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         use corelib::segments::AdmissionConfig;
@@ -7615,7 +7698,7 @@ impl ChatSession {
             corelib::quota::QuotaConfig {
                 budget_bytes: 1 << 26,
             },
-            chat_catalog_with(diagnostics)
+            chat_catalog_with_builtins(builtins.diagnostics, builtins.ask_question)
                 .merge(&loadout_catalog)
                 .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
                 .merge(&mcp_catalog)
@@ -7653,7 +7736,7 @@ impl ChatSession {
                 mcp: Rc::clone(mcp),
                 share: Rc::clone(share),
                 hooks: hooks.to_vec(),
-                diagnostics_enabled: diagnostics,
+                builtins,
                 stubs,
             },
             QueueProvider {
@@ -9676,15 +9759,15 @@ impl ChatSession {
             return false;
         }
         let detail = model_call_detail(&plan.args);
-        // Every catalogued tool follows the same approval policy, including
-        // contributed tools whose side effects the host cannot classify.
-        let policy_asks = matches!(self.agent_loop.approval_rule(&plan.name), PolicyRule::Ask);
-        let needs_prompt = policy_asks
-            && !self
-                .agent_loop
-                .session_approvals()
-                .iter()
-                .any(|tool| tool == &plan.name);
+        // Every catalogued tool follows the same approval resolution,
+        // including contributed tools whose side effects the host
+        // cannot classify: base rule + approval shapes + session
+        // grants + the classifier seam, without recording anything.
+        let needs_prompt = self.agent_loop.approval_needs_prompt(
+            &plan.name,
+            &plan.args,
+            self.caller_present,
+        );
         if needs_prompt {
             self.update_status("tool", "awaiting-approval");
             // An edit proposal opens in the diff overlay beside the
@@ -9966,7 +10049,6 @@ impl ChatSession {
         draw: &mut dyn FnMut(&ChatView),
         pump: &mut dyn TurnPump,
     ) {
-        use pluginapi::approval::PolicyRule;
         // Sandbox first: refusal precedes approval, so a denied
         // call never prompts and never writes an audit row — the
         // same fail-before-billing as mention refusals.
@@ -9974,12 +10056,9 @@ impl ChatSession {
             self.view.show_error(&reason);
             return;
         }
-        let needs_prompt = matches!(self.agent_loop.approval_rule(name), PolicyRule::Ask)
-            && !self
-                .agent_loop
-                .session_approvals()
-                .iter()
-                .any(|tool| tool == name);
+        let needs_prompt =
+            self.agent_loop
+                .approval_needs_prompt(name, &args, self.caller_present);
         if needs_prompt {
             // Never replace a live prompt: the queued plan behind it would
             // be dropped with nothing journaled, and the caller that queued
@@ -10042,11 +10121,15 @@ impl ChatSession {
                     let first_line = self.view.lines().len();
                     let first_call = self.calls.borrow().len();
                     dispatch_start = Some((first_line, first_call));
-                    self.agent_loop.set_approver(Box::new(OneShot::new(
+                    let mut approver = OneShot::new(
                         pending.name.clone(),
                         pending.args.clone(),
                         Some(allowed),
-                    )));
+                    );
+                    if self.answer_from_supervisor {
+                        approver = approver.supervised();
+                    }
+                    self.agent_loop.set_approver(Box::new(approver));
                     let committed = if let Some(id) = pending.id.as_deref() {
                         if pending.model_origin {
                             self.dispatch_model_plan(id, &pending.name, &pending.args, draw, pump)
@@ -12678,7 +12761,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.diagnostics_enabled,
+            self.builtins,
             &self.memory_runtime,
         ) {
             Ok(fresh) => fresh,
@@ -16500,7 +16583,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.diagnostics_enabled,
+            self.builtins,
             &self.memory_runtime,
         );
         let parked = match parked {
@@ -16808,7 +16891,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.diagnostics_enabled,
+            self.builtins,
             &self.memory_runtime,
         ) {
             Ok(fresh) => fresh,
@@ -34524,7 +34607,7 @@ pub(crate) mod tests {
             mcp: Rc::new(RefCell::new(BTreeMap::new())),
             share: Rc::new(RefCell::new(BTreeMap::new())),
             hooks: Vec::new(),
-            diagnostics_enabled: false,
+            builtins: BuiltinFlags::default(),
             stubs: Vec::new(),
         };
         let ctx = looplib::ExecutorCtx::for_tests();

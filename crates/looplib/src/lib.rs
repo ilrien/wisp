@@ -25,7 +25,8 @@ use corelib::{
     SessionId,
 };
 use pluginapi::approval::{
-    ApprovalGate, ApprovalPolicy, ApprovalRecord, Approver, PolicyRule, ToolCatalog,
+    ApprovalGate, ApprovalPolicy, ApprovalRecord, ApprovalShape, Approver, AutoClassifier,
+    PolicyRule, ToolCatalog,
 };
 
 /// Journal/wire schema tag for turn-boundary markers.
@@ -2189,6 +2190,55 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
     /// Revokes all remembered approvals in this session.
     pub fn clear_session_approvals(&mut self) {
         self.gate.clear_session_approvals();
+    }
+
+    /// Sets the agent-wide approval shape (eve's `agent.ts` approval).
+    pub fn set_approval_default_shape(&mut self, shape: ApprovalShape) {
+        self.gate.set_default_shape(shape);
+    }
+
+    /// Declares one tool's own approval shape.
+    pub fn set_approval_tool_shape(&mut self, tool: &str, shape: ApprovalShape) {
+        self.gate.set_tool_shape(tool, shape);
+    }
+
+    /// Installs the decision-model seam behind `auto()`.
+    pub fn set_approval_classifier(&mut self, classifier: Box<dyn AutoClassifier>) {
+        self.gate.set_classifier(classifier);
+    }
+
+    /// Drops the decision-model seam; `auto()` asks from then on.
+    pub fn clear_approval_classifier(&mut self) {
+        self.gate.clear_classifier();
+    }
+
+    /// Sets the other-person steer list (`steeredBy`). Empty clears it.
+    pub fn set_approval_steered_by(&mut self, tokens: Vec<String>) {
+        self.gate.set_steered_by(tokens);
+    }
+
+    /// Records one other-person steer joining the running turn.
+    pub fn mark_approval_steered(&mut self, token: String) {
+        self.gate.mark_steered(token);
+    }
+
+    /// Clears `steeredBy`: the caller spoke or approved a call.
+    pub fn clear_approval_steered(&mut self) {
+        self.gate.clear_steered();
+    }
+
+    pub fn approval_steered_by(&self) -> &[String] {
+        self.gate.steered_by()
+    }
+
+    /// Whether one call needs a person before dispatch: the full
+    /// approval resolution (base rule + shapes + session grants +
+    /// classifier seam) without recording or admitting anything. The
+    /// classifier verdict is cached for the matching dispatch `check`.
+    /// `caller_present` false means a surface with no interactive
+    /// caller, where a `steered()` trigger denies instead of asking.
+    pub fn approval_needs_prompt(&mut self, tool: &str, args: &[u8], caller_present: bool) -> bool {
+        self.gate.needs_prompt(tool, args, caller_present)
     }
 
     /// Drives the provider stream to a terminal event. Each turn ends

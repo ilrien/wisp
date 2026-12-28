@@ -1336,6 +1336,23 @@ fn optional_web_tools_are_opt_in_and_user_layer_only() {
         "the coding loadout still offers its own tools: {}",
         requests[0]
     );
+
+    fixture.set_user_config(
+        "tools.builtins = web_fetch,web_search\npolicy.deny_tools = tool/web_fetch\n",
+    );
+    let (output, requests) = run_schema_probe(&fixture, "deny", "WEB-DENY-PROBE");
+    assert_success("denied web tool schema probe", &output);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        !requests[0].contains("\"name\":\"tool/web_fetch\""),
+        "policy.deny_tools withholds web_fetch: {}",
+        requests[0]
+    );
+    assert!(
+        requests[0].contains("\"name\":\"tool/web_search\""),
+        "policy.deny_tools is tool-scoped and leaves web_search: {}",
+        requests[0]
+    );
 }
 
 #[test]

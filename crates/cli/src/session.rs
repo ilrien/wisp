@@ -42719,9 +42719,20 @@ pub(crate) mod tests {
         let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
         let _project = bare_project(&mut session);
         session.apply_policy_rule(PolicyRule::Allow);
-        // 260_000 streams (under the 256 KiB standard budget) but
-        // the ~3 KiB result pushes the follow-up history over it.
-        let big = "a".repeat(260_000);
+        // Size the prompt against the standard budget after the
+        // advertised tool schemas take their share: round 0 fits, but
+        // the ~3 KiB shell result pushes the follow-up history over it.
+        let tool_bytes: usize = session
+            .tool_defs
+            .iter()
+            .map(|tool| {
+                provider::esc(&tool.name).len()
+                    + provider::esc(&tool.description).len()
+                    + provider::esc(&tool.parameters_json).len()
+            })
+            .sum();
+        let prompt_bytes = crate::turn::context_budget("m1") - tool_bytes - 1500;
+        let big = "a".repeat(prompt_bytes);
         type_line(&mut session, &big);
         server.join().expect("server drains");
         let bodies = bodies.lock().expect("reads");

@@ -17,7 +17,7 @@ use pluginapi::approval::{
 use provider::ChatRole;
 use std::cell::RefCell;
 use std::fs::OpenOptions;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 fn scratch(tag: &str) -> testsupport::scratch::Scratch {
@@ -903,7 +903,6 @@ fn recalled_content_bounds_and_never_becomes_system() {
     assert!(std::str::from_utf8(record.content.as_bytes()).is_ok());
 
     state.borrow_mut().recall_messages = vec![RecallMessage::new("z".repeat(2000))];
-    let mut total = 0usize;
     for turn in 2..12 {
         runtime
             .begin_turn(memory::TurnContext::new(
@@ -914,7 +913,7 @@ fn recalled_content_bounds_and_never_becomes_system() {
                 Some(turn),
             ))
             .expect("starts");
-        total = runtime
+        let total: usize = runtime
             .recalled()
             .iter()
             .map(|record| record.content.len())
@@ -1229,7 +1228,7 @@ fn receipts_journal_roundtrips_and_records_provenance_sequences() {
             assert_eq!(*source_sequence, Some(12));
             assert_eq!(*turn, 1);
             assert_eq!(*messages, 2);
-            assert!(bytes > 0, "captured message bytes recorded");
+            assert!(*bytes > 0, "captured message bytes recorded");
         }
         _ => unreachable!(),
     }

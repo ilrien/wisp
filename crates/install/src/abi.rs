@@ -83,6 +83,7 @@ fn param_kind(name: &str, value: &str) -> Result<ParamKind, InstallError> {
         "integer" => Ok(ParamKind::Integer),
         "number" => Ok(ParamKind::Number),
         "boolean" => Ok(ParamKind::Boolean),
+        "json" => Ok(ParamKind::Json),
         _ => Err(bad(name, format!("unknown parameter kind {value:?}"))),
     }
 }

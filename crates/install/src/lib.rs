@@ -2733,6 +2733,7 @@ fn render_manifest(manifest: &Manifest) -> String {
                 ParamKind::Integer => "integer",
                 ParamKind::Number => "number",
                 ParamKind::Boolean => "boolean",
+                ParamKind::Json => "json",
             }
         }
         out.push_str(",\"abi\":{\"protocol\":");

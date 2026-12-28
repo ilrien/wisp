@@ -18,6 +18,7 @@ mod ask_question;
 mod authority;
 mod branch;
 mod callargs;
+mod catalog_tools;
 mod channel_cli;
 mod channel_host;
 mod channel_http;

@@ -208,6 +208,7 @@ pub(crate) fn chat_catalog_with_builtins(
         }
     }
     let mut names = vec![SHELL_TOOL, EDIT_TOOL, SEARCH_TOOL];
+    names.extend(crate::catalog_tools::CATALOG_TOOL_NAMES);
     if diagnostics {
         names.push(crate::diagnostics::DIAGNOSTICS_TOOL);
     }
@@ -224,7 +225,8 @@ pub(crate) fn chat_catalog_with_builtins(
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
     };
     let mut registry = Registry::new();
-    let id = corelib::PluginId::new("eve-host").expect("static plugin id");
+    let id =
+        corelib::PluginId::new(pluginapi::approval::HOST_TOOL_PLUGIN_ID).expect("static plugin id");
     let staged = registry
         .stage(
             id,
@@ -366,7 +368,9 @@ pub(crate) fn chat_catalog_with_builtins(
             },
         });
     }
-    pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("host catalog builds")
+    descriptors.extend(crate::catalog_tools::host_descriptors());
+    pluginapi::approval::ToolCatalog::build_host(&registry, descriptors)
+        .expect("host catalog builds")
 }
 
 /// Reads the user-layer approval shapes (`policy.approval`,

@@ -528,6 +528,9 @@ pub(crate) struct ChatExecutor {
     edit_receipt: RefCell<Option<crate::recovery::EditReceipt>>,
     sandbox: Rc<RefCell<Sandbox>>,
     memory: crate::memory_slots::SharedMemory,
+    /// Shared catalog snapshot, denied names, and discovered skills
+    /// for the reserved `eve__*` catalog tools.
+    catalog_tools: crate::catalog_tools::SharedCatalogTools,
     loadout_catalog: ToolCatalog,
     loadout: Option<ActiveLoadout>,
     mcp: SharedMcp,
@@ -792,6 +795,11 @@ impl ChatExecutor {
                 | crate::ask_question::ASK_QUESTION_TOOL
                 | crate::web_fetch::WEB_FETCH_TOOL
                 | crate::web_search::WEB_SEARCH_TOOL
+                | crate::catalog_tools::EVE_SEARCH_TOOL
+                | crate::catalog_tools::EVE_TOOL_TOOL
+                | crate::catalog_tools::EVE_SKILL_TOOL
+                | crate::catalog_tools::EVE_TASK_WAIT_TOOL
+                | crate::catalog_tools::EVE_TASK_CANCEL_TOOL
         ) && self.loadout_catalog.get(name).is_none()
         {
             return Err(looplib::ToolError::Unavailable(
@@ -939,6 +947,30 @@ impl ChatExecutor {
                 .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?;
             crate::web_search::record_results(&mut self.web.seen, &output);
             output
+        } else if name == crate::catalog_tools::EVE_TOOL_TOOL {
+            return Err(looplib::ToolError::Failed(
+                b"eve__tool must be resolved by the session before admission; direct dispatch is refused"
+                    .to_vec(),
+            ));
+        } else if name == crate::catalog_tools::EVE_SEARCH_TOOL {
+            crate::catalog_tools::execute_search(&self.catalog_tools, args)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+        } else if name == crate::catalog_tools::EVE_SKILL_TOOL {
+            crate::catalog_tools::execute_skill(&self.catalog_tools, args)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+        } else if name == crate::catalog_tools::EVE_TASK_CANCEL_TOOL {
+            crate::catalog_tools::execute_task_cancel(&self.catalog_tools, args)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+        } else if name == crate::catalog_tools::EVE_TASK_WAIT_TOOL {
+            let mut stop = || {
+                let stopped = live();
+                if stopped {
+                    ctx.cancel();
+                }
+                stopped || ctx.cancelled()
+            };
+            crate::catalog_tools::execute_task_wait(&self.catalog_tools, args, &mut stop)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
         } else if name == SHELL_TOOL {
             match decode_command(args) {
                 Ok(command) => {
@@ -5007,6 +5039,9 @@ pub(crate) struct ChatSession {
     /// labeled user messages, provider tools, capture, receipts. The
     /// legacy `/remember` store above is unchanged and separate.
     memory_runtime: crate::memory_slots::SharedMemory,
+    /// Shared state for the reserved `eve__*` catalog tools and the
+    /// session's discovered skills, shared with the executor.
+    catalog_tools: crate::catalog_tools::SharedCatalogTools,
     /// Executable coding profile selected at session startup.
     loadout_status: LoadoutStatus,
     /// Optional built-ins enabled by the user config for this session.
@@ -5329,6 +5364,9 @@ impl ChatSession {
             let _ = crate::memory_slots::attach_receipts(&mut memory_rt, root, &session_id);
         }
         let memory_runtime: crate::memory_slots::SharedMemory = Rc::new(RefCell::new(memory_rt));
+        let catalog_tools: crate::catalog_tools::SharedCatalogTools = Rc::new(RefCell::new(
+            crate::catalog_tools::CatalogToolsState::new(&project_dir, session_id.as_str()),
+        ));
         let builtins = BuiltinFlags::from_setting(&builtin_setting);
         let (surfaced_tools, surface_notice) = if cfg!(test) {
             (BTreeSet::new(), None)
@@ -5419,6 +5457,7 @@ impl ChatSession {
             &live_handle,
             builtins.clone(),
             &memory_runtime,
+            &catalog_tools,
         )?;
         let recovery_notice = agent_loop.recovery_notice();
         let goals = Some(open_goal_ledger(root)?);
@@ -5520,6 +5559,7 @@ impl ChatSession {
             draft_image: None,
             memory: Err("project memory has not been opened".to_string()),
             memory_runtime,
+            catalog_tools: Rc::clone(&catalog_tools),
             loadout_status,
             builtins,
             name: String::new(),
@@ -5557,6 +5597,7 @@ impl ChatSession {
             restore_fallback_failures: 0,
         };
         session.apply_approval_shapes();
+        session.sync_catalog_tools();
         if let Some(notice) = policy_notice {
             session.view.push_system(&notice);
         }
@@ -6033,6 +6074,35 @@ impl ChatSession {
                 ));
             }
         }
+        self.refresh_catalog_skills(true);
+    }
+
+    /// Discovers the project's skills for `eve__search` / `eve__skill`.
+    /// Non-notifying callers keep open-time trust resolution quiet
+    /// until [`Self::refresh_project_resources`] announces once.
+    fn refresh_catalog_skills(&mut self, notify: bool) {
+        let notice = self
+            .catalog_tools
+            .borrow_mut()
+            .refresh_skills(&self.project_dir, self.trust);
+        if notify {
+            if let Some(notice) = notice {
+                self.view.push_system(&notice);
+            }
+        }
+    }
+
+    /// Submits one trusted host closure to the session's background task
+    /// manager; `eve__task_wait` and `eve__task_cancel` observe it.
+    pub(crate) fn submit_background_task<F>(
+        &mut self,
+        label: &str,
+        work: F,
+    ) -> Result<hooks::TaskId, hooks::TaskError>
+    where
+        F: FnOnce(hooks::TaskContext) -> Result<Vec<u8>, String> + Send + 'static,
+    {
+        self.catalog_tools.borrow_mut().tasks.submit(label, work)
     }
 
     /// Rebuilds the slot runtime against the current root and session,
@@ -6110,6 +6180,22 @@ impl ChatSession {
             &|name: &str| self.agent_loop.approval_rule(name) == PolicyRule::Deny,
             &self.surfaced_tools,
         );
+        self.sync_catalog_tools();
+    }
+
+    /// Refreshes the `eve__*` catalog tools' snapshot of the live catalog
+    /// and the names the session currently denies (hard deny, current
+    /// policy `Deny`, or outside the selected agent's allowlist).
+    fn sync_catalog_tools(&mut self) {
+        let catalog = self.agent_loop.catalog();
+        let denied = catalog
+            .iter()
+            .map(|(name, _)| name.clone())
+            .filter(|name| self.agent_loop.approval_rule(name) == PolicyRule::Deny)
+            .collect();
+        let mut state = self.catalog_tools.borrow_mut();
+        state.catalog = catalog.clone();
+        state.denied = denied;
     }
 
     /// Applies the stored project-trust decision to the loaded docs:
@@ -6127,6 +6213,7 @@ impl ChatSession {
         if self.trust == Some(config::trust::Trust::Never) {
             self.project_docs.retain(|doc| !doc.foreign);
         }
+        self.refresh_catalog_skills(false);
         if let Some(notice) = decision.notice {
             self.view.push_system(&notice);
         }
@@ -7555,6 +7642,7 @@ impl ChatSession {
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
+        catalog_tools: &crate::catalog_tools::SharedCatalogTools,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         Self::open_loop_direct(
             root,
@@ -7575,6 +7663,7 @@ impl ChatSession {
             live_handle,
             builtins,
             memory,
+            catalog_tools,
         )
     }
 
@@ -7625,6 +7714,7 @@ impl ChatSession {
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
+            &self.catalog_tools,
         )
     }
 
@@ -7662,6 +7752,7 @@ impl ChatSession {
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
+            &self.catalog_tools,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -7739,6 +7830,7 @@ impl ChatSession {
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
+        catalog_tools: &crate::catalog_tools::SharedCatalogTools,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         let start = std::time::Instant::now();
         loop {
@@ -7780,6 +7872,7 @@ impl ChatSession {
                 live_handle,
                 builtins.clone(),
                 memory,
+                catalog_tools,
             ) {
                 Ok(loop_) => return Ok(loop_),
                 Err(error)
@@ -7822,6 +7915,7 @@ impl ChatSession {
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
+            &self.catalog_tools,
         )
     }
 
@@ -7981,6 +8075,7 @@ impl ChatSession {
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
+            &self.catalog_tools,
         ) {
             Ok(loop_) => Ok((root, loop_, queue)),
             Err(error) => {
@@ -8010,6 +8105,7 @@ impl ChatSession {
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
+        catalog_tools: &crate::catalog_tools::SharedCatalogTools,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         use corelib::segments::AdmissionConfig;
         // The session a root journals into is the one the first
@@ -8061,6 +8157,25 @@ impl ChatSession {
         // Callers restore an explicit session policy before dispatch.
         let policy = pluginapi::approval::ApprovalPolicy::new(DEFAULT_TOOL_POLICY);
         let stubs = session_stubs()?;
+        let merged_catalog = chat_catalog_with_builtins(
+            builtins.diagnostics,
+            builtins.ask_question,
+            builtins.web_fetch,
+            builtins.web_search,
+        )
+        .merge(&loadout_catalog)
+        .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
+        .merge(&mcp_catalog)
+        .map_err(|error| format!("mcp catalog merge failed: {error}"))?
+        .merge(&share_catalog)
+        .map_err(|error| format!("share catalog merge failed: {error}"))?
+        .merge(&memory_catalog)
+        .map_err(|error| format!("memory catalog merge failed: {error}"))?;
+        {
+            let mut state = catalog_tools.borrow_mut();
+            state.catalog = merged_catalog.clone();
+            state.denied = hard_deny_tools.clone();
+        }
         let mut loop_ = AgentLoop::open(
             &root.join("segments"),
             session_id,
@@ -8071,20 +8186,7 @@ impl ChatSession {
             corelib::quota::QuotaConfig {
                 budget_bytes: 1 << 26,
             },
-            chat_catalog_with_builtins(
-                builtins.diagnostics,
-                builtins.ask_question,
-                builtins.web_fetch,
-                builtins.web_search,
-            )
-            .merge(&loadout_catalog)
-            .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
-            .merge(&mcp_catalog)
-            .map_err(|error| format!("mcp catalog merge failed: {error}"))?
-            .merge(&share_catalog)
-            .map_err(|error| format!("share catalog merge failed: {error}"))?
-            .merge(&memory_catalog)
-            .map_err(|error| format!("memory catalog merge failed: {error}"))?,
+            merged_catalog,
             policy,
             LoopConfig {
                 max_turns: 1024,
@@ -8109,6 +8211,7 @@ impl ChatSession {
                 edit_receipt: RefCell::new(None),
                 sandbox: Rc::clone(sandbox),
                 memory: Rc::clone(memory),
+                catalog_tools: Rc::clone(catalog_tools),
                 loadout_catalog: loadout_catalog.clone(),
                 loadout,
                 mcp: Rc::clone(mcp),
@@ -10172,9 +10275,73 @@ impl ChatSession {
             self.end_chain();
             return true;
         }
-        let Some(plan) = self.pending_model_calls.pop_front() else {
+        let Some(mut plan) = self.pending_model_calls.pop_front() else {
             return true;
         };
+        if plan.name == crate::catalog_tools::EVE_TOOL_TOOL {
+            let route_denied = self
+                .hard_deny_tools
+                .contains(crate::catalog_tools::EVE_TOOL_TOOL)
+                || self.agent_loop.approval_rule(&plan.name) == PolicyRule::Deny;
+            let resolution = if route_denied {
+                let decision = if self
+                    .hard_deny_tools
+                    .contains(crate::catalog_tools::EVE_TOOL_TOOL)
+                {
+                    "DeniedByHardDeny"
+                } else {
+                    "DeniedByPolicy"
+                };
+                Err(format!(
+                    "denied eve__tool ({decision}): catalog tool route is denied"
+                ))
+            } else {
+                match crate::catalog_tools::parse_eve_tool_args(&plan.args) {
+                    Ok((target, input)) => {
+                        let catalog = self.agent_loop.catalog();
+                        if catalog.get(&target).is_some() {
+                            Ok((target, input))
+                        } else {
+                            let state = self.catalog_tools.borrow();
+                            Err(crate::catalog_tools::unknown_tool_message(
+                                &target,
+                                catalog,
+                                &state.denied,
+                                &state.skills,
+                            ))
+                        }
+                    }
+                    Err(reason) => Err(reason),
+                }
+            };
+            match resolution {
+                Ok((target, input)) => {
+                    plan = super::turn::ToolCallPlan {
+                        id: plan.id,
+                        name: target,
+                        args: input,
+                    };
+                }
+                Err(reason) => {
+                    self.view.set_tool_detail(
+                        &plan.name,
+                        ToolStatus::Failed,
+                        &crate::callargs::subject(&plan.name, &plan.args),
+                        &reason,
+                    );
+                    self.update_status("tool", "refused");
+                    self.view.show_error(&reason);
+                    self.push_tool_result(ToolResult {
+                        call_id: plan.id.clone(),
+                        name: plan.name.clone(),
+                        success: false,
+                        output: cap_result_output(&reason),
+                    });
+                    self.process_next_model_call(draw, pump);
+                    return false;
+                }
+            }
+        }
         // Keep sandbox refusal ahead of approval and dispatch for
         // model-originated calls too; the executor repeats the check,
         // but a prompt must never be shown for a call that is already
@@ -13394,6 +13561,7 @@ impl ChatSession {
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
+            &self.catalog_tools,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -17216,6 +17384,7 @@ impl ChatSession {
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
+            &self.catalog_tools,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -17526,6 +17695,7 @@ impl ChatSession {
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
+            &self.catalog_tools,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -35274,6 +35444,7 @@ pub(crate) mod tests {
                 root: dir.to_path_buf(),
             })),
             memory: Rc::new(RefCell::new(memlib::MemoryRuntime::disabled())),
+            catalog_tools: crate::catalog_tools::inert_for_tests(&dir),
             loadout_catalog: ToolCatalog::default(),
             loadout: None,
             mcp: Rc::new(RefCell::new(BTreeMap::new())),

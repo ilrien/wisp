@@ -361,6 +361,13 @@ impl TaskManager {
         self.tasks.len()
     }
 
+    /// Active task ids in generated-id order. Reports are not included.
+    pub fn active_ids(&self) -> Vec<TaskId> {
+        let mut ids: Vec<TaskId> = self.tasks.keys().cloned().collect();
+        ids.sort_by(id_order);
+        ids
+    }
+
     /// Number of historical reports evicted after they had already been
     /// returned to the owner. Pending completion reports are never dropped.
     pub fn dropped_reports(&self) -> u64 {

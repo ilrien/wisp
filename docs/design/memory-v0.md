@@ -249,8 +249,9 @@ inside the operator request context and is not changed by this layer.
 memory shape in std-only/local storage:
 
 - **Storage.** One bounded document per scope key under the resolved
-  project memory directory: `WISP_CHAT_MEMORY_DIR` when set and
-  non-empty, otherwise `<project>/.wisp-chat/memory`. The host stores
+  project memory directory: `WISP_CHAT_MEMORY_DIR` when set (the same
+  override the legacy fact store honors), otherwise
+  `<project>/.wisp-chat/memory`. The host stores
   slot documents at `<memory-dir>/file/<32 hex digits of scope key>.json`
   with a sidecar `<...>.lock`. Slot declarations stay at
   `<project>/.wisp-chat/memory/*.md`; the internal `file/` directory is
@@ -428,8 +429,9 @@ turns:
 - Before a live model call, the runtime's `begin_turn` recalls from
   active slots; the injected `ChatMessage`s (role `User`) go into the
   request after capability/agent system context and before the
-  operator's request. A recall failure shows an error and stops the
-  turn before the provider socket opens.
+  operator's request, and are priced into the history budget before
+  earlier turns are bounded. A recall failure shows an error and stops
+  the turn before the provider socket opens.
 - Every admitted `<slot>__<tool>` call is routed by `ChatExecutor` to
   the runtime after pre-tool hook admission and before the loadout
   dispatch arms; it is admitted by the same `ApprovalGate` catalog and
@@ -541,7 +543,11 @@ invalid declaration or binding failure as a session notice.
   conversation mapping.
 - `crates/cli/src/session.rs` — loop wiring tests (scripted provider):
   remembered slot content appears as a labeled user message in the
-  model request, not a system message; `<slot>__save_memory` dispatches
-  through the approval gate and a follow-up turn recalls the saved
-  entry; `/clear` drops recalled messages; legacy `/remember` and
-  `/memory` still work beside slots.
+  model request, not a system message, and the committed round journals
+  its capture receipt; `<slot>__save_memory` dispatches through the Ask
+  approval gate, journals its tool receipt, and a follow-up turn
+  recalls the saved entry; `/clear` drops the recalled set while the
+  provider store re-recalls on the next turn; legacy `/remember` and
+  `/memory` still work beside slots; a broken declaration is a visible
+  notice and `trust: never` disables slots before declarations are
+  read.

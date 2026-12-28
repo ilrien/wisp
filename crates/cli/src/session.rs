@@ -502,6 +502,7 @@ pub(crate) struct ChatExecutor {
     applied_edits: AppliedEdits,
     edit_receipt: RefCell<Option<crate::recovery::EditReceipt>>,
     sandbox: Rc<RefCell<Sandbox>>,
+    memory: crate::memory_slots::SharedMemory,
     loadout_catalog: ToolCatalog,
     loadout: Option<ActiveLoadout>,
     mcp: SharedMcp,
@@ -737,6 +738,16 @@ impl ChatExecutor {
                 Err(error) => {
                     return Err(looplib::ToolError::Failed(error.to_string().into_bytes()));
                 }
+            }
+        }
+        let owns_memory_tool = self.memory.borrow().owns_tool(name);
+        if owns_memory_tool {
+            match self.memory.borrow_mut().execute_tool(name, args) {
+                Ok(output) => {
+                    *self.last_output.borrow_mut() = output.clone();
+                    return Ok(output);
+                }
+                Err(reason) => return Err(looplib::ToolError::Failed(reason.into_bytes())),
             }
         }
         if !matches!(
@@ -4815,6 +4826,10 @@ pub(crate) struct ChatSession {
     /// reported error instead of bricking the session — memory is
     /// advisory, and a read-only project still works.
     memory: Result<crate::memory::MemoryStore, String>,
+    /// Slot-based memory runtime (`docs/design/memory-v0.md`): recall as
+    /// labeled user messages, provider tools, capture, receipts. The
+    /// legacy `/remember` store above is unchanged and separate.
+    memory_runtime: crate::memory_slots::SharedMemory,
     /// Executable coding profile selected at session startup.
     loadout_status: LoadoutStatus,
     /// Optional built-ins enabled by the user config for this session.
@@ -5057,7 +5072,19 @@ impl ChatSession {
                 .map_err(|error| format!("coding loadout preflight failed: {error}"))?,
             )
         };
-        let tool_catalog = if builtin_setting.diagnostics {
+        let session_id = requested_session_id();
+        // The project's stored trust decision is resolved again when the
+        // session object applies it below; read it here only so an
+        // untrusted project's slot declarations and store never load
+        // before that gate.
+        let project_trust = crate::authority::resolve_project_trust(&project_dir).trust;
+        let (mut memory_rt, memory_catalog, _memory_notice) =
+            crate::memory_slots::build_runtime(&project_dir, &session_id, project_trust);
+        if project_trust != Some(config::trust::Trust::Never) && memory_rt.has_slots() {
+            let _ = crate::memory_slots::attach_receipts(&mut memory_rt, root, &session_id);
+        }
+        let memory_runtime: crate::memory_slots::SharedMemory = Rc::new(RefCell::new(memory_rt));
+        let mut tool_catalog = if builtin_setting.diagnostics {
             chat_catalog_with(true)
         } else {
             crate::authority::chat_catalog()
@@ -5069,6 +5096,9 @@ impl ChatSession {
                 .unwrap_or_default(),
         )
         .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?;
+        tool_catalog = tool_catalog
+            .merge(&memory_catalog)
+            .map_err(|error| format!("memory catalog merge failed: {error}"))?;
         let tool_defs = provider_tools(&tool_catalog, &|name: &str| hard_deny_tools.contains(name));
         let loadout_status = active_loadout
             .as_ref()
@@ -5113,7 +5143,6 @@ impl ChatSession {
         } else {
             Self::read_hook_subscriptions()?
         };
-        let session_id = requested_session_id();
         let agent_loop = Self::open_loop(
             root,
             &session_id,
@@ -5132,6 +5161,7 @@ impl ChatSession {
             &share,
             &live_handle,
             builtin_setting.diagnostics,
+            &memory_runtime,
         )?;
         let recovery_notice = agent_loop.recovery_notice();
         let goals = Some(open_goal_ledger(root)?);
@@ -5227,6 +5257,7 @@ impl ChatSession {
             current_agent: None,
             draft_image: None,
             memory: Err("project memory has not been opened".to_string()),
+            memory_runtime,
             loadout_status,
             diagnostics_enabled: builtin_setting.diagnostics,
             name: String::new(),
@@ -5716,14 +5747,52 @@ impl ChatSession {
     }
 
     fn refresh_project_resources(&mut self) {
+        let before_tools = self.memory_runtime.borrow().tool_names();
         if self.trust == Some(config::trust::Trust::Never) {
             self.agents = crate::agents::AgentIndex::default();
             self.select_agent(None);
             self.memory = Err("project memory is disabled by trust".to_string());
-            return;
+        } else {
+            self.agents = Self::build_agent_index(&self.project_dir);
+            self.memory = Self::build_memory_store(&self.project_dir);
         }
-        self.agents = Self::build_agent_index(&self.project_dir);
-        self.memory = Self::build_memory_store(&self.project_dir);
+        self.replace_memory_runtime();
+        let after_tools = self.memory_runtime.borrow().tool_names();
+        if before_tools != after_tools {
+            if let Err(error) = self.reopen_loop_for_catalog_change() {
+                self.view.show_error(&format!(
+                    "memory tools changed but the loop did not reopen: {error}"
+                ));
+            }
+        }
+    }
+
+    /// Rebuilds the slot runtime against the current root and session,
+    /// releasing the previous receipt-journal lock before attaching the
+    /// new one, and surfaces any binding or attachment notice.
+    fn replace_memory_runtime(&mut self) {
+        let session = self.agent_loop.session_id().clone();
+        let (runtime, _catalog, mut notice) =
+            crate::memory_slots::build_runtime(&self.project_dir, &session, self.trust);
+        let has_slots = runtime.has_slots();
+        {
+            let mut slot = self.memory_runtime.borrow_mut();
+            let previous = std::mem::replace(&mut *slot, runtime);
+            drop(previous);
+        }
+        if has_slots {
+            let root = self.root.clone();
+            let attached = {
+                let mut slot = self.memory_runtime.borrow_mut();
+                crate::memory_slots::attach_receipts(&mut slot, &root, &session)
+            };
+            if let Err(error) = attached {
+                notice = Some(format!("memory receipts unavailable: {error}"));
+            }
+        }
+        if let Some(notice) = notice {
+            self.view.push_system(&notice);
+        }
     }
 
     /// Applies the mutable approval default. The separate hard-deny
@@ -6973,6 +7042,32 @@ impl ChatSession {
         crate::context::memory_prefix(&facts)
     }
 
+    /// Captures one committed model round for the active memory slots.
+    fn capture_memory_turn(&mut self, input: &str) {
+        if !self.memory_runtime.borrow().has_slots() {
+            return;
+        }
+        let conversation = self.model_conversation();
+        let messages =
+            crate::memory_slots::to_memory_messages(&conversation.bounded(usize::MAX).messages);
+        let turn = self.agent_loop.next_turn().saturating_sub(1) as u64;
+        let turn_ctx = crate::memory_slots::turn_context(
+            self.agent_loop.session_id().as_str(),
+            turn,
+            input,
+            messages.clone(),
+            self.agent_loop.high_water().map(|sequence| sequence.get()),
+        );
+        if let Err(error) = self
+            .memory_runtime
+            .borrow_mut()
+            .capture_turn(&turn_ctx, &messages)
+        {
+            self.view
+                .push_system(&format!("memory capture failed: {error}"));
+        }
+    }
+
     /// Docs prefix for the provider-bound context: ordered fenced
     /// blocks, hard-capped at the total budget with a marker.
     fn docs_prefix(&self) -> String {
@@ -7004,6 +7099,7 @@ impl ChatSession {
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         diagnostics: bool,
+        memory: &crate::memory_slots::SharedMemory,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         Self::open_loop_direct(
             root,
@@ -7023,6 +7119,7 @@ impl ChatSession {
             share,
             live_handle,
             diagnostics,
+            memory,
         )
     }
 
@@ -7072,6 +7169,7 @@ impl ChatSession {
             &self.share,
             &self.live_handle,
             self.diagnostics_enabled,
+            &self.memory_runtime,
         )
     }
 
@@ -7108,6 +7206,7 @@ impl ChatSession {
             &self.share,
             &self.live_handle,
             self.diagnostics_enabled,
+            &self.memory_runtime,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -7184,6 +7283,7 @@ impl ChatSession {
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         diagnostics: bool,
+        memory: &crate::memory_slots::SharedMemory,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         let start = std::time::Instant::now();
         loop {
@@ -7224,6 +7324,7 @@ impl ChatSession {
                 share,
                 live_handle,
                 diagnostics,
+                memory,
             ) {
                 Ok(loop_) => return Ok(loop_),
                 Err(error)
@@ -7265,6 +7366,7 @@ impl ChatSession {
             &self.share,
             &self.live_handle,
             self.diagnostics_enabled,
+            &self.memory_runtime,
         )
     }
 
@@ -7325,6 +7427,7 @@ impl ChatSession {
                 self.checkpoints.len()
             ));
         }
+        self.replace_memory_runtime();
     }
 
     /// Last-resort restore path: materialize the exact pre-restore
@@ -7422,6 +7525,7 @@ impl ChatSession {
             &self.share,
             &self.live_handle,
             self.diagnostics_enabled,
+            &self.memory_runtime,
         ) {
             Ok(loop_) => Ok((root, loop_, queue)),
             Err(error) => {
@@ -7450,6 +7554,7 @@ impl ChatSession {
         share: &SharedShare,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         diagnostics: bool,
+        memory: &crate::memory_slots::SharedMemory,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         use corelib::segments::AdmissionConfig;
         // The session a root journals into is the one the first
@@ -7484,6 +7589,10 @@ impl ChatSession {
         // it with a named reason until the owning plugin exists).
         let share_catalog = share_catalog_for(&share.borrow())
             .map_err(|error| format!("share catalog: {error}"))?;
+        let memory_catalog = memory
+            .borrow()
+            .catalog()
+            .map_err(|error| format!("memory catalog: {error}"))?;
         // Hook preflight is the single choke point every loop open
         // passes through: each configured subscription must resolve
         // through the loadout's committed registry before the first
@@ -7512,7 +7621,9 @@ impl ChatSession {
                 .merge(&mcp_catalog)
                 .map_err(|error| format!("mcp catalog merge failed: {error}"))?
                 .merge(&share_catalog)
-                .map_err(|error| format!("share catalog merge failed: {error}"))?,
+                .map_err(|error| format!("share catalog merge failed: {error}"))?
+                .merge(&memory_catalog)
+                .map_err(|error| format!("memory catalog merge failed: {error}"))?,
             policy,
             LoopConfig {
                 max_turns: 1024,
@@ -7536,6 +7647,7 @@ impl ChatSession {
                 applied_edits: Rc::clone(applied_edits),
                 edit_receipt: RefCell::new(None),
                 sandbox: Rc::clone(sandbox),
+                memory: Rc::clone(memory),
                 loadout_catalog: loadout_catalog.clone(),
                 loadout,
                 mcp: Rc::clone(mcp),
@@ -8735,6 +8847,7 @@ impl ChatSession {
         // the window first — priced as messages, like the question, so
         // the accounting is exact rather than a guess subtracted after.
         let mut priced = vec![request];
+        priced.extend(self.memory_runtime.borrow().injected_messages());
         if let Some(capability) = self.capability_state_message() {
             priced.push(capability);
         }
@@ -8970,6 +9083,33 @@ impl ChatSession {
         // what the session continues from, and the model is the one
         // that continues.
         let branch = self.branch_note.take().unwrap_or_default();
+        let live_selected = self.live.is_some();
+        let memory_turn = self.agent_loop.next_turn() as u64;
+        if live_selected {
+            let history = conversation
+                .as_ref()
+                .map(|conversation| {
+                    crate::memory_slots::to_memory_messages(
+                        &conversation.bounded(usize::MAX).messages,
+                    )
+                })
+                .unwrap_or_default();
+            let messages = crate::memory_slots::with_user_input(history, &request);
+            let turn_ctx = crate::memory_slots::turn_context(
+                self.agent_loop.session_id().as_str(),
+                memory_turn,
+                &request,
+                messages,
+                self.agent_loop.high_water().map(|sequence| sequence.get()),
+            );
+            if let Err(error) = self.memory_runtime.borrow_mut().begin_turn(turn_ctx) {
+                self.view
+                    .show_error(&format!("memory recall failed: {error}"));
+                self.update_status("provider", "failed");
+                self.clear_activity();
+                return false;
+            }
+        }
         let context = crate::context::compose_turn_context(
             &self.docs_prefix(),
             &self.memory_prefix(),
@@ -8980,7 +9120,6 @@ impl ChatSession {
         // and until it arrives the frame would still show the draft in
         // the composer — as if the line had never been sent.
         draw(&self.view);
-        let live_selected = self.live.is_some();
         if live_selected {
             self.update_status("provider", "streaming");
         }
@@ -9029,6 +9168,9 @@ impl ChatSession {
             .as_ref()
             .map(|agent| agent.brief.as_str());
         crate::context::prepend_context(&mut earlier, capability, agent_brief);
+        if live_selected {
+            crate::memory_slots::inject_recalled(&mut earlier, &self.memory_runtime);
+        }
         let mut turn_provider = match early_provider {
             Some(resolved) => Some(resolved),
             None if self.live.is_some() => match self.resolve_turn_provider() {
@@ -9447,6 +9589,9 @@ impl ChatSession {
                 self.view.show_error(&error);
                 turn_committed = false;
             }
+        }
+        if turn_committed && live_selected {
+            self.capture_memory_turn(&request);
         }
         // Grants may have accrued mid-turn (an Ask approval): make
         // the provider response durable before the next keystroke can
@@ -10708,7 +10853,9 @@ impl ChatSession {
                     .chain([ProviderEvent::TurnEnd, ProviderEvent::RunEnd]),
             );
             match self.agent_loop.run(now_ms()) {
-                Ok(report) if report.outcome == Some(RunOutcome::Completed) => {}
+                Ok(report) if report.outcome == Some(RunOutcome::Completed) => {
+                    self.capture_memory_turn("");
+                }
                 Ok(report) => {
                     self.queue.borrow_mut().clear();
                     self.view.show_error(&format!(
@@ -12531,6 +12678,7 @@ impl ChatSession {
             &self.share,
             &self.live_handle,
             self.diagnostics_enabled,
+            &self.memory_runtime,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -12597,6 +12745,7 @@ impl ChatSession {
             session = plan.session,
             root = plan.root.display()
         ));
+        self.replace_memory_runtime();
     }
 
     /// `/name [name]`: set or echo the session display name.
@@ -16351,6 +16500,7 @@ impl ChatSession {
             &self.share,
             &self.live_handle,
             self.diagnostics_enabled,
+            &self.memory_runtime,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -16539,6 +16689,7 @@ impl ChatSession {
         match self.agent_loop.append_context_clear() {
             Ok(_) => {
                 self.capability_state = true;
+                self.memory_runtime.borrow_mut().clear_recalled();
                 self.view
                     .push_system("cleared model history; the journal is intact");
             }
@@ -16657,6 +16808,7 @@ impl ChatSession {
             &self.share,
             &self.live_handle,
             self.diagnostics_enabled,
+            &self.memory_runtime,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -16737,6 +16889,7 @@ impl ChatSession {
             entry.id,
             self.root.display()
         ));
+        self.replace_memory_runtime();
         self.update_status("session", "ready");
     }
 
@@ -23299,6 +23452,467 @@ pub(crate) mod tests {
         assert!(
             log.contains("\"op\":\"add\"") && log.contains("\"op\":\"forget\""),
             "the add record remains and the tombstone is appended: {log}"
+        );
+    }
+
+    /// Writes one project memory slot declaration under
+    /// .wisp-chat/memory/<name>.md.
+    fn write_memory_slot(project: &Path, name: &str, extra: &str) {
+        let dir = project.join(".wisp-chat").join("memory");
+        std::fs::create_dir_all(&dir).expect("memory declaration dir");
+        std::fs::write(
+            dir.join(format!("{name}.md")),
+            format!("---\nname: {name}\nprovider: file\n{extra}---\n\nOperator notes only.\n"),
+        )
+        .expect("slot declaration writes");
+    }
+
+    /// Seeds one entry into the built-in file provider under the project's
+    /// resolved scope so the session under test has something to recall.
+    fn seed_memory_slot(project: &Path, slot: &str, text: &str) {
+        let store_root = project.join(".wisp-chat").join("memory");
+        let declarations = memlib::SlotSet::discover(project).expect("slot declarations");
+        let registry = memlib::ProviderRegistry::new(&store_root);
+        let mut runtime = memlib::MemoryRuntime::resolve(
+            &declarations,
+            &memlib::MemoryConfig::new("seed-session", project, &store_root),
+            &registry,
+        )
+        .expect("seed runtime resolves");
+        runtime
+            .begin_turn(memlib::TurnContext::new(
+                "seed-session",
+                1,
+                "seed",
+                Vec::new(),
+                Some(1),
+            ))
+            .expect("seed turn starts");
+        let args = format!("{{\"text\":{}}}", provider::esc(text));
+        runtime
+            .execute_tool(&format!("{slot}__save_memory"), args.as_bytes())
+            .expect("seed memory saves");
+    }
+
+    /// Recalled memory rides labeled user messages and never system text.
+    fn recalled_user_messages(body: &str) -> Vec<(usize, String)> {
+        request_messages(body)
+            .iter()
+            .enumerate()
+            .filter_map(|(index, message)| {
+                let role = message.get("role").and_then(provider::JVal::as_str)?;
+                let content = message.get("content").and_then(provider::JVal::as_str)?;
+                (role == "user" && content.starts_with("<recalled-memory "))
+                    .then(|| (index, content.to_string()))
+            })
+            .collect()
+    }
+
+    fn assert_marker_not_in_system(body: &str, marker: &str) {
+        for message in request_messages(body) {
+            if message.get("role").and_then(provider::JVal::as_str) == Some("system") {
+                let content = message
+                    .get("content")
+                    .and_then(provider::JVal::as_str)
+                    .unwrap_or_default();
+                assert!(
+                    !content.contains(marker),
+                    "recalled slot content leaked into a system message ({marker}): {content}"
+                );
+            }
+        }
+    }
+
+    /// A memory slot's recalled document reaches the model as a labeled
+    /// user message ahead of the request — never promoted to system
+    /// context — and the committed round journals its capture receipt.
+    #[test]
+    fn memory_slot_recall_is_a_labeled_user_message_not_system() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        write_memory_slot(&project, "notes", "description: Project notes\n");
+        seed_memory_slot(&project, "notes", "RECALLED-SLOT-MARKER");
+        let (url, bodies, server) = script_server(vec![sse_text_turn("noted")]);
+        let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
+        attach_project(&mut chat, &project, false);
+        let session_id = chat.agent_loop.session_id().clone();
+        assert!(
+            chat.tool_defs
+                .iter()
+                .any(|tool| tool.name == "notes__save_memory"),
+            "the reopened loop offers the slot provider tools: {:?}",
+            chat.tool_defs
+                .iter()
+                .map(|tool| tool.name.clone())
+                .collect::<Vec<_>>()
+        );
+        chat.submit_with_pump("what do you remember?", &mut |_| {}, &mut NullPump);
+        server.join().expect("server drains");
+        let seen = bodies.lock().expect("records");
+        assert_eq!(seen.len(), 1, "one model round: {seen:?}");
+        let body = &seen[0];
+        let messages = request_messages(body);
+        let recalled = recalled_user_messages(body);
+        assert_eq!(
+            recalled.len(),
+            1,
+            "one labeled recall message: {messages:?}"
+        );
+        let (recall_index, recall_content) = &recalled[0];
+        assert!(
+            recall_content.starts_with(
+                "<recalled-memory slot=\"notes\" namespace=\"notes\" id=\"document\">"
+            ),
+            "labeled attribution: {recall_content:?}"
+        );
+        assert!(
+            recall_content.contains("RECALLED-SLOT-MARKER"),
+            "{recall_content:?}"
+        );
+        let request_index = messages
+            .iter()
+            .position(|message| {
+                message.get("role").and_then(provider::JVal::as_str) == Some("user")
+                    && message
+                        .get("content")
+                        .and_then(provider::JVal::as_str)
+                        .is_some_and(|content| {
+                            content.contains("what do you remember?")
+                                && !content.starts_with("<recalled-memory ")
+                        })
+            })
+            .expect("the operator's request message is present");
+        assert!(
+            *recall_index < request_index,
+            "recalled memory precedes the request: {messages:?}"
+        );
+        assert_marker_not_in_system(body, "RECALLED-SLOT-MARKER");
+        assert!(
+            body.contains("\"notes__save_memory\""),
+            "provider tools offered"
+        );
+        let receipts = memlib::read_receipts(&memlib::receipts_dir(&dir), &session_id)
+            .expect("receipts replay");
+        assert!(
+            receipts.iter().any(|receipt| matches!(
+                receipt,
+                memlib::MemoryReceipt::Capture { slot, .. } if slot == "notes"
+            )),
+            "capture receipt journaled: {receipts:?}"
+        );
+    }
+
+    /// A slot save_memory call goes through the ordinary Ask approval gate,
+    /// dispatches to the memory runtime, journals its tool receipt, and
+    /// the next turn recalls the saved entry as labeled user memory.
+    #[test]
+    fn memory_slot_save_memory_passes_approval_and_next_turn_recalls() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        write_memory_slot(&project, "notes", "description: Project notes\n");
+        let (url, bodies, server) = script_server(vec![
+            sse_tool_turn(
+                "saving",
+                "call-1",
+                "notes__save_memory",
+                r#"{"text":"SLOT-SAVED-MARKER"}"#,
+            ),
+            sse_text_turn("saved"),
+            sse_text_turn("recalled answer"),
+        ]);
+        let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
+        attach_project(&mut chat, &project, false);
+        chat.apply_policy_rule(PolicyRule::Ask);
+        type_line(&mut chat, "remember that marker");
+        assert!(
+            chat.view.permission().is_some(),
+            "the slot tool call waits for Ask approval"
+        );
+        let mut draw = |_: &ChatView| {};
+        let answer = chat.handle_key_with_pump(InputKey::Char('y'), &mut draw, &mut NullPump);
+        assert!(!answer.quit, "approval settles without quitting");
+        assert!(
+            chat.view.permission().is_none(),
+            "the approval prompt clears after the grant"
+        );
+        chat.submit_with_pump("what did you save?", &mut |_| {}, &mut NullPump);
+        server.join().expect("server drains");
+        let seen = bodies.lock().expect("records");
+        assert_eq!(
+            seen.len(),
+            3,
+            "round 0, its follow-up, and the recall turn: {seen:?}"
+        );
+        assert!(
+            seen[0].contains("\"notes__save_memory\""),
+            "round 0 advertises the slot tool"
+        );
+        let followup = request_messages(&seen[1]);
+        assert!(
+            followup.iter().any(|message| {
+                message.get("role").and_then(provider::JVal::as_str) == Some("tool")
+                    && message
+                        .get("content")
+                        .and_then(provider::JVal::as_str)
+                        .is_some_and(|content| {
+                            content.contains("\"saved\":true") && content.contains("\"id\":1")
+                        })
+            }),
+            "the follow-up request carries the memory tool result: {followup:?}"
+        );
+        let messages = request_messages(&seen[2]);
+        let recalled = recalled_user_messages(&seen[2]);
+        assert!(
+            recalled.len() == 1
+                && recalled[0].1.contains("SLOT-SAVED-MARKER")
+                && recalled[0].1.starts_with(
+                    "<recalled-memory slot=\"notes\" namespace=\"notes\" id=\"document\">"
+                ),
+            "the next turn recalls the saved entry as labeled user memory: {messages:?}"
+        );
+        assert_marker_not_in_system(&seen[2], "SLOT-SAVED-MARKER");
+        let session_id = chat.agent_loop.session_id().clone();
+        let receipts = memlib::read_receipts(&memlib::receipts_dir(&dir), &session_id)
+            .expect("receipts replay");
+        assert!(
+            receipts.iter().any(|receipt| matches!(
+                receipt,
+                memlib::MemoryReceipt::Tool { slot, tool, .. }
+                    if slot == "notes" && tool == "save_memory"
+            )),
+            "the admitted memory tool journals a tool receipt: {receipts:?}"
+        );
+        assert!(
+            receipts.iter().any(|receipt| matches!(
+                receipt,
+                memlib::MemoryReceipt::Capture { slot, .. } if slot == "notes"
+            )),
+            "the committed turn journals a capture receipt: {receipts:?}"
+        );
+    }
+
+    /// /clear drops the session's recalled set while the provider's stored
+    /// document survives; the next turn recalls it again fresh.
+    #[test]
+    fn clear_drops_recalled_slot_messages_and_next_turn_recalls_again() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        write_memory_slot(&project, "notes", "description: Project notes\n");
+        seed_memory_slot(&project, "notes", "CLEAR-SLOT-MARKER");
+        let (url, bodies, server) = script_server(vec![
+            sse_text_turn("first answer"),
+            sse_text_turn("second answer"),
+        ]);
+        let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
+        attach_project(&mut chat, &project, false);
+        chat.submit_with_pump("first question", &mut |_| {}, &mut NullPump);
+        assert!(
+            !chat.memory_runtime.borrow().recalled().is_empty(),
+            "the first turn recalled the stored document"
+        );
+        let mut noop = |_: &ChatView| {};
+        chat.run_slash("/clear", &mut noop);
+        assert!(
+            chat.memory_runtime.borrow().recalled().is_empty()
+                && chat.memory_runtime.borrow().injected_messages().is_empty(),
+            "/clear drops the session's recalled set"
+        );
+        chat.submit_with_pump("second question", &mut |_| {}, &mut NullPump);
+        server.join().expect("server drains");
+        let seen = bodies.lock().expect("records");
+        assert_eq!(seen.len(), 2, "two turns: {seen:?}");
+        assert!(
+            !recalled_user_messages(&seen[0]).is_empty(),
+            "the first turn carried the recalled document"
+        );
+        assert!(
+            !recalled_user_messages(&seen[1]).is_empty(),
+            "the next turn recalls from the provider store again"
+        );
+        assert!(
+            seen[1].contains("CLEAR-SLOT-MARKER"),
+            "the store was not wiped by /clear"
+        );
+        assert!(
+            !seen[1].contains("first answer"),
+            "cleared model history is gone from the next request: {}",
+            seen[1]
+        );
+        assert!(
+            !chat.memory_runtime.borrow().recalled().is_empty(),
+            "the fresh turn repopulated the recalled set"
+        );
+        let recalled = recalled_user_messages(&seen[1]);
+        assert!(
+            recalled.len() == 1 && recalled[0].1.contains("CLEAR-SLOT-MARKER"),
+            "the recalled document stays a labeled user message: {recalled:?}"
+        );
+        assert_marker_not_in_system(&seen[1], "CLEAR-SLOT-MARKER");
+    }
+
+    /// Legacy /remember and /memory facts and slot memory coexist: the
+    /// legacy block still rides the request context, /memory forget
+    /// still tombstones facts.log, and slot tools/recall stay active.
+    #[test]
+    fn legacy_remember_and_memory_work_beside_slot_memory() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        write_memory_slot(&project, "notes", "description: Project notes\n");
+        seed_memory_slot(&project, "notes", "SLOT-BESIDE-LEGACY");
+        let (url, bodies, server) = script_server(vec![sse_text_turn("both used")]);
+        let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
+        attach_project(&mut chat, &project, true);
+        let source = project.join(".wisp-chat").join("memory").join("facts.log");
+        let source_text = source.display().to_string();
+        assert!(
+            source.is_file(),
+            "legacy facts.log sits beside the slot file"
+        );
+        assert!(
+            project
+                .join(".wisp-chat")
+                .join("memory")
+                .join("notes.md")
+                .is_file(),
+            "slot declaration is untouched"
+        );
+        assert!(
+            chat.memory_prefix().contains("MEMORY-FACT-MARKER"),
+            "legacy memory prefix still carries the remembered fact"
+        );
+        assert!(
+            chat.tool_defs
+                .iter()
+                .any(|tool| tool.name == "notes__save_memory"),
+            "slot tools are active beside legacy memory"
+        );
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/memory");
+        let listed = system_lines(&chat)[mark..].join("\n");
+        assert!(listed.contains("MEMORY-FACT-MARKER"), "{listed}");
+        assert!(
+            listed.contains(&format!("source: {source_text}")),
+            "legacy listing names facts.log: {listed}"
+        );
+        chat.submit_with_pump("use both", &mut |_| {}, &mut NullPump);
+        server.join().expect("server drains");
+        let seen = bodies.lock().expect("records");
+        assert_eq!(seen.len(), 1, "one model round: {seen:?}");
+        assert!(
+            seen[0].contains("MEMORY-FACT-MARKER"),
+            "legacy fact rides the request context"
+        );
+        let recalled = recalled_user_messages(&seen[0]);
+        assert!(
+            recalled.len() == 1 && recalled[0].1.contains("SLOT-BESIDE-LEGACY"),
+            "slot recall rides labeled user memory: {recalled:?}"
+        );
+        assert_marker_not_in_system(&seen[0], "SLOT-BESIDE-LEGACY");
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/memory forget 1");
+        let forgotten = system_lines(&chat)[mark..].join("\n");
+        assert!(
+            forgotten.contains("forgot #1: MEMORY-FACT-MARKER"),
+            "{forgotten}"
+        );
+        assert!(
+            chat.memory_prefix().is_empty(),
+            "forgotten legacy fact stops"
+        );
+        assert!(
+            !chat.memory_runtime.borrow().slot_names().is_empty(),
+            "forgetting a legacy fact leaves the slot layer active"
+        );
+        let log = std::fs::read_to_string(&source).expect("facts log reads");
+        assert_eq!(log.lines().count(), 2, "{log}");
+        assert!(
+            log.contains("\"op\":\"add\"") && log.contains("\"op\":\"forget\""),
+            "{log}"
+        );
+    }
+
+    /// A broken slot declaration disables the slot layer with a visible
+    /// session notice instead of running a partial subset, while legacy
+    /// /remember and /memory keep working.
+    #[test]
+    fn broken_memory_slot_declaration_is_a_visible_notice() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        let memory_dir = project.join(".wisp-chat").join("memory");
+        std::fs::create_dir_all(&memory_dir).expect("memory declaration dir");
+        std::fs::write(
+            memory_dir.join("broken.md"),
+            "---\nname: Bad Name\nprovider: file\n---\n",
+        )
+        .expect("broken declaration writes");
+        let mut chat = session(&dir, None);
+        attach_project(&mut chat, &project, true);
+        let lines = system_lines(&chat).join("\n");
+        assert!(
+            lines.contains("memory slots disabled"),
+            "a broken declaration surfaces a notice: {lines}"
+        );
+        assert!(
+            chat.memory_runtime.borrow().slot_names().is_empty(),
+            "no partial slot set runs"
+        );
+        assert!(
+            chat.tool_defs
+                .iter()
+                .all(|tool| !tool.name.contains("__save_memory")),
+            "no slot tools are offered: {:?}",
+            chat.tool_defs
+                .iter()
+                .map(|tool| tool.name.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            chat.memory_prefix().contains("MEMORY-FACT-MARKER"),
+            "legacy /remember keeps working beside a disabled slot layer"
+        );
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/memory");
+        let listed = system_lines(&chat)[mark..].join("\n");
+        assert!(listed.contains("MEMORY-FACT-MARKER"), "{listed}");
+    }
+
+    #[test]
+    fn memory_slot_build_gates_on_trust_before_reading_declarations() {
+        let project = scratch().into_path();
+        let memory_dir = project.join(".wisp-chat").join("memory");
+        std::fs::create_dir_all(&memory_dir).expect("memory declaration dir");
+        std::fs::write(
+            memory_dir.join("broken.md"),
+            "---\nname: Bad Name\nprovider: file\n---\n",
+        )
+        .expect("broken declaration writes");
+        let session = corelib::SessionId::new("chat").expect("static session id");
+        let (runtime, catalog, notice) = crate::memory_slots::build_runtime(
+            &project,
+            &session,
+            Some(config::trust::Trust::Never),
+        );
+        assert!(!runtime.has_slots(), "trust never disables slots");
+        assert!(
+            catalog.names().is_empty(),
+            "no slot tools under trust never"
+        );
+        assert!(
+            notice.is_none(),
+            "untrusted declarations are never read: {notice:?}"
+        );
+        let (runtime, catalog, notice) =
+            crate::memory_slots::build_runtime(&project, &session, None);
+        assert!(
+            !runtime.has_slots(),
+            "a broken declaration disables all slots"
+        );
+        assert!(catalog.names().is_empty());
+        assert!(
+            notice
+                .as_deref()
+                .is_some_and(|line| line.contains("memory slots disabled")),
+            "broken declaration gives a notice: {notice:?}"
         );
     }
 

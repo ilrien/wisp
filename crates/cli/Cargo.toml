@@ -29,6 +29,10 @@ install = { path = "../install" }
 pluginapi = { path = "../pluginapi" }
 frontend = { path = "../frontend" }
 looplib = { path = "../looplib" }
+# Slot-based memory runtime (`docs/design/memory-v0.md`): provider contract,
+# built-in file provider, receipts. Renamed so it never collides with the
+# legacy `mod memory` fact store.
+memlib = { package = "memory", path = "../memory" }
 # The fullscreen terminal surface: the renderer, the frame buffer and
 # the terminal's own event source. The plain line surface names none
 # of them - it is the contract for pipes and scripts, and it writes

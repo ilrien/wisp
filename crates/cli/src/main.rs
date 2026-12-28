@@ -43,6 +43,7 @@ mod keybindings;
 mod loadout;
 mod mcp;
 mod memory;
+mod memory_slots;
 mod oauth;
 mod paint;
 mod plain;

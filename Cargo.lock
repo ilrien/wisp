@@ -172,6 +172,7 @@ dependencies = [
  "libc",
  "looplib",
  "mcps",
+ "memory",
  "pluginapi",
  "provider",
  "providerhost",

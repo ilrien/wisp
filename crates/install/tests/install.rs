@@ -1450,13 +1450,17 @@ fn an_unreadable_enabled_file_fails_the_session_load_not_silently() {
 #[test]
 fn abi_tool_shaping_fields_parse_and_refuse_malformed() {
     let source = br#"{"name":"shaped","version":"0.1.0","entry":"bin/plugin","files":[{"path":"bin/plugin","sha256":"abababababababababababababababababababababababababababababababab"}],"abi":{"protocol":"v0","contributions":[{"kind":"tool","name":"shaped/report"}],"tools":[{"name":"shaped/report","description":"shaped fixture","params":{"required":[],"optional":[]},"toModelOutput":["summary","count"],"offloadContent":{"maxBytes":5000,"fallback":"summary"},"endsTurn":true,"deferred":true}],"args":[]}}"#;
-    let descriptor = install::parse_abi_descriptor("shaped", source).expect("shaping parses");
+    let value = provider::parse_json(source).expect("manifest parses");
+    let descriptor = install::parse_abi_descriptor("shaped", &value).expect("shaping parses");
     assert_eq!(descriptor.tools.len(), 1);
     let tool = &descriptor.tools[0];
-    assert!(matches!(
+    assert_eq!(
         tool.shaping.model_output,
-        pluginapi::approval::ModelOutputShape::JsonFields(ref fields) if fields == &["summary".to_string(), "count".to_string()]
-    ));
+        pluginapi::approval::ModelOutputShape::JsonFields(vec![
+            "summary".to_string(),
+            "count".to_string()
+        ])
+    );
     let offload = tool.shaping.offload.as_ref().expect("offload declared");
     assert_eq!(offload.max_bytes, 5000);
     assert_eq!(
@@ -1470,7 +1474,8 @@ fn abi_tool_shaping_fields_parse_and_refuse_malformed() {
 #[test]
 fn abi_tool_shaping_fields_absent_mean_defaults() {
     let source = br#"{"name":"plain","version":"0.1.0","entry":"bin/plugin","files":[{"path":"bin/plugin","sha256":"abababababababababababababababababababababababababababababababab"}],"abi":{"protocol":"v0","contributions":[{"kind":"tool","name":"plain/read"}],"tools":[{"name":"plain/read","description":"plain fixture","params":{"required":[],"optional":[]}}],"args":[]}}"#;
-    let descriptor = install::parse_abi_descriptor("plain", source).expect("plain parses");
+    let value = provider::parse_json(source).expect("manifest parses");
+    let descriptor = install::parse_abi_descriptor("plain", &value).expect("plain parses");
     assert_eq!(
         descriptor.tools[0].shaping,
         pluginapi::approval::ToolShaping::default()
@@ -1493,10 +1498,10 @@ fn abi_tool_shaping_malformed_fields_refuse_install() {
         ),
         ("endsTurn not bool", r#","endsTurn":"yes""#),
     ] {
-        let body = format!(
-            r#"{{"name":"bad","version":"0.1.0","entry":"bin/plugin","files":[{{"path":"bin/plugin","sha256":"abababababababababababababababababababababababababababababababab"}}],"abi":{{"protocol":"v0","contributions":[{{"kind":"tool","name":"bad/x"}}],"tools":[{{"name":"bad/x","description":"bad fixture","params":{{"required":[],"optional":[]}}}}{extra}}}],"args":[]}}}}"#
-        );
-        install::parse_abi_descriptor("bad", body.as_bytes())
-            .expect_err(&format!("{case} must refuse"));
+        let head = r#"{"name":"bad","version":"0.1.0","entry":"bin/plugin","files":[{"path":"bin/plugin","sha256":"abababababababababababababababababababababababababababababababab"}],"abi":{"protocol":"v0","contributions":[{"kind":"tool","name":"bad/x"}],"tools":[{"name":"bad/x","description":"bad fixture","params":{"required":[],"optional":[]}"#;
+        let tail = r#"}]},"args":[]}"#;
+        let body = format!("{head}{extra}{tail}");
+        let value = provider::parse_json(body.as_bytes()).expect("manifest parses");
+        install::parse_abi_descriptor("bad", &value).expect_err(&format!("{case} must refuse"));
     }
 }

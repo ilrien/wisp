@@ -697,17 +697,9 @@ fn serve_telegram_demo_receives_a_secret_header_event_and_posts_send_message_ove
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_secs();
-    let body = serde_json::json!({
-        "update_id": 9001,
-        "message": {
-            "message_id": 1,
-            "from": {"id": 4242, "is_bot": false},
-            "chat": {"id": 4242, "type": "private"},
-            "date": now,
-            "text": "hello telegram"
-        }
-    })
-    .to_string();
+    let body = format!(
+        "{{\"update_id\":9001,\"message\":{{\"message_id\":1,\"from\":{{\"id\":4242,\"is_bot\":false}},\"chat\":{{\"id\":4242,\"type\":\"private\"}},\"date\":{now},\"text\":\"hello telegram\"}}}}"
+    );
     let request = format!(
         "POST /telegram/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Telegram-Bot-Api-Secret-Token: telegram-secret-value\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -829,19 +821,10 @@ fn serve_github_demo_receives_a_signed_comment_and_posts_an_issue_comment_over_l
     let port: u16 = port.parse().expect("bound port");
     assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
 
-    let body = serde_json::json!({
-        "action": "created",
-        "issue": {"number": 42},
-        "comment": {
-            "id": 1,
-            "body": "@wisp-bot hello github",
-            "user": {"login": "owner", "type": "User"},
-            "created_at": rfc3339_now()
-        },
-        "repository": {"full_name": "owner/wisp"},
-        "sender": {"login": "owner", "type": "User"}
-    })
-    .to_string();
+    let created_at = rfc3339_now();
+    let body = format!(
+        "{{\"action\":\"created\",\"issue\":{{\"number\":42}},\"comment\":{{\"id\":1,\"body\":\"@wisp-bot hello github\",\"user\":{{\"login\":\"owner\",\"type\":\"User\"}},\"created_at\":\"{created_at}\"}},\"repository\":{{\"full_name\":\"owner/wisp\"}},\"sender\":{{\"login\":\"owner\",\"type\":\"User\"}}}}"
+    );
     let signature = github_signature("github-webhook-secret-value", body.as_bytes());
     let request = format!(
         "POST /github/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Hub-Signature-256: {signature}\r\nX-GitHub-Event: issue_comment\r\nX-GitHub-Delivery: delivery-cli-1\r\nConnection: close\r\n\r\n{body}",

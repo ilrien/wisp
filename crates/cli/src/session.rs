@@ -44495,9 +44495,10 @@ pub(crate) mod tests {
         ));
         let _ = std::fs::remove_file(&marker);
         let command = format!("touch {}", marker.display());
-        let args = format!("{{\"command\":{}}}", provider::esc(&command));
+        let steered_args = format!("{{\"command\":{}}}", provider::esc(&command));
         let turns = vec![
-            sse_tool_turn("", "call-1", SHELL_TOOL, &args),
+            sse_tool_turn("", "call-1", SHELL_TOOL, "{\"command\":\"printf first\"}"),
+            sse_tool_turn("", "call-2", SHELL_TOOL, &steered_args),
             sse_text_turn("steered denied"),
         ];
         let (base_url, bodies, server) = script_server(turns);
@@ -44507,9 +44508,16 @@ pub(crate) mod tests {
             .insert(SHELL_TOOL.to_string(), pluginapi::approval::steered());
         let mut session = test_session(&dir, Some(mock_live_on("m1", &base_url)), shapes, false);
         let _project = bare_project(&mut session);
-        session
-            .agent_loop
-            .mark_approval_steered("steer-1".to_string());
+        let session_id = session.agent_loop.session_id().as_str().to_string();
+        corelib::inbox::append(
+            &dir.join("steer.inbox"),
+            &corelib::inbox::InboxMessage {
+                token: "steer-1".to_string(),
+                session: session_id,
+                text: "from another surface".to_string(),
+            },
+        )
+        .expect("steer message appends");
         let mut seen = Vec::new();
         let reply = session
             .prompt_turn(
@@ -44544,7 +44552,7 @@ pub(crate) mod tests {
             !session.agent_loop.approval_steered_by().is_empty(),
             "a non-caller denial keeps the steer list"
         );
-        assert_eq!(bodies.lock().expect("bodies").len(), 2);
+        assert_eq!(bodies.lock().expect("bodies").len(), 3);
 
         let headless_dir = scratch();
         let headless_marker = std::env::temp_dir().join(format!(
@@ -44559,7 +44567,13 @@ pub(crate) mod tests {
         let headless_command = format!("touch {}", headless_marker.display());
         let headless_args = format!("{{\"command\":{}}}", provider::esc(&headless_command));
         let headless_turns = vec![
-            sse_tool_turn("", "call-2", SHELL_TOOL, &headless_args),
+            sse_tool_turn(
+                "",
+                "call-3",
+                SHELL_TOOL,
+                "{\"command\":\"printf headless\"}",
+            ),
+            sse_tool_turn("", "call-4", SHELL_TOOL, &headless_args),
             sse_text_turn("headless denied"),
         ];
         let (headless_url, headless_bodies, headless_server) = script_server(headless_turns);
@@ -44574,9 +44588,16 @@ pub(crate) mod tests {
             false,
         );
         let _headless_project = bare_project(&mut headless);
-        headless
-            .agent_loop
-            .mark_approval_steered("steer-2".to_string());
+        let headless_session = headless.agent_loop.session_id().as_str().to_string();
+        corelib::inbox::append(
+            &headless_dir.join("steer.inbox"),
+            &corelib::inbox::InboxMessage {
+                token: "steer-2".to_string(),
+                session: headless_session,
+                text: "from another surface".to_string(),
+            },
+        )
+        .expect("headless steer message appends");
         let headless_reply = headless
             .exec_turn("run headless steered")
             .expect("headless turn settles");
@@ -44603,7 +44624,7 @@ pub(crate) mod tests {
             !requests.iter().any(|r| r.text.starts_with("confirm\n")),
             "no approval prompt is published without a caller: {requests:?}"
         );
-        assert_eq!(headless_bodies.lock().expect("bodies").len(), 2);
+        assert_eq!(headless_bodies.lock().expect("bodies").len(), 3);
     }
 
     #[test]

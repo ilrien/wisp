@@ -1084,7 +1084,7 @@ mod tests {
             descriptor("notes__save", "notes save"),
             descriptor("tool/hidden", "hidden"),
         ]);
-        let mut shared = state_with(&root, catalog, SkillCatalog::default());
+        let shared = state_with(&root, catalog, SkillCatalog::default());
         shared.borrow_mut().denied.insert("tool/hidden".to_string());
         let output = execute_search(&shared, br#"{"query":"save","limit":10}"#).expect("search");
         let parsed = parse_json(output.as_bytes()).expect("valid JSON");
@@ -1375,7 +1375,9 @@ mod tests {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                ctx.checkpoint().map(|()| b"late".to_vec())
+                ctx.checkpoint()
+                    .map(|()| b"late".to_vec())
+                    .map_err(|error| error.to_string())
             })
             .expect("submits");
         let started = Instant::now();
@@ -1433,7 +1435,9 @@ mod tests {
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                ctx.checkpoint().map(|()| Vec::new())
+                ctx.checkpoint()
+                    .map(|()| Vec::new())
+                    .map_err(|error| error.to_string())
             })
             .expect("submits");
         let args = format!("{{\"taskId\":{}}}", esc(id.as_str()));
@@ -1562,28 +1566,41 @@ mod tests {
             &output[output.len().saturating_sub(120)..]
         );
 
-        let mut too_big = vec![TaskReport {
-            id: TaskId::new("task-1").expect("id"),
-            label: "big".to_string(),
-            status: hooks::TaskStatus::Succeeded,
-            output: vec![b'z'; MAX_TASK_REPORT_OUTPUT_BYTES],
-            error: None,
-        }];
-        for n in 2..=128 {
-            too_big.push(TaskReport {
+        let mut too_big = (1..=16)
+            .map(|n| TaskReport {
                 id: TaskId::new(format!("task-{n}")).expect("id"),
-                label: "x".repeat(128),
-                status: hooks::TaskStatus::Failed,
-                output: Vec::new(),
-                error: Some("e".repeat(512)),
-            });
-        }
+                label: "big".to_string(),
+                status: hooks::TaskStatus::Succeeded,
+                output: vec![b'z'; MAX_TASK_REPORT_OUTPUT_BYTES],
+                error: None,
+            })
+            .collect::<Vec<_>>();
+        too_big.push(TaskReport {
+            id: TaskId::new("task-17").expect("id"),
+            label: "failed".to_string(),
+            status: hooks::TaskStatus::Failed,
+            output: Vec::new(),
+            error: Some("e".repeat(512)),
+        });
         let rendered = render_task_wait(&too_big, &[], false);
         assert!(
             rendered.len() <= MAX_TASK_WAIT_OUTPUT_BYTES,
             "many reports stay under the output bound: {}",
             rendered.len()
         );
-        parse_json(rendered.as_bytes()).expect("bounded JSON parses");
+        assert!(
+            rendered.contains("task output exceeded 8192 bytes"),
+            "the per-report budget halved until the result fit"
+        );
+        let parsed = parse_json(rendered.as_bytes()).expect("bounded JSON parses");
+        let JVal::Arr(reports) = parsed.get("reports").expect("reports") else {
+            panic!("reports must be an array");
+        };
+        assert_eq!(reports.len(), 17);
+        let error = reports[16]
+            .get("error")
+            .and_then(JVal::as_str)
+            .expect("error string");
+        assert!(error.len() <= MAX_TASK_REPORT_ERROR_BYTES, "{error}");
     }
 }

@@ -117,6 +117,19 @@ prompt unless the operator's own `policy.deny_tools` names them. Subprocess
 plugins run with ambient user authority — conformance is a wire audit,
 not a security audit.
 
+Five reserved core host catalog tools are always offered, owned by the
+host (`eve-host`): `eve__search`, `eve__tool`, `eve__skill`,
+`eve__task_wait`, and `eve__task_cancel`. They search the session catalog
+and discovered skills, call a named catalog tool through the ordinary
+approval gate under the target's own name, load a skill's instructions as
+text (never executing it), and wait on or cooperatively cancel
+host-submitted background tasks. They are core defaults, not opt-in
+`tools.builtins`, and they run in the host with the session's ambient user
+authority: the approval gate authorizes a call, it does not sandbox or
+confine it. `eve__subscribe` and `eve__subscription_stop` are not shipped
+(no real session event source). The contract is in
+[`docs/design/catalog-tools-v0.md`](docs/design/catalog-tools-v0.md).
+
 Optional built-in web tools are opt-in through user config
 `tools.builtins = web_fetch,web_search`. `tool/web_fetch` is an in-process,
 text-only HTTP client with a per-hop SSRF address guard, redirect and body

@@ -940,6 +940,42 @@ mod tests {
     }
 
     #[test]
+    fn host_catalog_offers_the_five_reserved_catalog_tools_by_default() {
+        let catalog = chat_catalog();
+        assert_eq!(
+            crate::catalog_tools::CATALOG_TOOL_NAMES.len(),
+            5,
+            "five catalog tools ship"
+        );
+        for name in crate::catalog_tools::CATALOG_TOOL_NAMES {
+            let entry = catalog
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} is a core default host tool"));
+            assert_eq!(
+                entry.plugin.as_str(),
+                pluginapi::approval::HOST_TOOL_PLUGIN_ID,
+                "{name} is owned by eve-host"
+            );
+        }
+        assert!(catalog.get("eve__subscribe").is_none());
+        assert!(catalog.get("eve__subscription_stop").is_none());
+        let enabled = chat_catalog_with_builtins(true, true, true, true);
+        for name in crate::catalog_tools::CATALOG_TOOL_NAMES {
+            assert!(
+                enabled.get(name).is_some(),
+                "{name} is not gated by tools.builtins"
+            );
+        }
+        let offered = provider_tools(
+            &catalog,
+            &|name: &str| name == "eve__search",
+            &BTreeSet::new(),
+        );
+        assert!(!offered.iter().any(|tool| tool.name == "eve__search"));
+        assert!(offered.iter().any(|tool| tool.name == "eve__tool"));
+    }
+
+    #[test]
     fn one_shot_approver_matches_exact_call_and_consumes_answer() {
         let plugin = corelib::PluginId::new("eve-host").expect("plugin id");
         let args = br#"{"command":"true"}"#;

@@ -289,10 +289,17 @@ normal approval gate and dispatch (the same reachability eve describes
 when a model calls a known deferred tool directly). The hidden tool is
 not named in any capability/system message.
 
-**Surfacing mechanism (explicit, not catalog search).** Wisp ships no
-`eve__search` / `eve__tool` catalog tools, so the model cannot discover
-a deferred tool on its own. The explicit surfacing mechanism is the
-user-layer config key:
+**Model-driven discovery and explicit surfacing.** Wisp ships the
+reserved `eve__*` catalog tools (`docs/design/catalog-tools-v0.md`):
+`eve__search` finds deferred and advertised catalog tools with rendered
+signatures plus discovered skills, and `eve__tool({ name, input })`
+calls a named catalog tool through the normal admission and approval
+path under the target's own name. A deferred tool stays discoverable
+even though it is not in the advertised `tools` list; a direct call to
+a known deferred tool still executes under its own name without a
+`eve__tool` rewrite (Wisp's direct-call behaviour is unchanged).
+
+The explicit surfacing mechanism is still the user-layer config key:
 
 ```text
 tools.surface = tool/export_report, mcp/github/list_issues
@@ -310,10 +317,16 @@ tools.surface = tool/export_report, mcp/github/list_issues
   (no error, since a plugin may be absent this session). Hosts can
   also pass the surfaced set directly to `authority::provider_tools`.
 
-What is blocked on catalog search: model-driven discovery (`eve__search`,
-`eve__tool`, and the `eve__*` namespace) is not shipped; a deferred
-tool stays hidden until the operator names it in `tools.surface`.
-`eve__search`/`eve__tool` and skill/event discovery remain future work.
+Catalog search is advertisement discovery, not authorization:
+`eve__tool` calls still pass the same approval policy, hard-deny set,
+shapes, and destructive classification, and a direct call to a known
+deferred tool still executes like a resolved call. Wisp advertises the
+five catalog tools (`eve__search`, `eve__tool`, `eve__skill`,
+`eve__task_wait`, `eve__task_cancel`) as core defaults even when
+nothing is deferred; `eve__subscribe` / `eve__subscription_stop` and
+event search rows are not shipped because Wisp has no real session
+event source. The full contract and honest gaps are in
+`docs/design/catalog-tools-v0.md`.
 
 ## Bounds and what is not shipped
 
@@ -342,8 +355,13 @@ Not shipped (honest gaps):
 - No per-session warning line on offload fallback.
 - No share-envelope carrying of shaping (export refuses shaped
   descriptors); no MCP `toolCall.toModelOutput`.
-- No catalog search tools (`eve__search`/`eve__tool`); deferred tools
-  are surfaced only by the explicit `tools.surface` / host set above.
+- No catalog event search rows or `eve__subscribe` /
+  `eve__subscription_stop` (no real session event source). The shipped
+  catalog tools (`eve__search`, `eve__tool`, `eve__skill`,
+  `eve__task_wait`, `eve__task_cancel`) are specified in
+  `docs/design/catalog-tools-v0.md`; deferred tools are discoverable
+  through `eve__search` / callable through `eve__tool` and the explicit
+  `tools.surface` set above.
 - No `label`, `availableInSubagents`, or `hidden: true` fields (separate
   parity items).
 

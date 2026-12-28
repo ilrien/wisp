@@ -231,12 +231,13 @@ fn catalog_build_fails_in_every_direction() {
     ));
 }
 
-
 #[test]
 fn reserved_eve_namespace_is_refused_at_catalog_build() {
     assert!(pluginapi::approval::is_reserved_eve_name("eve"));
     assert!(pluginapi::approval::is_reserved_eve_name("eve__search"));
-    assert!(!pluginapi::approval::is_reserved_eve_name("tool/eve__search"));
+    assert!(!pluginapi::approval::is_reserved_eve_name(
+        "tool/eve__search"
+    ));
     assert!(!pluginapi::approval::is_reserved_eve_name("eve_"));
 
     // A foreign plugin's reserved tool is refused by the ordinary
@@ -270,18 +271,14 @@ fn reserved_eve_namespace_is_refused_at_catalog_build() {
         catalog.get("eve__search").expect("host tool").plugin,
         plugin("eve-host")
     );
-    let err =
-        ToolCatalog::build(&host, vec![describe("eve__search", vec![], vec![])]).unwrap_err();
+    let err = ToolCatalog::build(&host, vec![describe("eve__search", vec![], vec![])]).unwrap_err();
     assert!(
         matches!(err, CatalogError::InvalidDescriptor { .. }),
         "ordinary build refuses eve__ even for the host registry id: {err:?}"
     );
     let wrong_owner = registered("p-tools", &["eve__search"]);
-    let err = ToolCatalog::build_host(
-        &wrong_owner,
-        vec![describe("eve__search", vec![], vec![])],
-    )
-    .unwrap_err();
+    let err = ToolCatalog::build_host(&wrong_owner, vec![describe("eve__search", vec![], vec![])])
+        .unwrap_err();
     assert!(
         matches!(err, CatalogError::InvalidDescriptor { .. }),
         "host build refuses a reserved name owned by a foreign plugin: {err:?}"
@@ -289,9 +286,10 @@ fn reserved_eve_namespace_is_refused_at_catalog_build() {
 
     // Merging a host catalog into another catalog keeps its ownership.
     let other = registered("p-tools", &["tool/read"]);
-    let plain =
-        ToolCatalog::build(&other, vec![describe("tool/read", vec![], vec![])]).unwrap();
-    let merged = plain.merge(&catalog).expect("merge admits host reserved tools");
+    let plain = ToolCatalog::build(&other, vec![describe("tool/read", vec![], vec![])]).unwrap();
+    let merged = plain
+        .merge(&catalog)
+        .expect("merge admits host reserved tools");
     assert_eq!(
         merged.get("eve__search").expect("merged").plugin,
         plugin("eve-host")

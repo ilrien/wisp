@@ -1429,4 +1429,36 @@ mod tests {
         let expected: Vec<String> = (1..=11).map(|n| format!("task-{n}")).collect();
         assert_eq!(ids, expected, "numeric order, not lexicographic");
     }
+
+    #[test]
+    fn active_ids_lists_unreaped_tasks_in_generated_order() {
+        let mut tasks = TaskManager::new("session-active", TaskLimits::default()).unwrap();
+        assert!(tasks.active_ids().is_empty());
+        for n in 1..=11 {
+            tasks
+                .submit(&format!("w{n}"), |ctx| {
+                    while !ctx.is_cancelled() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(Vec::new())
+                })
+                .unwrap();
+        }
+        let active: Vec<String> = tasks
+            .active_ids()
+            .iter()
+            .map(|id| id.as_str().to_string())
+            .collect();
+        let expected: Vec<String> = (1..=11).map(|n| format!("task-{n}")).collect();
+        assert_eq!(active, expected, "active ids are in generated-id order");
+        tasks.cancel_all();
+        let reports = tasks
+            .wait_for_all(Duration::from_secs(5))
+            .expect("all finish");
+        assert_eq!(reports.len(), 11);
+        assert!(
+            tasks.active_ids().is_empty(),
+            "reaped reports are no longer active"
+        );
+    }
 }

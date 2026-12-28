@@ -6094,6 +6094,7 @@ impl ChatSession {
 
     /// Submits one trusted host closure to the session's background task
     /// manager; `eve__task_wait` and `eve__task_cancel` observe it.
+    #[allow(dead_code)]
     pub(crate) fn submit_background_task<F>(
         &mut self,
         label: &str,
@@ -6187,14 +6188,14 @@ impl ChatSession {
     /// and the names the session currently denies (hard deny, current
     /// policy `Deny`, or outside the selected agent's allowlist).
     fn sync_catalog_tools(&mut self) {
-        let catalog = self.agent_loop.catalog();
+        let catalog = self.agent_loop.catalog().clone();
         let denied = catalog
             .iter()
             .map(|(name, _)| name.clone())
             .filter(|name| self.agent_loop.approval_rule(name) == PolicyRule::Deny)
             .collect();
         let mut state = self.catalog_tools.borrow_mut();
-        state.catalog = catalog.clone();
+        state.catalog = catalog;
         state.denied = denied;
     }
 
@@ -10316,11 +10317,8 @@ impl ChatSession {
             };
             match resolution {
                 Ok((target, input)) => {
-                    plan = super::turn::ToolCallPlan {
-                        id: plan.id,
-                        name: target,
-                        args: input,
-                    };
+                    plan.name = target;
+                    plan.args = input;
                 }
                 Err(reason) => {
                     self.view.set_tool_detail(
@@ -45611,6 +45609,552 @@ pub(crate) mod tests {
         assert!(
             !dir.join("tool-results").exists(),
             "no offload for a default descriptor"
+        );
+    }
+
+    /// A fixture catalog for the reserved `eve__*` tests: deferred
+    /// `tool/lazy` with a required and an optional parameter, plus
+    /// `tool/plain` as a second callable name.
+    fn catalog_tools_fixture(
+        lazy_shaping: pluginapi::approval::ToolShaping,
+    ) -> pluginapi::approval::ToolCatalog {
+        use pluginapi::approval::{
+            ParamField, ParamKind, ParamSchema, ToolDescriptor, ToolShaping,
+        };
+        use pluginapi::registry::{Contribution, ContributionKind, Registry};
+        let mut registry = Registry::new();
+        let id = corelib::ids::PluginId::new("fixture").expect("plugin id");
+        let contributions = vec![
+            Contribution {
+                models: Vec::new(),
+                kind: ContributionKind::Tool,
+                name: "tool/lazy".to_string(),
+            },
+            Contribution {
+                models: Vec::new(),
+                kind: ContributionKind::Tool,
+                name: "tool/plain".to_string(),
+            },
+        ];
+        let staged = registry.stage(id, contributions).expect("stages");
+        let activators: Vec<pluginapi::registry::Activator> = (0..2)
+            .map(|_| {
+                Box::new(|| Ok(Box::new(FixtureHandle) as Box<dyn pluginapi::registry::Disposable>))
+                    as pluginapi::registry::Activator
+            })
+            .collect();
+        registry.activate(staged, activators).expect("activates");
+        let descriptors = vec![
+            ToolDescriptor {
+                name: "tool/lazy".to_string(),
+                description: "fixture lazy export".to_string(),
+                params: ParamSchema {
+                    required: vec![ParamField {
+                        name: "reportId".to_string(),
+                        kind: ParamKind::String,
+                    }],
+                    optional: vec![ParamField {
+                        name: "limit".to_string(),
+                        kind: ParamKind::Integer,
+                    }],
+                },
+                shaping: lazy_shaping,
+            },
+            ToolDescriptor {
+                name: "tool/plain".to_string(),
+                description: "fixture plain".to_string(),
+                params: ParamSchema::default(),
+                shaping: ToolShaping::default(),
+            },
+        ];
+        pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("builds")
+    }
+
+    fn write_skill(project: &Path, name: &str, description: &str, body: &str) {
+        let dir = project.join(".wisp-chat").join("skills").join(name);
+        std::fs::create_dir_all(&dir).expect("skill dir creates");
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {description}\n---\n{body}"),
+        )
+        .expect("skill writes");
+    }
+
+    fn skill_project(tag: &str, body: &str) -> testsupport::scratch::Scratch {
+        let project = testsupport::scratch::scratch(tag);
+        write_skill(project.as_path(), "review", "fixture review skill", body);
+        project
+    }
+
+    /// `eve__search` finds a deferred fixture tool's schema and a
+    /// discovered skill, while the deferred tool stays out of the
+    /// advertised list until surfaced by name.
+    #[test]
+    fn eve_search_finds_deferred_tool_and_skill_keeps_deferred_unadvertised() {
+        let dir = scratch();
+        let project = skill_project("eve-search-skill", "REVIEW-SKILL-BODY");
+        let turns = vec![
+            sse_tool_turn("", "call-1", "eve__search", r#"{"query":"fixture"}"#),
+            sse_silent_turn(),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        attach_project(&mut session, project.as_path(), false);
+        session
+            .agent_loop
+            .merge_catalog(&catalog_tools_fixture(pluginapi::approval::ToolShaping {
+                deferred: true,
+                ..pluginapi::approval::ToolShaping::default()
+            }))
+            .expect("fixture merges");
+        session.apply_policy_rule(PolicyRule::Allow);
+        assert!(
+            session
+                .tool_defs
+                .iter()
+                .any(|tool| tool.name == "eve__search"),
+            "the catalog tools are core defaults: {:?}",
+            session
+                .tool_defs
+                .iter()
+                .map(|tool| &tool.name)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !session
+                .tool_defs
+                .iter()
+                .any(|tool| tool.name == "tool/lazy"),
+            "the deferred tool is not advertised"
+        );
+        assert!(
+            !session.tool_defs.iter().any(|tool| tool.name == "review"),
+            "skills are search-first, not advertised as tools"
+        );
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("find fixture entries", &mut noop, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        let recorded = bodies.lock().expect("bodies");
+        assert_eq!(recorded.len(), 2, "round 0 plus one follow-up");
+        assert!(
+            recorded[0].contains("eve__search"),
+            "eve__search is advertised: {}",
+            recorded[0]
+        );
+        assert!(
+            !recorded[0].contains("tool/lazy"),
+            "the deferred tool stays hidden from the advertised request: {}",
+            recorded[0]
+        );
+        assert!(
+            !recorded[0].contains("fixture review skill"),
+            "skill descriptions are not advertised in context: {}",
+            recorded[0]
+        );
+        let follow_up = &recorded[1];
+        assert!(
+            follow_up.contains("tool/lazy"),
+            "search result names the deferred tool: {follow_up}"
+        );
+        assert!(
+            follow_up.contains("reportId: string") && follow_up.contains("limit?: integer"),
+            "search result carries the rendered signature: {follow_up}"
+        );
+        assert!(
+            follow_up.contains("fixture review skill") && follow_up.contains("SKILL.md"),
+            "search result includes the discovered skill and its path: {follow_up}"
+        );
+        session.surfaced_tools.insert("tool/lazy".to_string());
+        session.sync_agent_profile();
+        assert!(
+            session
+                .tool_defs
+                .iter()
+                .any(|tool| tool.name == "tool/lazy"),
+            "surfacing by exact name still advertises the deferred tool"
+        );
+    }
+
+    /// `eve__tool` resolves a deferred tool before admission: the Ask
+    /// prompt and approval record name the target, the target's
+    /// shaping applies, and the stub result reaches the follow-up.
+    #[test]
+    fn eve_tool_resolves_deferred_target_with_ask_record_and_shaping() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = scratch();
+        let output = r#"{"secret":"s3cret-value","summary":"fine summary"}"#;
+        let stub = format!(
+            r#"[{{"tool":"tool/lazy","output":{}}}]"#,
+            provider::esc(output)
+        );
+        std::env::set_var("WISP_SESSION_STUBS", &stub);
+        let turns = vec![
+            sse_tool_turn(
+                "",
+                "call-1",
+                "eve__tool",
+                r#"{"name":"tool/lazy","input":{"reportId":"r-7"}}"#,
+            ),
+            sse_silent_turn(),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        session
+            .agent_loop
+            .merge_catalog(&catalog_tools_fixture(pluginapi::approval::ToolShaping {
+                deferred: true,
+                model_output: pluginapi::approval::ModelOutputShape::JsonFields(vec![
+                    "summary".to_string()
+                ]),
+                ..pluginapi::approval::ToolShaping::default()
+            }))
+            .expect("fixture merges");
+        session.apply_policy_rule(PolicyRule::Ask);
+        assert!(!session
+            .tool_defs
+            .iter()
+            .any(|tool| tool.name == "tool/lazy"));
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("call the deferred tool", &mut noop, &mut NullPump);
+        let prompt = session
+            .view
+            .permission()
+            .expect("target approval prompt is shown");
+        assert_eq!(prompt.tool, "tool/lazy", "prompt names the target");
+        assert!(
+            prompt.detail.contains("reportId=r-7"),
+            "prompt carries the target input: {prompt:?}"
+        );
+        assert!(
+            session.agent_loop.approval_log().is_empty(),
+            "paused means no approval record yet"
+        );
+        let mut draw = |_: &ChatView| {};
+        session.handle_key_with_pump(InputKey::Char('y'), &mut draw, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        std::env::remove_var("WISP_SESSION_STUBS");
+        let log = session.agent_loop.approval_log();
+        assert_eq!(log.len(), 1, "only the target's call is recorded: {log:?}");
+        assert_eq!(log[0].tool, "tool/lazy", "record names the target");
+        assert_eq!(
+            log[0].decision,
+            pluginapi::approval::ApprovalDecision::AllowedByAsk,
+            "the target's Ask decision is recorded: {log:?}"
+        );
+        assert!(
+            log.iter().all(|record| record.tool != "eve__tool"),
+            "eve__tool never asks for its own approval: {log:?}"
+        );
+        let recorded = bodies.lock().expect("bodies");
+        assert_eq!(recorded.len(), 2, "round 0 plus one follow-up");
+        let follow_up = &recorded[1];
+        assert!(
+            follow_up.contains("fine summary"),
+            "the target's shaping carries the projected field: {follow_up}"
+        );
+        assert!(
+            !follow_up.contains("s3cret-value"),
+            "the target's shaping removes the secret field: {follow_up}"
+        );
+        let journal = journaled_message_text(&session);
+        assert!(
+            journal.contains("s3cret-value"),
+            "the journal keeps the full target output"
+        );
+    }
+
+    /// A hard-denied target called through `eve__tool` is denied at
+    /// the target's own gate, records the target's denial, and never
+    /// executes its stub.
+    #[test]
+    fn eve_tool_hard_denied_target_records_target_denial_and_never_runs() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = scratch();
+        std::env::set_var(
+            "WISP_SESSION_STUBS",
+            r#"[{"tool":"tool/lazy","output":"SHOULD-NOT-RUN"}]"#,
+        );
+        let turns = vec![
+            sse_tool_turn(
+                "",
+                "call-1",
+                "eve__tool",
+                r#"{"name":"tool/lazy","input":{"reportId":"r-7"}}"#,
+            ),
+            sse_silent_turn(),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        session
+            .agent_loop
+            .merge_catalog(&catalog_tools_fixture(
+                pluginapi::approval::ToolShaping::default(),
+            ))
+            .expect("fixture merges");
+        session.apply_policy_rule(PolicyRule::Allow);
+        session.hard_deny_tools.insert("tool/lazy".to_string());
+        session
+            .agent_loop
+            .set_approval_hard_denies(["tool/lazy".to_string()]);
+        session.sync_agent_profile();
+        assert!(
+            session.catalog_tools.borrow().denied.contains("tool/lazy"),
+            "the catalog tools know the target is denied"
+        );
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("call the denied target", &mut noop, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        std::env::remove_var("WISP_SESSION_STUBS");
+        let log = session.agent_loop.approval_log();
+        assert_eq!(log.len(), 1, "the target denial is recorded: {log:?}");
+        assert_eq!(log[0].tool, "tool/lazy", "record names the target");
+        assert_eq!(
+            log[0].decision,
+            pluginapi::approval::ApprovalDecision::DeniedByHardDeny,
+            "the target's hard deny is recorded: {log:?}"
+        );
+        assert!(
+            session.calls.borrow().is_empty(),
+            "the executor never ran the target: {:?}",
+            *session.calls.borrow()
+        );
+        let recorded = bodies.lock().expect("bodies");
+        assert_eq!(recorded.len(), 2);
+        let follow_up = &recorded[1];
+        assert!(
+            follow_up.contains("DeniedByHardDeny") && follow_up.contains("tool/lazy"),
+            "the model sees the target denial: {follow_up}"
+        );
+        assert!(
+            !follow_up.contains("SHOULD-NOT-RUN"),
+            "the denied target's stub never ran: {follow_up}"
+        );
+    }
+
+    /// Unknown, reserved, and skill targets fail at resolution before
+    /// admission, with the closest tools / skill reminder in the
+    /// model-visible result and no approval record.
+    #[test]
+    fn eve_tool_resolution_failures_fail_before_admission() {
+        let dir = scratch();
+        let project = skill_project("eve-tool-resolve-skill", "REVIEW-SKILL-BODY");
+        let turns = vec![
+            sse_tool_turn("", "call-1", "eve__tool", r#"{"name":"tool/laz"}"#),
+            sse_text_turn("noted"),
+            sse_tool_turn("", "call-2", "eve__tool", r#"{"name":"eve__search"}"#),
+            sse_text_turn("noted"),
+            sse_tool_turn("", "call-3", "eve__tool", r#"{"name":"review"}"#),
+            sse_text_turn("noted"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        attach_project(&mut session, project.as_path(), false);
+        session
+            .agent_loop
+            .merge_catalog(&catalog_tools_fixture(
+                pluginapi::approval::ToolShaping::default(),
+            ))
+            .expect("fixture merges");
+        session.apply_policy_rule(PolicyRule::Allow);
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("resolve unknown", &mut noop, &mut NullPump);
+        session.submit_with_pump("resolve reserved", &mut noop, &mut NullPump);
+        session.submit_with_pump("resolve skill", &mut noop, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        let recorded = bodies.lock().expect("bodies");
+        assert_eq!(recorded.len(), 6, "three calls, three follow-ups");
+        assert!(
+            recorded[1].contains("unknown tool") && recorded[1].contains("tool/lazy"),
+            "unknown target suggests closest tools: {}",
+            recorded[1]
+        );
+        assert!(
+            recorded[3].contains("reserved eve tool") && recorded[3].contains("call it directly"),
+            "reserved target reminds the direct call: {}",
+            recorded[3]
+        );
+        assert!(
+            recorded[5].contains("is a skill") && recorded[5].contains("eve__skill"),
+            "skill target reminds eve__skill: {}",
+            recorded[5]
+        );
+        assert!(
+            session.agent_loop.approval_log().is_empty(),
+            "resolution failures write no approval record"
+        );
+        assert!(
+            session.calls.borrow().is_empty(),
+            "resolution failures never reach the executor: {:?}",
+            *session.calls.borrow()
+        );
+    }
+
+    /// `eve__skill` returns a discovered skill body through the
+    /// executor and truncates a large body with the exact marker.
+    #[test]
+    fn eve_skill_returns_body_and_truncates_large_body() {
+        let dir = scratch();
+        let project = skill_project("eve-skill-body", "SKILL-BODY-OK");
+        let huge = format!(
+            "{}TAIL-MARKER",
+            "H".repeat(crate::catalog_tools::MAX_SKILL_OUTPUT_BYTES + 128)
+        );
+        write_skill(project.as_path(), "huge", "fixture huge skill", &huge);
+        let turns = vec![
+            sse_tool_turn("", "call-1", "eve__skill", r#"{"name":"review"}"#),
+            sse_silent_turn(),
+            sse_tool_turn("", "call-2", "eve__skill", r#"{"name":"huge"}"#),
+            sse_silent_turn(),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        attach_project(&mut session, project.as_path(), false);
+        session.apply_policy_rule(PolicyRule::Allow);
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("load review", &mut noop, &mut NullPump);
+        session.submit_with_pump("load huge", &mut noop, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        let recorded = bodies.lock().expect("bodies");
+        assert_eq!(recorded.len(), 4, "two calls, two follow-ups");
+        assert!(
+            recorded[1].contains("SKILL-BODY-OK"),
+            "the discovered body reaches the model: {}",
+            recorded[1]
+        );
+        assert!(
+            recorded[3].contains("[skill instructions truncated: output exceeded 16384 bytes]"),
+            "the large body carries the truncation marker: {}",
+            recorded[3]
+        );
+        assert!(
+            !recorded[3].contains("TAIL-MARKER"),
+            "the body is actually cut, not merely marked: {}",
+            recorded[3]
+        );
+    }
+
+    /// Project trust `never` disables discovered skills with a notice
+    /// and makes `eve__skill` report that no skills are available.
+    #[test]
+    fn eve_skill_trust_never_disables_skills() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = scratch();
+        let project = skill_project("eve-skill-trust", "REVIEW-SKILL-BODY");
+        let store_path = dir.join("trust-store");
+        let key = config::trust::canonical_key(project.as_path()).expect("project key");
+        std::fs::write(&store_path, format!("{key} = never\n")).expect("trust store writes");
+        let previous = std::env::var_os(config::trust::TRUST_FILE_ENV);
+        std::env::set_var(config::trust::TRUST_FILE_ENV, &store_path);
+        let mut session = session(&dir, None);
+        session.project_dir = project.as_path().to_path_buf();
+        session.apply_project_trust();
+        session.refresh_project_resources();
+        let trusted_empty = session.catalog_tools.borrow().skills.is_empty();
+        let noticed = system_lines(&session)
+            .iter()
+            .any(|line| line.contains("skills disabled"));
+        let ctx = looplib::ExecutorCtx::for_tests();
+        let error = looplib::ToolExecutor::execute(
+            session.agent_loop.executor_mut(),
+            &ctx,
+            "eve__skill",
+            br#"{"name":"review"}"#,
+        )
+        .expect_err("no skills are available under trust never");
+        match previous {
+            Some(value) => std::env::set_var(config::trust::TRUST_FILE_ENV, value),
+            None => std::env::remove_var(config::trust::TRUST_FILE_ENV),
+        }
+        assert!(trusted_empty, "trust never empties the skill catalog");
+        assert!(
+            noticed,
+            "the notice names disabled skills: {:?}",
+            system_lines(&session)
+        );
+        let reason = match error {
+            looplib::ToolError::Failed(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            other => panic!("expected a failed tool result, got {other:?}"),
+        };
+        assert!(reason.contains("no skills available"), "{reason}");
+    }
+
+    /// A host-submitted background task reports through `eve__task_wait`
+    /// in the real executor path, and its result reaches the follow-up.
+    #[test]
+    fn eve_task_wait_returns_host_submitted_report_through_executor() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-1", "eve__task_wait", r#"{"timeoutSeconds":5}"#),
+            sse_silent_turn(),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        session.apply_policy_rule(PolicyRule::Allow);
+        let id = session
+            .submit_background_task("index", |_ctx| Ok(b"TASK-OUTPUT".to_vec()))
+            .expect("task submits");
+        assert_eq!(id.as_str(), "task-1");
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("wait for the task", &mut noop, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        let recorded = bodies.lock().expect("bodies");
+        assert_eq!(recorded.len(), 2, "round 0 plus one follow-up");
+        let follow_up = &recorded[1];
+        assert!(
+            follow_up.contains("TASK-OUTPUT")
+                && follow_up.contains("task-1")
+                && follow_up.contains("succeeded")
+                && follow_up.contains("timedOut"),
+            "the task report reaches the model: {follow_up}"
+        );
+    }
+
+    /// `eve__task_cancel` requests cooperative cancellation through
+    /// the real executor and a later `eve__task_wait` returns the
+    /// cancelled report once the worker returns.
+    #[test]
+    fn eve_task_cancel_requests_cancellation_through_executor() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-1", "eve__task_cancel", r#"{"taskId":"task-1"}"#),
+            sse_silent_turn(),
+            sse_tool_turn("", "call-2", "eve__task_wait", r#"{"timeoutSeconds":5}"#),
+            sse_silent_turn(),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        session.apply_policy_rule(PolicyRule::Allow);
+        let id = session
+            .submit_background_task("slow", |ctx| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !ctx.is_cancelled() {
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                ctx.checkpoint()
+                    .map(|()| b"late".to_vec())
+                    .map_err(|error| error.to_string())
+            })
+            .expect("task submits");
+        assert_eq!(id.as_str(), "task-1");
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("cancel the task", &mut noop, &mut NullPump);
+        session.submit_with_pump("wait for the cancelled task", &mut noop, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        let recorded = bodies.lock().expect("bodies");
+        assert_eq!(recorded.len(), 4, "two calls, two follow-ups");
+        assert!(
+            recorded[1].contains("cancelRequested")
+                && recorded[1].contains("cooperative cancellation requested"),
+            "cancel reports the request: {}",
+            recorded[1]
+        );
+        assert!(
+            recorded[3].contains("task-1") && recorded[3].contains("cancelled"),
+            "the later wait returns the cancelled report: {}",
+            recorded[3]
         );
     }
 }

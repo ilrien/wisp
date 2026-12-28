@@ -108,6 +108,16 @@ prompt unless the operator's own `policy.deny_tools` names them. Subprocess
 plugins run with ambient user authority — conformance is a wire audit,
 not a security audit.
 
+Optional built-in web tools are opt-in through user config
+`tools.builtins = web_fetch,web_search`. `tool/web_fetch` is an in-process,
+text-only HTTP client with a per-hop SSRF address guard, redirect and body
+caps, and an optional `web.url_policy = seen-only` admission set.
+`tool/web_search` sends the query to an operator-configured
+`web.search_endpoint` with no bundled search vendor, default endpoint, or
+live paid calls in the gates. The guards cover only these tools' requests
+and are not a sandbox: shell, plugins, and MCP servers keep ambient user
+authority.
+
 This repository contains the shipped workspace and the approved
 research/design documents. The implementation follows the gated
 milestones in [`docs/design/implementation-plan.md`](docs/design/implementation-plan.md)

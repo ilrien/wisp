@@ -111,9 +111,23 @@ comma-separated plugin names), `plugins.dir` (default empty;
 absolute directory holding plugin binaries),
 `tools.builtins` (default empty = all optional built-ins disabled;
 comma-separated optional built-in names from the fixed set, currently
-`diagnostics` and `ask_question`; **user layer only** — a project-layer
-value is retained only to report that the suggestion is ignored, never
-applied; an empty value disables optional built-ins),
+`diagnostics`, `ask_question`, `web_fetch`, and `web_search`; **user layer
+only** — a project-layer value is retained only to report that the
+suggestion is ignored, never applied; an empty value disables optional
+built-ins),
+`web.url_policy` (default `any`; `any` or `seen-only`; **user layer
+only**; the `tool/web_fetch` URL admission policy — `seen-only` admits
+only canonical URLs seen in direct user messages or successful
+`tool/web_search` results, while the SSRF address guard always applies
+under both values),
+`web.search_endpoint` (default empty = no search provider configured;
+absolute `http://` or `https://` URL of the operator's search provider,
+up to 2048 bytes, no userinfo, fragment, backslash, whitespace, or
+control bytes; loopback is allowed because the operator chose it;
+**user layer only**), `web.search_api_key_env` (default empty; plain
+environment variable name; its value is read at call time and sent only
+as a `Bearer` token to the configured search endpoint, never stored in
+config or journaled; **user layer only**),
 `tools.surface` (default empty = nothing surfaced; comma-separated
 exact tool names that join the advertised list from deferred tools,
 1–32 names under the identifier rule; **user layer only** — a
@@ -151,13 +165,21 @@ Validation (`InvalidValue`, naming the key and the constraint):
   `both_timeouts_are_ranged_and_quota_has_an_inclusive_floor`.
 - `plugins.dir`, when set, must be absolute.
 - `tools.builtins` must name only supported optional built-ins
-  (`diagnostics`, `ask_question`); empty entries, duplicates, and
-  unknown names are `InvalidValue` naming the user file and line. A
-  project-layer value is ignored with a notice and never enables
-  anything; callers degrade an invalid user value to disabled with a
-  session notice instead of failing startup. Optional built-ins are
-  host capabilities outside the default loadout bundle and follow the
-  same operator-consent rule as user-layer plugin composition.
+  (`diagnostics`, `ask_question`, `web_fetch`, `web_search`); empty
+  entries, duplicates, and unknown names are `InvalidValue` naming the
+  user file and line. A project-layer value is ignored with a notice and
+  never enables anything; callers degrade an invalid user value to
+  disabled with a session notice instead of failing startup. Optional
+  built-ins are host capabilities outside the default loadout bundle and
+  follow the same operator-consent rule as user-layer plugin composition.
+- `web.url_policy` must be `any` or `seen-only`; `web.search_endpoint` is
+  validated as an absolute `http://`/`https://` URL with a non-empty host
+  under the syntax bounds above (including the 2048-byte cap);
+  `web.search_api_key_env` must be a plain environment identifier. All
+  three are user-layer only: a project-layer suggestion is ignored with a
+  notice, and an invalid user value degrades the web tools to disabled
+  with one session notice instead of failing startup (the same
+  degrade-with-notice rule as `tools.builtins`).
 - `policy.approval` and `policy.approval.<tool-name>` must carry one of
   the five shape words; an unknown word is `InvalidValue` naming the
   available shapes, a malformed tool key is refused, and an invalid

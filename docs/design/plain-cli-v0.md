@@ -448,15 +448,16 @@ and [`worktree-v0.md`](worktree-v0.md#where-the-session-comes-in).
 
 Optional built-ins are opt-in host capabilities outside the six-member
 default bundle. The shipped optional built-ins are bounded local
-diagnostics/code navigation and the interactive `ask_question` tool,
-enabled only in the user layer:
+diagnostics/code navigation, the interactive `ask_question` tool, and the
+guarded web tools `web_fetch` and `web_search`, enabled only in the user
+layer:
 
 ```text
-tools.builtins = diagnostics,ask_question
+tools.builtins = diagnostics,ask_question,web_fetch,web_search
 ```
 
 Leaving the key unset (or setting it empty) keeps the capability off: no
-`tool/diagnostics` schema is sent, and a direct call returns Unavailable.
+optional tool schema is sent, and a direct call returns Unavailable.
 An unknown, empty-entry, or duplicate value disables optional built-ins
 with one session notice instead of blocking startup; a project-layer
 `tools.builtins` value is ignored with a notice and cannot enable
@@ -514,6 +515,42 @@ text line in `ui.inbox` (`wisp answer --text <answer>`); a dismissal or
 cancellation returns `{"interrupted":true}`. The tool is absent from the
 default loadout and costs zero when disabled. See
 [`tool-approval-shapes-v0.md`](tool-approval-shapes-v0.md#ask_question-opt-in-built-in).
+
+Two further optional built-ins provide guarded web access, both off by
+default and enabled only in the user layer (`tools.builtins = web_fetch`
+and/or `web_search`; a project-layer value is ignored with a notice):
+
+- `tool/web_fetch` fetches one `http://`/`https://` URL through an
+  in-process, text-only HTTP client. Every hop is parsed under a strict
+  URL allowlist and resolved through the system resolver, and the tool
+  dials only the checked public addresses (loopback, private, link-local,
+  metadata, and mapped addresses are refused before any socket opens).
+  It follows up to 10 redirects with a fresh guard on each hop, uses one
+  overall 15-second deadline, caps headers at 16 KiB, raw body at 256 KiB,
+  and extracted text at 64 KiB, converts HTML to deterministic text, and
+  refuses compressed bodies, non-UTF-8 charsets, and binary content types.
+  Optional user-layer `web.url_policy = seen-only` admits only canonical
+  URLs seen in direct user messages or successful `web_search` results;
+  `web.url_policy = any` (the default) skips only that extra admission
+  check. It sends no credentials, cookies, or proxy headers.
+- `tool/web_search` queries the operator-configured user-layer
+  `web.search_endpoint` (an absolute HTTP(S) URL; loopback is allowed
+  because the operator chose it) with `POST` JSON
+  `{"query":"…","limit":N}`. With no endpoint set it refuses cleanly
+  naming `web.search_endpoint`; when `web.search_api_key_env` names an
+  environment variable, its value is read at call time and sent only as a
+  `Bearer` header to that endpoint. Redirects are not followed, responses
+  are bounded, and results are shaped to a bounded JSON object
+  (`title`, `url`, `snippet`; URL validated and canonicalized).
+- Both pass the same catalog, exact hard-deny, approval shape/base
+  policy, hook, executor, and journal path as every host tool, and each
+  descriptor uses the default 20,000-byte offload shaping. Wisp ships no
+  bundled search vendor, default endpoint, remote fetch backend, or live
+  or paid calls in its gates. The SSRF and seen-URL guards cover only
+  `tool/web_fetch`'s own requests and are defense-in-depth, not a sandbox;
+  shell, plugins, and MCP servers keep ambient user authority. The full
+  contract and not-shipped list are in
+  [`web-tools-v0.md`](web-tools-v0.md).
 
 ## Resumed context and capability state
 

@@ -509,6 +509,15 @@ core is hardened (workspace lints, O_EXCL placement, bounded reads,
   the channel decision seam; see
   [approval shapes](design/tool-approval-shapes-v0.md).
   [Shipping approval policy](design/safety-yolo-v0.md)
+- **Built-in web tools v0 (done, Phase 2 parity slice).** Opt-in
+  `tool/web_fetch` (in-process text-only HTTP client with per-hop SSRF
+  address guard, redirect/body caps, and optional seen-only URL policy)
+  and `tool/web_search` (operator-configured HTTP search endpoint with
+  optional bearer token from a named environment variable), both under
+  user-layer `tools.builtins = web_fetch,web_search`. Ships no bundled
+  search vendor, default endpoint, remote fetch backend, or live paid
+  calls in gates; the guards cover those tools' own requests only and add
+  no sandbox claim. [Web tools contract](design/web-tools-v0.md)
 - **EVE-86: LSP/DAP tools.** Backlog item only — needs design +
   conformance before any implementation. RD-38 shipped a separate,
   opt-in, bounded in-process diagnostics/code-navigation built-in

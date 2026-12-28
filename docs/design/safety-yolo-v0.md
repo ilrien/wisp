@@ -111,9 +111,27 @@ tools.builtins = ask_question
   and no wait returns `{"status":"unavailable"}` immediately; dismissal
   or cancellation returns `{"interrupted":true}`. There is no durable
   park resume across process death and no web approval UI for questions.
+- **Built-in web tools** (`web_fetch`, `web_search`) are opt-in optional
+  built-ins outside the default loadout: both require user-layer
+  `tools.builtins` (`web_fetch,web_search`), project-layer values are
+  ignored, and both pass the same catalog, exact hard-deny, approval
+  shape/base policy, hook, executor, and journal path as every host tool.
+  `tool/web_fetch` is an in-process text-only HTTP client whose SSRF
+  guard refuses non-public addresses before any socket opens on every
+  redirect hop, and whose optional `web.url_policy = seen-only` admits
+  only canonical URLs seen in direct user messages or successful
+  `web_search` results. `tool/web_search` sends the query to the
+  operator-configured `web.search_endpoint` (no bundled vendor or default
+  endpoint) with an optional bearer token from the named environment
+  variable. These guards and policies cover those tools' own requests
+  only and are defense-in-depth, not a sandbox: shell, loadout plugins,
+  and MCP servers keep the user's ambient authority and can still reach
+  any address the OS allows. No live or paid search/fetch calls run in
+  the gates.
 
 The full contract, eve citations, and the explicit not-shipped list are
-in [`tool-approval-shapes-v0.md`](tool-approval-shapes-v0.md). The
+in [`tool-approval-shapes-v0.md`](tool-approval-shapes-v0.md); the web
+tool contract is in [`web-tools-v0.md`](web-tools-v0.md). The
 subprocess-plugin ambient-authority model is unchanged: approval is
 consent, not containment.
 

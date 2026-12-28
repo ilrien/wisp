@@ -1,7 +1,7 @@
 # Built-in web tools v0 (`web_fetch`, `web_search`)
 
 Phase 2 parity slice: eve's built-in web tools, shipped SSRF-safe and
-offline-fixtureable. Contract first; the host path lands against this
+offline-fixtureable. Contract first; the host path ships against this
 document.
 
 Cited eve docs (main-branch docs; read 2026-12-28):
@@ -72,8 +72,9 @@ Each passes the same catalog build, exact hard-deny
 executor, and journal path as every host tool. `pluginapi`'s
 `destructive_class("tool/web_fetch")` classifies it as `Network`
 because its method is `fetch`; `tool/web_search` is not classified.
-Both are read-only local tools by shape and are gated by the operator's
-normal approval policy — no eve-style exemption.
+Both are read-only with respect to the workspace (no writes or execution)
+and are gated by the operator's normal approval policy — no eve-style
+exemption.
 
 ### Tool schemas
 
@@ -97,6 +98,11 @@ normal approval policy — no eve-style exemption.
 Unknown fields and wrong types are refused by the gate's strict schema;
 the tool's own parser repeats the bounds and loads the result error
 into the journaled failure the model reads.
+
+Both descriptors carry `shaping.offload = Some(OffloadContent::default())`
+(20,000-byte model threshold, `Inline` fallback) with all other shaping at
+its defaults, so an oversized result can be offloaded through the existing
+tool-result shaping path like any other host tool.
 
 ### Configuration keys (user layer only)
 
@@ -200,9 +206,9 @@ IPv6 is refused outright rather than unwrapped, per the contract.
   root-relative, relative, and query-only forms; dot segments normalized),
   bounded by 2048 bytes, re-checked by the seen-URL guard when enabled,
   and then re-admitted by the SSRF guard.
-- One overall 15-second deadline covers DNS, connect, TLS, and every
-  hop; connect attempts use the remaining deadline with a 5-second
-  connect budget.
+- One overall 15-second deadline covers DNS, connect, TLS, headers,
+  body, and every redirect hop; connect attempts and reads use the
+  remaining deadline (there is no separate per-connect budget).
 - Response headers are capped at 16 KiB; more fails the call.
 - The raw body read stops at **256 KiB** (or at the end of the body if
   smaller). Oversize is not an error: the first 256 KiB are kept and
@@ -239,7 +245,10 @@ line-break tags (`p`, `div`, `li`, `tr`, `h1`–`h6`, `br`, `pre`,
 `blockquote`, `section`, `article`, `header`, `footer`, `table`, `ul`,
 `ol`, `dt`, `dd`, `hr`) become newlines; remaining tags are stripped;
 common named and numeric entities are decoded; whitespace is normalized
-(blank-line runs collapse to one, line ends are trimmed). No DOM, CSS, or
+(blank-line runs collapse to one, line ends are trimmed). Control
+characters other than newline and tab are folded into whitespace; plain-
+text bodies normalize CR/CRLF line endings and replace control
+characters other than newline and tab with spaces. No DOM, CSS, or
 JavaScript is evaluated.
 
 Result shapes:
@@ -364,9 +373,12 @@ rules (scheme, host, port, path; no userinfo/fragment/control bytes).
   ```
 
   `results` is required; extra object fields are ignored. `url` is
-  required, absolute `http://`/`https://`, 1..=2048 bytes. `title` and
-  `snippet` are optional strings (missing/empty becomes `""`) and are
-  truncated on UTF-8 boundaries to 300 and 1000 bytes. Malformed JSON,
+  required and parsed under the same URL allowlist as `web_fetch`
+  (`ParsedUrl::parse`: lowercase `http://`/`https://`, visible ASCII,
+  no fragment/backslash/userinfo, 1..=2048 bytes, valid host and port)
+  and then canonicalized before shaping and seen-set recording. `title`
+  and `snippet` are optional strings (missing/empty becomes `""`) and
+  are truncated on UTF-8 boundaries to 300 and 1000 bytes. Malformed JSON,
   a missing/non-array `results`, a missing/invalid result URL, or more
   than 100 results fails the call with a bounded reason.
 - Shaping: only the first `limit` results are kept (more are dropped and

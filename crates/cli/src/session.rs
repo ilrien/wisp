@@ -44519,16 +44519,14 @@ pub(crate) mod tests {
         )
         .expect("steer message appends");
         let mut seen = Vec::new();
-        let reply = session
-            .prompt_turn(
-                "run steered",
-                &mut NullPump,
-                &mut |_: &str, kind, _: &str| {
-                    seen.push(matches!(kind, PromptKind::Approval));
-                    Ok(PromptAnswer::supervised(true))
-                },
-            )
-            .expect("the turn settles");
+        let outcome = session.prompt_turn(
+            "run steered",
+            &mut NullPump,
+            &mut |_: &str, kind, _: &str| {
+                seen.push(matches!(kind, PromptKind::Approval));
+                Ok(PromptAnswer::supervised(true))
+            },
+        );
         server.join().expect("server drains");
         assert_eq!(seen, vec![true], "the steered call asked once");
         assert!(
@@ -44536,11 +44534,10 @@ pub(crate) mod tests {
             "a supervisor answer must not run the call"
         );
         let _ = std::fs::remove_file(&marker);
+        let error = outcome.expect_err("the denied call fails the turn");
         assert!(
-            reply
-                .as_deref()
-                .is_some_and(|text| text.contains("steered denied")),
-            "the model reads the denial: {reply:?}"
+            error.contains("DeniedBySteered"),
+            "the model reads the denial: {error}"
         );
         let log = session.agent_loop.approval_log();
         assert!(
@@ -44552,7 +44549,14 @@ pub(crate) mod tests {
             !session.agent_loop.approval_steered_by().is_empty(),
             "a non-caller denial keeps the steer list"
         );
-        assert_eq!(bodies.lock().expect("bodies").len(), 3);
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 3);
+        assert!(
+            sent[2].contains("DeniedBySteered"),
+            "the denial reaches the model: {}",
+            sent[2]
+        );
+        drop(sent);
 
         let headless_dir = scratch();
         let headless_marker = std::env::temp_dir().join(format!(
@@ -44598,13 +44602,12 @@ pub(crate) mod tests {
             },
         )
         .expect("headless steer message appends");
-        let headless_reply = headless
-            .exec_turn("run headless steered")
-            .expect("headless turn settles");
+        let headless_outcome = headless.exec_turn("run headless steered");
         headless_server.join().expect("server drains");
+        let error = headless_outcome.expect_err("the denied call fails the headless turn");
         assert!(
-            headless_reply.contains("headless denied"),
-            "the model reads the denial: {headless_reply:?}"
+            error.contains("DeniedBySteered"),
+            "the model reads the denial: {error}"
         );
         assert!(
             !headless_marker.exists(),
@@ -44624,7 +44627,13 @@ pub(crate) mod tests {
             !requests.iter().any(|r| r.text.starts_with("confirm\n")),
             "no approval prompt is published without a caller: {requests:?}"
         );
-        assert_eq!(headless_bodies.lock().expect("bodies").len(), 3);
+        let sent = headless_bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 3);
+        assert!(
+            sent[2].contains("DeniedBySteered"),
+            "the headless denial reaches the model: {}",
+            sent[2]
+        );
     }
 
     #[test]

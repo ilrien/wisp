@@ -142,67 +142,67 @@ fn ui_reads_the_outbox_back_decoded() {
         !shown.contains("elsewhere"),
         "another session's lines are not shown: {shown}"
     );
+}
 
-    /// `--text` answers an `ask_question` prompt: the free-form text is
-    /// written verbatim as the answer line for the request id.
-    #[test]
-    fn answer_text_writes_one_free_form_answer() {
-        let dir = scratch("text");
-        let root = dir.join("session");
-        std::fs::create_dir_all(&root).expect("the root exists");
-        let root_arg = root.display().to_string();
+/// `--text` answers an `ask_question` prompt: the free-form text is
+/// written verbatim as the answer line for the request id.
+#[test]
+fn answer_text_writes_one_free_form_answer() {
+    let dir = scratch("text");
+    let root = dir.join("session");
+    std::fs::create_dir_all(&root).expect("the root exists");
+    let root_arg = root.display().to_string();
 
-        let output = run(
-            &dir,
-            &[
-                "answer",
-                "--dir",
-                &root_arg,
-                "--session",
-                "s-1",
-                "--text",
-                "  Beta  ",
-                "q-2",
-            ],
-        );
-        assert!(
-            output.status.success(),
-            "the text answer queues: {}",
-            stderr_of(&output)
-        );
-        let (answers, _) = inbox::read_ui_answers_from(&root.join(inbox::UI_ANSWER_FILE), 0)
-            .expect("the answers read");
-        assert_eq!(answers.len(), 1, "one answer lands");
-        assert_eq!(answers[0].token, "q-2");
-        assert_eq!(answers[0].session, "s-1");
-        assert_eq!(answers[0].text, "Beta");
+    let output = run(
+        &dir,
+        &[
+            "answer",
+            "--dir",
+            &root_arg,
+            "--session",
+            "s-1",
+            "--text",
+            "  Beta  ",
+            "q-2",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "the text answer queues: {}",
+        stderr_of(&output)
+    );
+    let (answers, _) = inbox::read_ui_answers_from(&root.join(inbox::UI_ANSWER_FILE), 0)
+        .expect("the answers read");
+    assert_eq!(answers.len(), 1, "one answer lands");
+    assert_eq!(answers[0].token, "q-2");
+    assert_eq!(answers[0].session, "s-1");
+    assert_eq!(answers[0].text, "Beta");
 
-        let empty_dir = scratch("text-empty");
-        let empty_root = empty_dir.join("session");
-        std::fs::create_dir_all(&empty_root).expect("the root exists");
-        let empty_arg = empty_root.display().to_string();
-        let refused = run(
-            &empty_dir,
-            &[
-                "answer",
-                "--dir",
-                &empty_arg,
-                "--session",
-                "s-1",
-                "--text",
-                "   ",
-                "q-2",
-            ],
-        );
-        assert!(!refused.status.success(), "an empty text answer refuses");
-        assert!(
-            stderr_of(&refused).contains("--text needs a non-empty answer"),
-            "the refusal names the reason: {}",
-            stderr_of(&refused)
-        );
-        assert!(
-            !empty_root.join(inbox::UI_ANSWER_FILE).exists(),
-            "a refused text answer writes nothing"
-        );
-    }
+    let empty_dir = scratch("text-empty");
+    let empty_root = empty_dir.join("session");
+    std::fs::create_dir_all(&empty_root).expect("the root exists");
+    let empty_arg = empty_root.display().to_string();
+    let refused = run(
+        &empty_dir,
+        &[
+            "answer",
+            "--dir",
+            &empty_arg,
+            "--session",
+            "s-1",
+            "--text",
+            "   ",
+            "q-2",
+        ],
+    );
+    assert!(!refused.status.success(), "an empty text answer refuses");
+    assert!(
+        stderr_of(&refused).contains("--text needs a non-empty answer"),
+        "the refusal names the reason: {}",
+        stderr_of(&refused)
+    );
+    assert!(
+        !empty_root.join(inbox::UI_ANSWER_FILE).exists(),
+        "a refused text answer writes nothing"
+    );
 }

@@ -334,9 +334,10 @@ Schema (`ParamSchema`; `options` is a JSON value, `ParamKind::Json`):
   loop; ask_question park → outbox question → answer from stdin or the
   answer file → model sees `{"status":"answered","answer":…}`;
   headless returns `{"status":"unavailable"}`; interrupted on
-  dismissal; `DeniedBySteered` through the exec answer path; channel
-  host `decide` settling a `question` park with an `answer` and
-  refusing a missing one.
+  dismissal; `DeniedBySteered` for a supervisor answer and the
+  no-caller exec path after a live steer join; channel host `decide`
+  settling a `question` park with an `answer` and refusing a missing
+  one.
 - `cli` process tests (`optional_builtins.rs`, `answer.rs`): the
   shipped binary with `tools.builtins = ask_question` offers the tool
   only when enabled; `wisp answer --text` writes the answer line; a

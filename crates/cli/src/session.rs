@@ -45194,11 +45194,13 @@ pub(crate) mod tests {
             r#"[{"tool":"tool/big","output":"ended"},{"tool":"tool/plain","output":"sibling settled"}]"#,
         );
         let mut turn = sse_json(&format!(
-            "{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{{}}}}}},{{\"index\":1,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{{}}}}}}]}},\"finish_reason\":null}}]}}",
+            "{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{}}}},{{\"index\":1,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{}}}}]}},\"finish_reason\":null}}]}}",
             provider::esc("call-1"),
             provider::esc("tool/big"),
+            provider::esc("{}"),
             provider::esc("call-2"),
-            provider::esc("tool/plain")
+            provider::esc("tool/plain"),
+            provider::esc("{}")
         ));
         turn.push_str(&sse_json(
             "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
@@ -45224,8 +45226,9 @@ pub(crate) mod tests {
         let journal = journaled_message_text(&session);
         assert!(
             journal.contains("sibling settled"),
-            "the same-step sibling settled and the journal keeps it; journal head: {}",
-            &journal[..journal.len().min(800)]
+            "the same-step sibling settled and the journal keeps it; journal head: {}; bodies: {:?}",
+            &journal[..journal.len().min(800)],
+            recorded
         );
     }
 

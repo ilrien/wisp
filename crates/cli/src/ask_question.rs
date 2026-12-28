@@ -183,23 +183,22 @@ pub(crate) fn normalize_answer(request: &QuestionRequest, raw: &str) -> Result<S
 }
 
 /// `{"status":"answered","answer":"…"}` for one settled question.
-pub(crate) fn answered_result(answer: &str) -> Vec<u8> {
+pub(crate) fn answered_result(answer: &str) -> String {
     format!(
         "{{\"status\":\"answered\",\"answer\":{}}}",
         provider::esc(answer)
     )
-    .into_bytes()
 }
 
 /// `{"status":"unavailable"}` when the session cannot request input.
-pub(crate) fn unavailable_result() -> Vec<u8> {
-    b"{\"status\":\"unavailable\"}".to_vec()
+pub(crate) fn unavailable_result() -> String {
+    "{\"status\":\"unavailable\"}".to_string()
 }
 
 /// `{"interrupted":true}` when the question was dismissed or the turn
 /// cancelled before an answer arrived.
-pub(crate) fn interrupted_result() -> Vec<u8> {
-    b"{\"interrupted\":true}".to_vec()
+pub(crate) fn interrupted_result() -> String {
+    "{\"interrupted\":true}".to_string()
 }
 
 #[cfg(test)]
@@ -282,7 +281,7 @@ mod tests {
             .expect_err("oversize question")
             .contains("exceeds"));
         assert_eq!(
-            String::from_utf8(answered_result("Blue")).expect("utf8"),
+            answered_result("Blue"),
             "{\"status\":\"answered\",\"answer\":\"Blue\"}"
         );
     }

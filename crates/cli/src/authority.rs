@@ -951,13 +951,11 @@ mod tests {
             shown.iter().any(|name| name == "tool/lazy"),
             "a surfaced deferred tool is advertised: {shown:?}"
         );
-        let denied: BTreeSet<String> = Vec::new();
         let withheld = provider_tools(&catalog, &|name: &str| name == "tool/lazy", &surfaced);
         assert!(
             !withheld.iter().any(|tool| tool.name == "tool/lazy"),
             "a denied tool stays hidden even when surfaced"
         );
-        let _ = denied;
     }
 
     #[test]

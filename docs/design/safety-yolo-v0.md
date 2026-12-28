@@ -64,6 +64,59 @@ before dispatch, and headless calls that require an answer fail.
   without a grant scope falls back to its saved project provenance, and
   one with neither stays usable until revoked.
 
+### Approval shapes and `ask_question` (v0)
+
+User-layer config adds the eve-parity shape keys beside `policy.deny_tools`:
+
+```text
+policy.approval = never | always | once | auto | steered
+policy.approval.<tool-name> = never | always | once | auto | steered
+tools.builtins = ask_question
+```
+
+- **One authority model.** Shapes compose inside the same
+  `ApprovalGate::check` as catalog/schema validation, exact hard denies,
+  agent allowlists, the base `Allow`/`Ask`/`Deny` rule, the armed
+  destructive gate, session grants, and the approver. A shape can add a
+  gate but never remove one; hard denies and schema still run first. The
+  keys are user-layer only — a project-layer suggestion is ignored with
+  one notice. No new CLI command is added.
+- **`always()`** asks on every call and is never remembered. **`once()`**
+  asks until a person approves, then remembers the approval for that
+  tool's final name for the rest of the session; a denial revokes it. A
+  plain `Ask`/`always()` source dominates `once()` memory and asks every
+  call. **`never()`** adds no gate and is the omitted default.
+- **`auto()`** sends the exact call to a host-injected decision-model
+  seam, `AutoClassifier`: `Clear` adds nothing, `Caution` or any
+  classifier error/oversize input asks. Wisp ships no decision model and
+  makes no network call in its gates; with no classifier installed
+  `auto()` asks (headless: denies). The verdict is an opinion, not a
+  guarantee.
+- **`steered()`** asks only after a `steer.inbox` message from another
+  surface joined the running turn. Only the local interactive caller can
+  approve while steered; an answer through the supervisor file,
+  `wisp answer`, the web wait, or the channel decision surface is
+  refused with `DeniedBySteered`, and a surface with no caller denies
+  without parking. An accepted caller approval or the caller's own
+  message clears the steer list. This is surface provenance, not
+  authenticated identity.
+- **`ask_question`** is an opt-in optional built-in outside the default
+  loadout: when enabled in the user config the host offers
+  `tool/ask_question` (question plus optional two or three
+  label/description choices). It passes the same catalog, hard-deny,
+  approval, journal, and executor gate as every host tool. It parks as
+  `question` on `ui.outbox`; interactive prompts, bounded stdin waits,
+  `ui.inbox` text answers (`wisp answer --text`), and a `question` park
+  on the channel decision surface settle it. A surface with no caller
+  and no wait returns `{"status":"unavailable"}` immediately; dismissal
+  or cancellation returns `{"interrupted":true}`. There is no durable
+  park resume across process death and no web approval UI for questions.
+
+The full contract, eve citations, and the explicit not-shipped list are
+in [`tool-approval-shapes-v0.md`](tool-approval-shapes-v0.md). The
+subprocess-plugin ambient-authority model is unchanged: approval is
+consent, not containment.
+
 ## Project trust and execution boundary
 
 - **Project trust (`ask`/`always`/`never`).** The first open of a project is

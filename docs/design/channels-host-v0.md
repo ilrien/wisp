@@ -180,33 +180,47 @@ it.
 ### `SessionSink::decide`
 
 An approval click from the adapter is a `ChannelDecision { session_id,
-qid, allow, receipt }`. The host settles it through the same UI answer
-file `wisp answer` writes:
+qid, allow, answer, receipt }`. The host settles it through the same UI
+answer file `wisp answer` writes:
 
 1. Validate the session id, the qid (`1..=64` bytes of printable ASCII
    with no whitespace, colon, or NUL), and the receipt.
 2. Read `<root>/ui.outbox` with the existing inbox reader. The decision
    is accepted only when the outbox holds a request with that exact
-   `qid` **and** that session id **and** the request's method line is
-   `confirm`. A missing outbox, an unknown qid, a qid from another
-   session, and a `notify` notice are all refused with `Err` — a forged
-   or stale button cannot consent to a later question.
-3. Read `<root>/ui.inbox`. If a well-formed `y`/`n` answer for that
-   session and qid is already present, return `Ok(())` without
-   appending (idempotent, and the duplicate decision receipt is recorded
-   in memory).
-4. Otherwise append one `eve/ui-answer-v0` line via the existing
+   `qid` **and** that session id, and the request's method line is a
+   park this decision can settle: `confirm` for a consent decision or
+   `question` for an `ask_question` park. A missing outbox, an unknown
+   qid, a qid from another session, and a `notify` notice are all
+   refused with `Err` — a forged or stale button cannot consent to a
+   later question.
+3. Match the decision to the park: a `confirm` park requires
+   `answer: None` and uses `allow` (`y`/`n`); a `question` park requires
+   `answer: Some(text)` — non-empty after trimming, at most 4096 bytes,
+   with control characters other than newline and tab refused — and
+   ignores `allow`. A `confirm` with answer text or a `question` without
+   an answer text is refused before anything is written. The adapters
+   currently map button clicks (`allow`, `answer: None`); a question
+   answer is seam work for platform question prompts, not a shipped
+   Slack/Discord question UI.
+4. Read `<root>/ui.inbox`. If a well-formed answer for that session and
+   qid is already present (`y`/`n` for `confirm`; any non-empty text for
+   `question`), return `Ok(())` without appending (idempotent, and the
+   duplicate decision receipt is recorded in memory).
+5. Otherwise append one `eve/ui-answer-v0` line via the existing
    `corelib::inbox::append_ui_answer` with token = qid, session =
-   `session_id`, and text `y` or `n` — byte-for-byte the line
-   `wisp answer --dir <root> --session <session_id> <qid> y|n` writes.
+   `session_id`, and text `y`/`n` (confirm) or the trimmed answer text
+   (question) — byte-for-byte the line `wisp answer --dir <root>
+   --session <session_id> <qid> y|n` or `wisp answer --dir <root>
+   --session <session_id> --text <answer> <qid>` writes.
 
 The parked exec child (waiting under `WISP_WEB_UI_APPROVAL=1`) reads the
 answer file, matches session id and qid, and resumes or denies through
-the session's own approval gate. The answer file says yes or no; the
-session still decides what yes means. Decision receipts are remembered
-per session in process; a duplicate click returns `Ok(())` without
-reading or writing again. There is no journal note for a decision; the
-durable idempotence check is the answer file itself.
+the session's own approval gate, delivering a question answer to the
+model as the tool result. The answer file says yes or no, or carries the
+question's text; the session still decides what yes means. Decision
+receipts are remembered per session in process; a duplicate click returns
+`Ok(())` without reading or writing again. There is no journal note for a
+decision; the durable idempotence check is the answer file itself.
 
 ## Outbound replies
 

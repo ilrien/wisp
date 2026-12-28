@@ -501,7 +501,13 @@ core is hardened (workspace lints, O_EXCL placement, bounded reads,
   `pluginapi`. It informs the prompt badge and read-only tool
   scoping. The loop's shape-based Ask gate is optional. The production
   CLI starts at Allow for eligible tools, with exact configured
-  hard denials and explicit `/policy ask`.
+  hard denials and explicit `/policy ask`. Phase 2 parity adds the
+  declarative eve shapes (`never`/`always`/`once`/`auto`/`steered`) from
+  user-layer `policy.approval` config, the `AutoClassifier` seam, the
+  `steered()` caller-only join rule, and the opt-in `ask_question`
+  built-in with text answers on `ui.inbox` / `wisp answer --text` /
+  the channel decision seam; see
+  [approval shapes](design/tool-approval-shapes-v0.md).
   [Shipping approval policy](design/safety-yolo-v0.md)
 - **EVE-86: LSP/DAP tools.** Backlog item only — needs design +
   conformance before any implementation. RD-38 shipped a separate,

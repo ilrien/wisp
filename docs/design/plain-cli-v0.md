@@ -447,11 +447,12 @@ and [`worktree-v0.md`](worktree-v0.md#where-the-session-comes-in).
 ## Optional built-ins (RD-38)
 
 Optional built-ins are opt-in host capabilities outside the six-member
-default bundle. The shipped optional built-in is bounded local diagnostics
-and code navigation, enabled only in the user layer:
+default bundle. The shipped optional built-ins are bounded local
+diagnostics/code navigation and the interactive `ask_question` tool,
+enabled only in the user layer:
 
 ```text
-tools.builtins = diagnostics
+tools.builtins = diagnostics,ask_question
 ```
 
 Leaving the key unset (or setting it empty) keeps the capability off: no
@@ -498,6 +499,21 @@ and missing, unsupported, or out-of-index outlines explain the fallback
 instead of failing the session. LSP/DAP tools and additional provider
 integrations remain deferred (EVE-86); this built-in does not claim
 compiler or language-server parity.
+
+When `ask_question` is enabled the host adds one in-process,
+read-only tool, `tool/ask_question`: the model asks one question with
+optional two or three label/description choices (`ParamKind::Json` for
+`options`), and the call passes the same catalog, exact hard-denial,
+approval shape/base policy, journal, and executor path as every host
+tool. An interactive surface prompts the operator (plain line prompt or
+fullscreen question prompt); a headless surface with no caller and no
+answer wait returns `{"status":"unavailable"}` immediately. A bounded
+wait (`WISP_WEB_UI_APPROVAL=1` + `WISP_UI_ANSWER_WAIT_SECS`) parks the
+question on `ui.outbox` under the `question` method and settles from a
+text line in `ui.inbox` (`wisp answer --text <answer>`); a dismissal or
+cancellation returns `{"interrupted":true}`. The tool is absent from the
+default loadout and costs zero when disabled. See
+[`tool-approval-shapes-v0.md`](tool-approval-shapes-v0.md#ask_question-opt-in-built-in).
 
 ## Resumed context and capability state
 

@@ -143,6 +143,102 @@ pub fn slack_signature(secret: &str, timestamp: &str, body: &[u8]) -> String {
     format!("v0={}", hex(&hmac_sha256(secret.as_bytes(), &message)))
 }
 
+/// The GitHub webhook signature:
+/// `sha256=<lowercase hex HMAC-SHA256 over the raw body>` keyed by the
+/// webhook secret (`X-Hub-Signature-256`).
+pub fn github_signature(secret: &str, body: &[u8]) -> String {
+    format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), body)))
+}
+
+/// Parses GitHub's RFC 3339 UTC timestamp form
+/// (`YYYY-MM-DDTHH:MM:SSZ`, with optional fractional seconds) into Unix
+/// seconds. Only the UTC `Z` designator is accepted; any other offset is
+/// `None`. Ranges and leap days are validated, and pre-epoch instants are
+/// refused.
+pub fn parse_rfc3339_utc(raw: &str) -> Option<u64> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 || !raw.is_ascii() {
+        return None;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = digits(&bytes[0..4])? as i64;
+    let month = digits(&bytes[5..7])? as u32;
+    let day = digits(&bytes[8..10])? as u32;
+    let hour = digits(&bytes[11..13])?;
+    let minute = digits(&bytes[14..16])?;
+    let second = digits(&bytes[17..19])?;
+    let mut rest = &raw[19..];
+    if let Some(stripped) = rest.strip_prefix('.') {
+        let count = stripped
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if count == 0 {
+            return None;
+        }
+        rest = &stripped[count..];
+    }
+    if rest != "Z" {
+        return None;
+    }
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let second = second.min(59);
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = i64::from((month + 9) % 12);
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+fn digits(bytes: &[u8]) -> Option<u64> {
+    let mut value = 0_u64;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u64::from(byte - b'0');
+    }
+    Some(value)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// Whether two signatures match, compared without an early exit: the cost
 /// is the same whatever prefix they share, and a length mismatch is a
 /// miss rather than a panic.
@@ -239,6 +335,65 @@ mod tests {
         assert_ne!(signature, slack_signature("secret2", "1700000000", b"{}"));
         assert_ne!(signature, slack_signature("secret", "1700000001", b"{}"));
         assert_ne!(signature, slack_signature("secret", "1700000000", b"[]"));
+    }
+
+    #[test]
+    fn github_signatures_match_the_documented_vector() {
+        // GitHub's documented validation example: secret
+        // "It's a Secret to Everybody", payload "Hello, World!".
+        assert_eq!(
+            github_signature("It's a Secret to Everybody", b"Hello, World!"),
+            "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+        );
+        assert!(github_signature("secret", b"{}").starts_with("sha256="));
+        assert_eq!(
+            github_signature("secret", b"{}").len(),
+            "sha256=".len() + 64
+        );
+        assert_ne!(
+            github_signature("secret", b"{}"),
+            github_signature("secret", b"[]")
+        );
+        assert_ne!(
+            github_signature("secret", b"{}"),
+            github_signature("secret2", b"{}")
+        );
+    }
+
+    #[test]
+    fn rfc3339_utc_timestamps_parse_and_invalid_forms_are_refused() {
+        assert_eq!(parse_rfc3339_utc("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_rfc3339_utc("2023-11-14T22:13:20Z"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2023-11-14T22:13:20.123Z"),
+            Some(1_700_000_000)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2024-02-29T00:00:00Z"),
+            Some(1_709_164_800)
+        );
+        assert_eq!(
+            parse_rfc3339_utc("2023-11-14T22:13:20"),
+            None,
+            "missing Z designator"
+        );
+        for bad in [
+            "",
+            "not a time",
+            "2023-02-29T00:00:00Z",
+            "2023-13-01T00:00:00Z",
+            "2023-11-14T24:00:00Z",
+            "2023-11-14T22:13:20+00:00",
+            "1969-12-31T23:59:59Z",
+            "2023-11-14T22:13:20.Z",
+            "2023-11-14 22:13:20Z",
+            "café-11-14T22:13:20Z",
+        ] {
+            assert_eq!(parse_rfc3339_utc(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

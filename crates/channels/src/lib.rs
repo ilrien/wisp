@@ -1,8 +1,9 @@
 //! channels: the messaging adapters behind one typed seam
-//! (`docs/design/channels-v0.md`): a Discord gateway and a Slack webhook
-//! receiver, both mapping platform events to [`looplib::channel::ChannelTurn`]
-//! and [`looplib::channel::ChannelDecision`] values a host [`SessionSink`]
-//! consumes.
+//! (`docs/design/channels-v0.md`, `docs/design/channels-v1.md`): a Discord
+//! gateway, a Slack webhook receiver, and the Telegram and GitHub mention
+//! webhook receivers, all mapping platform events to
+//! [`looplib::channel::ChannelTurn`] and [`looplib::channel::ChannelDecision`]
+//! values a host [`SessionSink`] consumes.
 //!
 //! Rules this crate keeps:
 //!
@@ -19,9 +20,13 @@
 //!   allocates no session root. Delivery is the host's `SessionSink`.
 pub mod address;
 pub mod gateway;
+pub mod github;
 pub mod http;
+pub mod mention;
 pub mod sign;
 pub mod slack;
+pub mod telegram;
+pub mod webhook;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -406,6 +411,379 @@ pub fn slack_send(
             .json_error()
             .unwrap_or_else(|| "no error".to_string());
         return Err(format!("slack send refused: {reason}"));
+    }
+    Ok(())
+}
+
+/// The Telegram webhook adapter as the host holds it.
+pub struct TelegramChannel {
+    pub secret_token_env: String,
+    pub bot_token_env: String,
+    pub owner_id_env: String,
+    pub bot_username_env: String,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The Bot API base for outbound replies. `None` refuses `deliver`.
+    pub api_base: Option<String>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<telegram::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for TelegramChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TelegramChannel")
+            .field("secret_token_env", &self.secret_token_env)
+            .field("bot_token_env", &self.bot_token_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("bot_username_env", &self.bot_username_env)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("api_base", &self.api_base)
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl TelegramChannel {
+    pub fn new() -> Self {
+        Self {
+            secret_token_env: "WISP_TELEGRAM_SECRET_TOKEN".to_string(),
+            bot_token_env: "WISP_TELEGRAM_BOT_TOKEN".to_string(),
+            owner_id_env: "WISP_TELEGRAM_OWNER_ID".to_string(),
+            bot_username_env: "WISP_TELEGRAM_BOT_USERNAME".to_string(),
+            sink: None,
+            post: None,
+            api_base: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+}
+
+impl Default for TelegramChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for TelegramChannel {
+    fn describe(&self) -> String {
+        "telegram".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for TelegramChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.secret_token_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unverified requests",
+                self.secret_token_env
+            ));
+        };
+        let Some(owner) = env_value(&self.owner_id_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        };
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let bot_username = std::env::var(&self.bot_username_env).unwrap_or_default();
+        let receiver = telegram::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = telegram::ReceiverConfig {
+            owner_id: owner,
+            bot_username,
+            secret,
+            sink,
+            log: self.log.clone(),
+            now: None,
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "telegram webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let Some(api_base) = self.api_base.as_deref() else {
+            return Err("no outbound endpoint configured".to_string());
+        };
+        let token = std::env::var(&self.bot_token_env).unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("{} unset", self.bot_token_env));
+        }
+        telegram_send(post.as_ref(), api_base, &token, reply)
+    }
+}
+
+/// Telegram's Bot API origin, for a host that wants the default.
+pub const DEFAULT_TELEGRAM_API: &str = "https://api.telegram.org";
+
+/// The Bot API's text bound: 4096 UTF-16 code units. Longer replies are
+/// clipped on a character boundary and marked with the host's marker.
+const TELEGRAM_TEXT_UNITS: usize = 4096;
+
+fn bound_telegram_text(text: &str) -> String {
+    if text.encode_utf16().count() <= TELEGRAM_TEXT_UNITS {
+        return text.to_string();
+    }
+    let marker = "\n…[truncated]";
+    let marker_units = marker.encode_utf16().count();
+    let limit = TELEGRAM_TEXT_UNITS.saturating_sub(marker_units);
+    let mut out = String::new();
+    let mut units = 0;
+    for character in text.chars() {
+        let width = character.len_utf16();
+        if units + width > limit {
+            break;
+        }
+        out.push(character);
+        units += width;
+    }
+    out.push_str(marker);
+    out
+}
+
+fn redact_token(error: &str, token: &str) -> String {
+    if token.is_empty() {
+        return error.to_string();
+    }
+    error.replace(token, "[redacted]")
+}
+
+/// Posts one reply through Telegram's `sendMessage`.
+///
+/// The route is `<chat id>` or `<chat id>:<message_thread_id>`; the
+/// second form adds the forum topic's `message_thread_id`. The bot token
+/// is part of the Bot API URL path and is scrubbed from any transport
+/// error string returned here.
+pub fn telegram_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let (chat, thread) = match reply.route.split_once(':') {
+        Some((chat, thread)) if !thread.is_empty() => (chat, Some(thread)),
+        _ => (reply.route.as_str(), None),
+    };
+    if !address::is_qid(chat) {
+        return Err(format!("route {:?} names no chat", reply.route));
+    }
+    let mut body = serde_json::json!({
+        "chat_id": chat,
+        "text": bound_telegram_text(&reply.text),
+    });
+    if let Some(thread) = thread {
+        let id = thread
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| format!("route {:?} names no Telegram thread id", reply.route))?;
+        body["message_thread_id"] = serde_json::json!(id);
+    }
+    let url = format!("{}/bot{token}/sendMessage", api_base.trim_end_matches('/'));
+    let response = post
+        .post_json(&url, &[], &body.to_string())
+        .map_err(|error| format!("telegram send failed: {}", redact_token(&error, token)))?;
+    if !response.ok() {
+        return Err(format!(
+            "telegram send refused with status {}",
+            response.status
+        ));
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(&response.body).ok();
+    if parsed
+        .as_ref()
+        .and_then(|value| value.get("ok"))
+        .and_then(|ok| ok.as_bool())
+        == Some(false)
+    {
+        let reason = parsed
+            .as_ref()
+            .and_then(|value| value.get("description"))
+            .and_then(|description| description.as_str())
+            .unwrap_or("no description");
+        return Err(format!("telegram send refused: {reason}"));
+    }
+    Ok(())
+}
+
+/// The GitHub mention webhook adapter as the host holds it.
+pub struct GithubChannel {
+    pub webhook_secret_env: String,
+    pub bot_token_env: String,
+    pub owner_id_env: String,
+    pub bot_login_env: String,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The GitHub API base for outbound replies. `None` refuses `deliver`.
+    pub api_base: Option<String>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<github::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for GithubChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GithubChannel")
+            .field("webhook_secret_env", &self.webhook_secret_env)
+            .field("bot_token_env", &self.bot_token_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("bot_login_env", &self.bot_login_env)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("api_base", &self.api_base)
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl GithubChannel {
+    pub fn new() -> Self {
+        Self {
+            webhook_secret_env: "WISP_GITHUB_WEBHOOK_SECRET".to_string(),
+            bot_token_env: "WISP_GITHUB_TOKEN".to_string(),
+            owner_id_env: "WISP_GITHUB_OWNER_ID".to_string(),
+            bot_login_env: "WISP_GITHUB_BOT_LOGIN".to_string(),
+            sink: None,
+            post: None,
+            api_base: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+}
+
+impl Default for GithubChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for GithubChannel {
+    fn describe(&self) -> String {
+        "github".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for GithubChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.webhook_secret_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unsigned requests",
+                self.webhook_secret_env
+            ));
+        };
+        let Some(owner) = env_value(&self.owner_id_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        };
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let bot_login = std::env::var(&self.bot_login_env).unwrap_or_default();
+        let receiver = github::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = github::ReceiverConfig {
+            owner_id: owner,
+            bot_login,
+            secret,
+            sink,
+            log: self.log.clone(),
+            now: None,
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "github webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let Some(api_base) = self.api_base.as_deref() else {
+            return Err("no outbound endpoint configured".to_string());
+        };
+        let token = std::env::var(&self.bot_token_env).unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("{} unset", self.bot_token_env));
+        }
+        github_send(post.as_ref(), api_base, &token, reply)
+    }
+}
+
+/// GitHub's REST API origin, for a host that wants the default.
+pub const DEFAULT_GITHUB_API: &str = "https://api.github.com";
+
+/// Posts one reply as an issue comment on the repository issue or pull
+/// request the route names (`<owner>/<repo>#<number>`).
+pub fn github_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let (owner, repo, issue) = github::parse_reply_route(&reply.route)
+        .ok_or_else(|| format!("route {:?} names no issue", reply.route))?;
+    let body = serde_json::json!({ "body": reply.text });
+    let url = format!(
+        "{}/repos/{owner}/{repo}/issues/{issue}/comments",
+        api_base.trim_end_matches('/')
+    );
+    let headers = [
+        http::Header::new("Authorization", format!("Bearer {token}")),
+        http::Header::new("Accept", "application/vnd.github+json"),
+        http::Header::new("X-GitHub-Api-Version", "2026-03-10"),
+        http::Header::new("User-Agent", "wisp-channels"),
+    ];
+    let response = post.post_json(&url, &headers, &body.to_string())?;
+    if !response.ok() {
+        return Err(format!(
+            "github send refused with status {}",
+            response.status
+        ));
     }
     Ok(())
 }

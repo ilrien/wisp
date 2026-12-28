@@ -12,6 +12,8 @@
 pub enum Adapter {
     Discord,
     Slack,
+    Telegram,
+    Github,
 }
 
 impl Adapter {
@@ -19,6 +21,8 @@ impl Adapter {
         match self {
             Self::Discord => "discord",
             Self::Slack => "slack",
+            Self::Telegram => "telegram",
+            Self::Github => "github",
         }
     }
 }
@@ -309,6 +313,45 @@ mod tests {
         assert_eq!(discord_digest.len(), 32);
         assert_eq!(slack_digest.len(), 32);
         assert_ne!(discord_digest, slack_digest, "the key is in the digest");
+    }
+
+    #[test]
+    fn every_adapter_builds_its_own_prefix_and_the_same_digest_width() {
+        for (adapter, name) in [
+            (Adapter::Discord, "discord"),
+            (Adapter::Slack, "slack"),
+            (Adapter::Telegram, "telegram"),
+            (Adapter::Github, "github"),
+        ] {
+            let key = ConversationKey::new(adapter, Scope::Channel, "same").expect("key");
+            assert_eq!(key.key(), format!("{name}:channel:same"));
+            let prefix = format!("{name}-channel-");
+            let digest = key
+                .session_id()
+                .strip_prefix(&prefix)
+                .expect("the adapter prefix");
+            assert_eq!(digest.len(), 32);
+            assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            let expected_receipt = format!("{name}:ev-1");
+            assert_eq!(
+                receipt(adapter, "ev-1").as_deref(),
+                Some(expected_receipt.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn a_forum_topic_and_a_group_are_mutually_exclusive_keys() {
+        let group = ConversationKey::new(Adapter::Telegram, Scope::Channel, "-1001").expect("key");
+        let topic =
+            ConversationKey::new_thread(Adapter::Telegram, "-1001", "77").expect("thread key");
+        assert_eq!(group.key(), "telegram:channel:-1001");
+        assert_eq!(topic.key(), "telegram:thread:-1001.77");
+        assert_eq!(topic.route(), "-1001:77");
+        let issue = ConversationKey::new(Adapter::Github, Scope::Channel, "owner/wisp#42")
+            .expect("issue key");
+        assert_eq!(issue.key(), "github:channel:owner/wisp#42");
+        assert_eq!(issue.route(), "owner/wisp#42");
     }
 
     #[test]

@@ -45040,6 +45040,7 @@ fn shaping_fixture_catalog(
     pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("builds")
 }
 
+#[derive(Debug)]
 struct FixtureHandle;
 impl pluginapi::registry::Disposable for FixtureHandle {
     fn describe(&self) -> String {

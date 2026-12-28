@@ -209,7 +209,7 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
         names.push(crate::ask_question::ASK_QUESTION_TOOL);
     }
     let activate = || -> Activator {
-        Box::new(|| Ok(Box::new(NullHost) as Box<dyn pluginapi::registry::Disposable>))
+        Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
     };
     let mut registry = Registry::new();
     let id = corelib::PluginId::new("eve-host").expect("static plugin id");
@@ -583,6 +583,7 @@ pub(crate) fn workspace_sandbox_verdict(
 }
 
 #[cfg(test)]
+#[derive(Debug)]
 struct NullHost;
 #[cfg(test)]
 impl pluginapi::registry::Disposable for NullHost {

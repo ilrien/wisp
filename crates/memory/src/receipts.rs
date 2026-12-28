@@ -309,7 +309,7 @@ impl MemoryJournal {
             .replay(|item| {
                 if let corelib::journal::ReplayItem::Record(record) = item {
                     let event = record.event();
-                    match decode_event(&event) {
+                    match decode_event(event) {
                         Ok(Some(receipt)) => records.push(receipt),
                         Ok(None) => {}
                         Err(error) => {
@@ -352,7 +352,7 @@ pub fn read_receipts(dir: &Path, session: &SessionId) -> Result<Vec<MemoryReceip
     corelib::segments::replay_session_dir(dir, session, |item| {
         if let corelib::journal::ReplayItem::Record(record) = item {
             let event = record.event();
-            match decode_event(&event) {
+            match decode_event(event) {
                 Ok(Some(receipt)) => records.push(receipt),
                 Ok(None) => {}
                 Err(error) => {

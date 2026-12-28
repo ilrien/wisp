@@ -347,8 +347,19 @@ impl<'a> Reader<'a> {
         if self.position < self.buffer.len() {
             return Ok(true);
         }
-        self.buffer.clear();
-        self.position = 0;
+        self.fill_more()
+    }
+
+    fn fill_more(&mut self) -> Result<bool, String> {
+        if self.position >= self.buffer.len() {
+            self.buffer.clear();
+            self.position = 0;
+        } else if self.position > 0 {
+            self.buffer.copy_within(self.position.., 0);
+            let pending = self.buffer.len() - self.position;
+            self.buffer.truncate(pending);
+            self.position = 0;
+        }
         let left = remaining(self.deadline)?;
         self.stream
             .set_read_timeout(Some(left))
@@ -389,7 +400,7 @@ impl<'a> Reader<'a> {
             if pending > max + 1 {
                 return Err("response line exceeds the cap".to_string());
             }
-            if !self.ensure_buffered()? {
+            if !self.fill_more()? {
                 if self.position < self.buffer.len() {
                     return Err("response ended mid-line".to_string());
                 }

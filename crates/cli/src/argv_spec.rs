@@ -162,7 +162,7 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
                 flags: &["--dir", "--api-base", "--port", "--demo"],
                 positionals: &[ArgvPositional {
                     index: 1,
-                    candidates: &["discord", "slack", "telegram", "github"],
+                    candidates: &["discord", "slack", "telegram", "github", "linear", "twilio"],
                 }],
                 values: &[],
             },

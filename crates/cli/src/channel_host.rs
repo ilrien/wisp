@@ -256,7 +256,10 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
     let Some(id) = parts.next() else {
         return Err(format!("conversation {conversation:?} has no id"));
     };
-    if !matches!(adapter, "discord" | "slack" | "telegram" | "github") {
+    if !matches!(
+        adapter,
+        "discord" | "slack" | "telegram" | "github" | "linear" | "twilio"
+    ) {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
         ));
@@ -1088,6 +1091,20 @@ mod tests {
                     .expect("key"),
                 "owner/wisp#42",
             ),
+            (
+                ConversationKey::new(
+                    Adapter::Linear,
+                    Scope::Channel,
+                    "ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
+                )
+                .expect("key"),
+                "ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
+            ),
+            (
+                ConversationKey::new(Adapter::Twilio, Scope::Dm, "+15550001111.+15552223333")
+                    .expect("key"),
+                "+15550001111.+15552223333",
+            ),
         ];
         for (key, route) in cases {
             assert_eq!(
@@ -1108,6 +1125,8 @@ mod tests {
             "slack:thread:C1",
             "telegram:thread:-100123",
             "github:thread:owner/wisp#42",
+            "linear:thread:ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
+            "twilio:channel:+15550001111.+15552223333",
             "discord:channel:a:b",
             "bogus:dm:C1",
             "slack:channel:C 1",
@@ -1166,6 +1185,67 @@ mod tests {
         assert_eq!(reply.text, "GITHUB");
         assert!(f.scratch.path().join(&telegram_turn.session_id).is_dir());
         assert!(f.scratch.path().join(&github_turn.session_id).is_dir());
+    }
+
+    #[test]
+    fn linear_and_twilio_turns_start_sessions_and_queue_their_routes() {
+        let f = fixture("v2-adapters");
+        let linear_key = ConversationKey::new(
+            Adapter::Linear,
+            Scope::Channel,
+            "ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
+        )
+        .expect("linear key");
+        let linear_turn = ChannelTurn {
+            conversation: "linear:channel:ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9".to_string(),
+            session_id: linear_key.session_id().to_string(),
+            receipt: "linear:delivery-1".to_string(),
+            prompt: "linear prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&linear_turn).expect("linear starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(0).release(TurnOutcome {
+            reply: Some("LINEAR".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("linear reply queued");
+        assert_eq!(reply.route, "ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9");
+        assert_eq!(
+            reply.conversation,
+            "linear:channel:ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9"
+        );
+        assert_eq!(reply.session_id, linear_key.session_id());
+        assert_eq!(reply.text, "LINEAR");
+
+        let twilio_key =
+            ConversationKey::new(Adapter::Twilio, Scope::Dm, "+15550001111.+15552223333")
+                .expect("twilio key");
+        let twilio_turn = ChannelTurn {
+            conversation: "twilio:dm:+15550001111.+15552223333".to_string(),
+            session_id: twilio_key.session_id().to_string(),
+            receipt: "twilio:SM0123456789abcdef0123456789abcdef".to_string(),
+            prompt: "sms prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&twilio_turn).expect("twilio starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(1).release(TurnOutcome {
+            reply: Some("TWILIO".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("twilio reply queued");
+        assert_eq!(reply.route, "+15550001111.+15552223333");
+        assert_eq!(reply.session_id, twilio_key.session_id());
+        assert_eq!(reply.text, "TWILIO");
+        assert!(f.scratch.path().join(&linear_turn.session_id).is_dir());
+        assert!(f.scratch.path().join(&twilio_turn.session_id).is_dir());
     }
 
     #[test]

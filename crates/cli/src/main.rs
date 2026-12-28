@@ -117,7 +117,7 @@ fn usage() -> ! {
     eprintln!("       wisp web [workspace-root] [--port <port>] [--demo]");
     eprintln!("       wisp serve [project-root] [--port <port>] [--demo]");
     eprintln!("       wisp channels list");
-    eprintln!("       wisp channels serve <discord|slack|telegram|github> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]");
+    eprintln!("       wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]");
     eprintln!("       {}", EXEC_USAGE);
     eprintln!("       {}", doctor::USAGE);
     eprintln!("       wisp usage [session-root]");

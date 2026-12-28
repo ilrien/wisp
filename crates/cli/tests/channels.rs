@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LIST_USAGE: &str = "usage: wisp channels list";
-const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 struct Scratch(PathBuf);
 
@@ -222,13 +222,15 @@ fn rfc3339_now() -> String {
 }
 
 #[test]
-fn channels_list_prints_all_four_adapters_with_env_state_and_never_a_value() {
+fn channels_list_prints_all_six_adapters_with_env_state_and_never_a_value() {
     let output = listing(
         &[
             ("WISP_DISCORD_TOKEN", "super-secret-discord-value"),
             ("WISP_SLACK_SIGNING_SECRET", "super-secret-slack-value"),
             ("WISP_TELEGRAM_SECRET_TOKEN", "super-secret-telegram-value"),
             ("WISP_GITHUB_WEBHOOK_SECRET", "super-secret-github-value"),
+            ("WISP_LINEAR_WEBHOOK_SECRET", "super-secret-linear-value"),
+            ("WISP_TWILIO_AUTH_TOKEN", "super-secret-twilio-value"),
         ],
         &["channels", "list"],
     );
@@ -240,7 +242,7 @@ fn channels_list_prints_all_four_adapters_with_env_state_and_never_a_value() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 4, "{stdout}");
+    assert_eq!(lines.len(), 6, "{stdout}");
     assert!(
         lines[0].starts_with("discord discord gateway channel "),
         "{stdout}"
@@ -287,6 +289,42 @@ fn channels_list_prints_all_four_adapters_with_env_state_and_never_a_value() {
     );
     assert!(
         lines[3].contains("bot_login=WISP_GITHUB_BOT_LOGIN:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[4].starts_with("linear linear webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[4].contains("webhook_secret=WISP_LINEAR_WEBHOOK_SECRET:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[4].contains("api_key=WISP_LINEAR_API_KEY:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[4].contains("bot_username=WISP_LINEAR_BOT_USERNAME:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[5].starts_with("twilio twilio sms webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[5].contains("auth_token=WISP_TWILIO_AUTH_TOKEN:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[5].contains("account_sid=WISP_TWILIO_ACCOUNT_SID:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[5].contains("owner_phone=WISP_TWILIO_OWNER_PHONE:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[5].contains("webhook_url=WISP_TWILIO_WEBHOOK_URL:unset"),
         "{stdout}"
     );
     assert!(!stdout.contains("super-secret"), "{stdout}");
@@ -449,6 +487,49 @@ fn serve_missing_environment_exits_2_naming_only_variables_and_creates_nothing()
         "a missing-env refusal never prints a value: {stderr}"
     );
     assert!(!channels_dir.exists());
+
+    let mut linear_cmd = isolated_cmd(dir, &creds, &state);
+    linear_cmd
+        .env("WISP_LINEAR_OWNER_ID", "owner-1")
+        .env("WISP_LINEAR_WEBHOOK_SECRET", "super-secret-linear-secret")
+        .args([
+            "channels",
+            "serve",
+            "linear",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
+    let output = linear_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_LINEAR_API_KEY"), "{stderr}");
+    assert!(
+        !stderr.contains("super-secret-linear-secret"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
+
+    let mut twilio_cmd = isolated_cmd(dir, &creds, &state);
+    twilio_cmd
+        .env("WISP_TWILIO_OWNER_PHONE", "+15550001111")
+        .env("WISP_TWILIO_AUTH_TOKEN", "super-secret-twilio-auth")
+        .args([
+            "channels",
+            "serve",
+            "twilio",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
+    let output = twilio_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_TWILIO_ACCOUNT_SID"), "{stderr}");
+    assert!(stderr.contains("WISP_TWILIO_WEBHOOK_URL"), "{stderr}");
+    assert!(
+        !stderr.contains("super-secret-twilio-auth"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
 }
 
 #[test]
@@ -469,7 +550,7 @@ fn serve_flag_and_adapter_refusals_exit_2_before_creating_anything() {
         (
             "discord port",
             &["discord", "--dir", channels_arg, "--port", "0"],
-            "--port applies only to slack, telegram, and github",
+            "--port applies only to slack, telegram, github, linear, and twilio",
         ),
         (
             "bad api base",

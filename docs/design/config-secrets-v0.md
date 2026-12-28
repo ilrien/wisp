@@ -114,6 +114,11 @@ comma-separated optional built-in names from the fixed set, currently
 `diagnostics` and `ask_question`; **user layer only** — a project-layer
 value is retained only to report that the suggestion is ignored, never
 applied; an empty value disables optional built-ins),
+`tools.surface` (default empty = nothing surfaced; comma-separated
+exact tool names that join the advertised list from deferred tools,
+1–32 names under the identifier rule; **user layer only** — a
+project-layer value is retained only to report that the suggestion is
+ignored, never applied; an invalid value stops session startup),
 `session.quota_bytes` (default 1073741824 = 1 GiB, minimum
 1048576), `policy.deny_tools` (default empty; comma-separated exact
 names that are the CLI's only tool denials — the host ships no

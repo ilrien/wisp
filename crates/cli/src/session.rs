@@ -45193,15 +45193,23 @@ pub(crate) mod tests {
             "WISP_SESSION_STUBS",
             r#"[{"tool":"tool/big","output":"ended"},{"tool":"tool/plain","output":"sibling settled"}]"#,
         );
-        let mut turn = sse_json(&format!(
-            "{{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{}}}},{{\"index\":1,\"id\":{},\"function\":{{\"name\":{},\"arguments\":{}}}}]}},\"finish_reason\":null}}]}}",
-            provider::esc("call-1"),
-            provider::esc("tool/big"),
-            provider::esc("{}"),
-            provider::esc("call-2"),
-            provider::esc("tool/plain"),
-            provider::esc("{}")
-        ));
+        let object = |index: u32, id: &str, name: &str| {
+            format!(
+                "{{\"index\":{index},\"id\":{},\"function\":{{\"name\":{},\"arguments\":{}}}}",
+                provider::esc(id),
+                provider::esc(name),
+                provider::esc("{}")
+            )
+        };
+        let calls_json = format!(
+            "[{},{}]",
+            object(0, "call-1", "tool/big"),
+            object(1, "call-2", "tool/plain")
+        );
+        let mut turn_body = String::from(r#"{"choices":[{"delta":{"tool_calls":"#);
+        turn_body.push_str(&calls_json);
+        turn_body.push_str(r#","finish_reason":null}}]}"#);
+        let mut turn = sse_json(&turn_body);
         turn.push_str(&sse_json(
             "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
         ));

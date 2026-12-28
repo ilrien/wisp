@@ -45193,19 +45193,25 @@ pub(crate) mod tests {
             "WISP_SESSION_STUBS",
             r#"[{"tool":"tool/big","output":"ended"},{"tool":"tool/plain","output":"sibling settled"}]"#,
         );
-        let object = |index: u32, id: &str, name: &str| {
-            format!(
-                "{{\"index\":{index},\"id\":{},\"function\":{{\"name\":{},\"arguments\":{}}}}",
-                provider::esc(id),
-                provider::esc(name),
-                provider::esc("{}")
-            )
-        };
-        let calls_json = format!(
-            "[{},{}]",
-            object(0, "call-1", "tool/big"),
-            object(1, "call-2", "tool/plain")
-        );
+        let mut object = String::from("{\"index\":");
+        object.push_str("0");
+        object.push_str(",\"id\":");
+        object.push_str(&provider::esc("call-1"));
+        object.push_str(",\"function\":{\"name\":");
+        object.push_str(&provider::esc("tool/big"));
+        object.push_str(",\"arguments\":");
+        object.push_str(&provider::esc("{}"));
+        object.push('}');
+        object.push('}');
+        let mut object2 = String::from("{\"index\":1,\"id\":");
+        object2.push_str(&provider::esc("call-2"));
+        object2.push_str(",\"function\":{\"name\":");
+        object2.push_str(&provider::esc("tool/plain"));
+        object2.push_str(",\"arguments\":");
+        object2.push_str(&provider::esc("{}"));
+        object2.push('}');
+        object2.push('}');
+        let calls_json = format!("[{},{}]", object, object2);
         let mut turn_body = String::from(r#"{"choices":[{"delta":{"tool_calls":"#);
         turn_body.push_str(&calls_json);
         turn_body.push_str(r#","finish_reason":null}}]}"#);

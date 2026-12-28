@@ -4,10 +4,10 @@
 use corelib::inbox;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -389,6 +389,150 @@ fn read_http_request(mut stream: &TcpStream) -> std::io::Result<String> {
         request.extend_from_slice(&buffer[..count]);
     }
     Ok(String::from_utf8_lossy(&request[header_end..header_end + content_length]).into_owned())
+}
+
+fn read_raw_http_request(stream: &mut TcpStream) -> std::io::Result<String> {
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let header_end = loop {
+        let count = stream.read(&mut buffer)?;
+        if count == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "request ended before headers",
+            ));
+        }
+        request.extend_from_slice(&buffer[..count]);
+        if let Some(position) = request.windows(4).position(|value| value == b"\r\n\r\n") {
+            break position + 4;
+        }
+        if request.len() > 64 * 1024 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request headers too large",
+            ));
+        }
+    };
+    let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+    let content_length = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while request.len() < header_end + content_length {
+        let count = stream.read(&mut buffer)?;
+        if count == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "request ended in body",
+            ));
+        }
+        request.extend_from_slice(&buffer[..count]);
+    }
+    request.truncate(header_end + content_length);
+    Ok(String::from_utf8_lossy(&request).into_owned())
+}
+
+fn raw_http_response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+    let mut response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
+type RawRoute = dyn Fn(&str) -> Vec<u8> + Send + Sync + 'static;
+
+struct RawServer {
+    address: SocketAddr,
+    requests: Arc<Mutex<Vec<String>>>,
+    connections: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl RawServer {
+    fn start(route: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind raw server");
+        let address = listener.local_addr().expect("raw address");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking raw listener");
+        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let route: Arc<RawRoute> = Arc::new(route);
+        let recorded = Arc::clone(&requests);
+        let counted = Arc::clone(&connections);
+        let halt = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(180);
+            while !halt.load(Ordering::SeqCst) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        let route = Arc::clone(&route);
+                        let recorded = Arc::clone(&recorded);
+                        thread::spawn(move || {
+                            if stream
+                                .set_read_timeout(Some(Duration::from_secs(10)))
+                                .is_err()
+                                || stream
+                                    .set_write_timeout(Some(Duration::from_secs(10)))
+                                    .is_err()
+                            {
+                                return;
+                            }
+                            let Ok(request) = read_raw_http_request(&mut stream) else {
+                                return;
+                            };
+                            recorded
+                                .lock()
+                                .expect("requests lock")
+                                .push(request.clone());
+                            let response = route(&request);
+                            let _ = stream.write_all(&response);
+                            let _ = stream.flush();
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            address,
+            requests,
+            connections,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{}", self.address, path)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().expect("requests lock").clone()
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for RawServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 type Router = dyn Fn(&str) -> String + Send + Sync + 'static;
@@ -1121,5 +1265,456 @@ fn optional_ask_question_wait_path_and_configured_shapes_answer_through_the_bina
         shape_requests[2].contains("SHAPE-RAN"),
         "the approved tool call ran and its output reached the model: {}",
         shape_requests[2]
+    );
+}
+
+#[test]
+fn optional_web_tools_are_opt_in_and_user_layer_only() {
+    ensure_loadout_binaries();
+    let fixture = Fixture::new("web-optin");
+    write_real_project(&fixture.project);
+
+    fn run_schema_probe(fixture: &Fixture, tag: &str, prompt: &str) -> (Output, Vec<String>) {
+        let marker = prompt.to_string();
+        let server = MockServer::start(move |body| {
+            if body.contains(&marker) {
+                text_response("WEB-OPT-IN-OK")
+            } else {
+                text_response("UNRELATED")
+            }
+        });
+        let root = fixture.temp.path().join(format!("sess-{tag}"));
+        let output = fixture.exec_with_provider(&root, prompt, server.base_url());
+        (output, server.requests())
+    }
+
+    fixture.set_user_config("# no optional builtins\n");
+    let (output, requests) = run_schema_probe(&fixture, "default", "WEB-DEFAULT-PROBE");
+    assert_success("web tools default off", &output);
+    assert!(stdout_text(&output).contains("WEB-OPT-IN-OK"));
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        !requests[0].contains("\"name\":\"tool/web_fetch\"")
+            && !requests[0].contains("\"name\":\"tool/web_search\""),
+        "web tools are absent unless opted in: {}",
+        requests[0]
+    );
+    assert!(
+        requests[0].contains("\"name\":\"fs/read\""),
+        "the default coding tools are unchanged: {}",
+        requests[0]
+    );
+
+    fixture.set_project_config("tools.builtins = web_fetch,web_search\n");
+    let (output, requests) = run_schema_probe(&fixture, "project", "WEB-PROJECT-PROBE");
+    assert_success("project web tools attempt", &output);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        !requests[0].contains("\"name\":\"tool/web_fetch\"")
+            && !requests[0].contains("\"name\":\"tool/web_search\""),
+        "project config cannot enable web tools: {}",
+        requests[0]
+    );
+
+    fixture.set_project_config("# empty project config\n");
+    fixture.set_user_config("tools.builtins = web_fetch,web_search\n");
+    let (output, requests) = run_schema_probe(&fixture, "enabled", "WEB-ENABLED-PROBE");
+    assert_success("user-enabled web tools", &output);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0].contains("\"name\":\"tool/web_fetch\""),
+        "web_fetch schema offered when enabled: {}",
+        requests[0]
+    );
+    assert!(
+        requests[0].contains("\"name\":\"tool/web_search\""),
+        "web_search schema offered when enabled: {}",
+        requests[0]
+    );
+    assert!(
+        requests[0].contains("\"name\":\"fs/read\""),
+        "the coding loadout still offers its own tools: {}",
+        requests[0]
+    );
+}
+
+#[test]
+fn optional_web_fetch_guards_targets_and_honours_policy_gates() {
+    ensure_loadout_binaries();
+    let fixture = Fixture::new("web-fetch");
+    write_real_project(&fixture.project);
+    fixture.set_user_config("tools.builtins = web_fetch\n");
+
+    let target =
+        RawServer::start(|_| raw_http_response("200 OK", "text/plain", b"WEB-FETCH-SECRET"));
+    let private_url = target.url("/secret");
+    let private_args = format!(r#"{{"url":"{private_url}"}}"#);
+    let server = MockServer::start(move |body| {
+        if !body.contains("WEB-FETCH-PRIVATE") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response("fetch-private", "tool/web_fetch", &private_args),
+            1 => text_response("PRIVATE-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let root = fixture.temp.path().join("sess-private");
+    let output = fixture.exec_with_provider(&root, "WEB-FETCH-PRIVATE", server.base_url());
+    assert!(
+        !output.status.success(),
+        "a refused web_fetch call fails the headless run: {}",
+        stdout_text(&output)
+    );
+    assert!(
+        stderr_text(&output).contains("tool execution failed or was refused"),
+        "the headless failure names the refused tool call: {}",
+        stderr_text(&output)
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[1].contains("web_fetch refuses non-public address 127.0.0.1"),
+        "loopback is refused by the SSRF guard: {}",
+        requests[1]
+    );
+    assert!(
+        !requests[1].contains("WEB-FETCH-SECRET"),
+        "the private target is never read: {}",
+        requests[1]
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        target.connections(),
+        0,
+        "a refused address opens no socket to the target"
+    );
+
+    let scheme_server = MockServer::start(|body| {
+        if !body.contains("WEB-FETCH-SCHEME") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response(
+                "fetch-scheme",
+                "tool/web_fetch",
+                r#"{"url":"file:///etc/passwd"}"#,
+            ),
+            1 => text_response("SCHEME-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let scheme_root = fixture.temp.path().join("sess-scheme");
+    let scheme_output =
+        fixture.exec_with_provider(&scheme_root, "WEB-FETCH-SCHEME", scheme_server.base_url());
+    assert!(!scheme_output.status.success());
+    let scheme_requests = scheme_server.requests();
+    assert_eq!(scheme_requests.len(), 2, "{scheme_requests:?}");
+    assert!(
+        scheme_requests[1].contains("url scheme must be http:// or https://"),
+        "only http and https URLs are accepted: {}",
+        scheme_requests[1]
+    );
+
+    fixture
+        .set_user_config("tools.builtins = web_fetch\npolicy.approval.tool/web_fetch = always\n");
+    let approval_args = format!(r#"{{"url":"{private_url}"}}"#);
+    let approval_server = MockServer::start(move |body| {
+        if !body.contains("WEB-FETCH-APPROVAL") {
+            return text_response("UNRELATED");
+        }
+        tool_call_response("fetch-approval", "tool/web_fetch", &approval_args)
+    });
+    let approval_root = fixture.temp.path().join("sess-approval");
+    let approval_output = fixture.exec_with_provider(
+        &approval_root,
+        "WEB-FETCH-APPROVAL",
+        approval_server.base_url(),
+    );
+    assert!(
+        !approval_output.status.success(),
+        "always-ask approval refuses headless web_fetch dispatch: {}",
+        stdout_text(&approval_output)
+    );
+    assert!(
+        stderr_text(&approval_output).contains("approval required"),
+        "the headless refusal names the missing approval: {}",
+        stderr_text(&approval_output)
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        target.connections(),
+        0,
+        "an approval refusal runs nothing and opens no socket"
+    );
+
+    fixture.set_user_config("tools.builtins = web_fetch\nweb.url_policy = seen-only\n");
+    let seen_target =
+        RawServer::start(|_| raw_http_response("200 OK", "text/plain", b"SEEN-SECRET"));
+    let seen_url = seen_target.url("/seen");
+    let unseen_args = format!(r#"{{"url":"{seen_url}"}}"#);
+    let unseen_server = MockServer::start(move |body| {
+        if !body.contains("WEB-FETCH-UNSEEN") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response("fetch-unseen", "tool/web_fetch", &unseen_args),
+            1 => text_response("UNSEEN-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let unseen_root = fixture.temp.path().join("sess-unseen");
+    let unseen_output =
+        fixture.exec_with_provider(&unseen_root, "WEB-FETCH-UNSEEN", unseen_server.base_url());
+    assert!(!unseen_output.status.success());
+    let unseen_requests = unseen_server.requests();
+    assert_eq!(unseen_requests.len(), 2, "{unseen_requests:?}");
+    assert!(
+        unseen_requests[1].contains("seen-URL set (web.url_policy = seen-only)"),
+        "an unseen URL is refused under seen-only: {}",
+        unseen_requests[1]
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        seen_target.connections(),
+        0,
+        "the seen-only refusal opens no socket"
+    );
+
+    let seen_args = format!(r#"{{"url":"{seen_url}"}}"#);
+    let seen_server = MockServer::start(move |body| {
+        if !body.contains("WEB-FETCH-SEEN") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response("fetch-seen", "tool/web_fetch", &seen_args),
+            1 => text_response("SEEN-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let seen_root = fixture.temp.path().join("sess-seen");
+    let seen_prompt = format!("WEB-FETCH-SEEN {seen_url}");
+    let seen_output = fixture.exec_with_provider(&seen_root, &seen_prompt, seen_server.base_url());
+    assert!(!seen_output.status.success());
+    let seen_requests = seen_server.requests();
+    assert_eq!(seen_requests.len(), 2, "{seen_requests:?}");
+    assert!(
+        seen_requests[1].contains("non-public address 127.0.0.1")
+            && !seen_requests[1].contains("seen-URL set"),
+        "a user-mentioned URL passes the seen gate and then hits the SSRF guard: {}",
+        seen_requests[1]
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        seen_target.connections(),
+        0,
+        "the SSRF refusal after the seen gate still opens no socket"
+    );
+}
+
+#[test]
+fn optional_web_search_refuses_without_endpoint_or_credential() {
+    ensure_loadout_binaries();
+    let fixture = Fixture::new("web-search-refuse");
+    write_real_project(&fixture.project);
+    fixture.set_user_config("tools.builtins = web_search\n");
+
+    let no_provider_server = MockServer::start(|body| {
+        if !body.contains("WEB-SEARCH-NO-PROVIDER") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response("search-none", "tool/web_search", r#"{"query":"wisp"}"#),
+            1 => text_response("NO-PROVIDER-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let root = fixture.temp.path().join("sess-no-provider");
+    let output = fixture.exec_with_provider(
+        &root,
+        "WEB-SEARCH-NO-PROVIDER",
+        no_provider_server.base_url(),
+    );
+    assert!(
+        !output.status.success(),
+        "a search with no configured provider fails the headless run: {}",
+        stdout_text(&output)
+    );
+    let requests = no_provider_server.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[1].contains(
+            "web_search has no configured provider: set web.search_endpoint in the user config"
+        ),
+        "the missing endpoint is named: {}",
+        requests[1]
+    );
+
+    let endpoint =
+        RawServer::start(|_| raw_http_response("200 OK", "application/json", b"{\"results\":[]}"));
+    let search_url = endpoint.url("/search");
+    fixture.set_user_config(&format!(
+        "tools.builtins = web_search\nweb.search_endpoint = {search_url}\nweb.search_api_key_env = WISP_TEST_MISSING_SEARCH_KEY\n"
+    ));
+    let missing_key_server = MockServer::start(|body| {
+        if !body.contains("WEB-SEARCH-MISSING-KEY") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response("search-missing", "tool/web_search", r#"{"query":"wisp"}"#),
+            1 => text_response("MISSING-KEY-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let missing_root = fixture.temp.path().join("sess-missing-key");
+    let missing_output = fixture.exec_with_provider(
+        &missing_root,
+        "WEB-SEARCH-MISSING-KEY",
+        missing_key_server.base_url(),
+    );
+    assert!(!missing_output.status.success());
+    let missing_requests = missing_key_server.requests();
+    assert_eq!(missing_requests.len(), 2, "{missing_requests:?}");
+    assert!(
+        missing_requests[1].contains(
+            "web_search credential environment variable WISP_TEST_MISSING_SEARCH_KEY is unset or empty"
+        ),
+        "the missing credential variable is named: {}",
+        missing_requests[1]
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        endpoint.connections(),
+        0,
+        "a missing credential refuses before opening a socket"
+    );
+
+    fixture.set_user_config(&format!(
+        "tools.builtins = web_search\nweb.search_endpoint = {search_url}\nweb.search_api_key_env = WISP_TEST_SEARCH_TOKEN\n"
+    ));
+    let auth_server = MockServer::start(|body| {
+        if !body.contains("WEB-SEARCH-AUTH") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response("search-auth", "tool/web_search", r#"{"query":"wisp"}"#),
+            1 => text_response("AUTH-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let auth_root = fixture.temp.path().join("sess-auth");
+    let mut command =
+        fixture.exec_command_with_provider(&auth_root, "WEB-SEARCH-AUTH", auth_server.base_url());
+    command.env("WISP_TEST_SEARCH_TOKEN", "fixture-token");
+    let auth_output = run_wisp_command(command, PROCESS_TIMEOUT, "wisp exec WEB-SEARCH-AUTH");
+    assert_success("configured web_search with bearer", &auth_output);
+    assert!(
+        stdout_text(&auth_output).contains("AUTH-DONE"),
+        "{}",
+        stdout_text(&auth_output)
+    );
+    let endpoint_requests = endpoint.requests();
+    assert_eq!(endpoint_requests.len(), 1, "{endpoint_requests:?}");
+    let post = &endpoint_requests[0];
+    assert!(
+        post.starts_with("POST /search HTTP/1.1\r\n"),
+        "the provider receives a POST to the configured path: {post}"
+    );
+    assert!(
+        post.contains("Authorization: Bearer fixture-token"),
+        "the named environment variable becomes the bearer token: {post}"
+    );
+    assert!(
+        post.contains("\"query\":\"wisp\""),
+        "the provider receives the query JSON body: {post}"
+    );
+}
+
+#[test]
+fn optional_web_search_shapes_provider_results_for_the_model() {
+    ensure_loadout_binaries();
+    let fixture = Fixture::new("web-search-flow");
+    write_real_project(&fixture.project);
+    let provider_body = r#"{"results":[{"title":"Wisp docs","url":"https://example.com/docs","snippet":"Wisp documentation"},{"title":"Second result","url":"https://example.com/second","snippet":"Second snippet"},{"title":"Third result","url":"https://example.com/third","snippet":"Third snippet"}]}"#;
+    let endpoint = RawServer::start(move |_| {
+        raw_http_response("200 OK", "application/json", provider_body.as_bytes())
+    });
+    let search_url = endpoint.url("/search");
+    fixture.set_user_config(&format!(
+        "tools.builtins = web_search\nweb.search_endpoint = {search_url}\n"
+    ));
+    let server = MockServer::start(|body| {
+        if !body.contains("WEB-SEARCH-FLOW") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response(
+                "search-flow",
+                "tool/web_search",
+                r#"{"query":"wisp parity","limit":2}"#,
+            ),
+            1 => text_response("SEARCH-FLOW-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let root = fixture.temp.path().join("sess-flow");
+    let output = fixture.exec_with_provider(&root, "WEB-SEARCH-FLOW", server.base_url());
+    assert_success("web_search flow", &output);
+    assert!(
+        stdout_text(&output).contains("SEARCH-FLOW-DONE"),
+        "{}",
+        stdout_text(&output)
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].contains("\"name\":\"tool/web_search\""),
+        "web_search schema offered when enabled: {}",
+        requests[0]
+    );
+    assert!(
+        !requests[0].contains("\"name\":\"tool/web_fetch\""),
+        "web_fetch stays absent when not enabled: {}",
+        requests[0]
+    );
+    let tool_result = &requests[1];
+    assert!(
+        tool_result.contains("Wisp docs")
+            && tool_result.contains("Wisp documentation")
+            && tool_result.contains("https://example.com/docs"),
+        "result title, url and snippet reach the model: {tool_result}"
+    );
+    assert!(
+        tool_result.contains("Second result") && tool_result.contains("https://example.com/second"),
+        "the second ranked result reaches the model: {tool_result}"
+    );
+    assert!(
+        !tool_result.contains("Third result")
+            && !tool_result.contains("https://example.com/third")
+            && !tool_result.contains("Third snippet"),
+        "results beyond limit are dropped: {tool_result}"
+    );
+    assert!(
+        tool_result.contains("truncated"),
+        "the bounded result envelope reaches the model: {tool_result}"
+    );
+    let endpoint_requests = endpoint.requests();
+    assert_eq!(endpoint_requests.len(), 1, "{endpoint_requests:?}");
+    let post = &endpoint_requests[0];
+    assert!(
+        post.starts_with("POST /search HTTP/1.1\r\n"),
+        "the provider receives a POST to the configured path: {post}"
+    );
+    assert!(
+        post.contains("Content-Type: application/json"),
+        "the provider request is JSON: {post}"
+    );
+    assert!(
+        !post.to_ascii_lowercase().contains("authorization:"),
+        "no credential header without web.search_api_key_env: {post}"
+    );
+    assert!(
+        post.ends_with("{\"query\":\"wisp parity\",\"limit\":2}"),
+        "the provider receives the query and limit JSON body: {post}"
     );
 }

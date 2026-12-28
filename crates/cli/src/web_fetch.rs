@@ -1020,7 +1020,7 @@ mod tests {
         let resolver = FixedResolver::default();
         let base = server.base_url();
         let mut seen = SeenUrls::default();
-        seen.record_text(&format!("please fetch {base}/seen"));
+        seen.record_text(&format!("please fetch {base}/seen and {base}/allowed"));
 
         let allowed = fetch_with(
             &format!("{base}/seen"),
@@ -1062,6 +1062,11 @@ mod tests {
             "only the seen first request and the allowed fetch reached the server: {requests:?}"
         );
         assert!(requests[0].starts_with("GET /seen "), "{:?}", requests[0]);
+        assert!(
+            requests[1].starts_with("GET /allowed "),
+            "the seen redirect source is requested and its unseen target never is: {:?}",
+            requests[1]
+        );
     }
 
     #[test]

@@ -81,12 +81,16 @@ pub(crate) const SHELL_TOOL: &str = "tool/shell";
 pub(crate) const SEARCH_TOOL: &str = "tool/search";
 const DEFAULT_TOOL_POLICY: PolicyRule = PolicyRule::Allow;
 
-/// Optional built-ins enabled by the user config (`tools.builtins`).
-/// Copied into every loop open so a reopen keeps the same catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Optional built-ins enabled by the user config (`tools.builtins`),
+/// plus the validated user-layer web settings (`web.*`). Copied into
+/// every loop open so a reopen keeps the same catalog and provider.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct BuiltinFlags {
     pub(crate) diagnostics: bool,
     pub(crate) ask_question: bool,
+    pub(crate) web_fetch: bool,
+    pub(crate) web_search: bool,
+    pub(crate) web: config::WebSettings,
 }
 
 impl BuiltinFlags {
@@ -94,6 +98,9 @@ impl BuiltinFlags {
         Self {
             diagnostics: setting.diagnostics,
             ask_question: setting.ask_question,
+            web_fetch: setting.web_fetch,
+            web_search: setting.web_search,
+            web: setting.web.clone(),
         }
     }
 }
@@ -530,6 +537,9 @@ pub(crate) struct ChatExecutor {
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
     builtins: BuiltinFlags,
+    /// Session-scoped state for the optional web built-ins: validated
+    /// user settings, seen-URL set, and configured search provider.
+    web: crate::web_tools::WebToolState,
     /// Settled answers for parked `tool/ask_question` calls, keyed by
     /// durable call id. The session stages the outcome before it
     /// dispatches the call, so the executor arm returns it as the
@@ -780,6 +790,8 @@ impl ChatExecutor {
                 | SEARCH_TOOL
                 | crate::diagnostics::DIAGNOSTICS_TOOL
                 | crate::ask_question::ASK_QUESTION_TOOL
+                | crate::web_fetch::WEB_FETCH_TOOL
+                | crate::web_search::WEB_SEARCH_TOOL
         ) && self.loadout_catalog.get(name).is_none()
         {
             return Err(looplib::ToolError::Unavailable(
@@ -902,6 +914,31 @@ impl ChatExecutor {
                 Some(QuestionOutcome::Interrupted) => crate::ask_question::interrupted_result(),
                 None => crate::ask_question::unavailable_result(),
             }
+        } else if name == crate::web_fetch::WEB_FETCH_TOOL {
+            if !self.builtins.web_fetch {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in web_fetch is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            let seen = self.web.seen_for_fetch();
+            let mut stop = || {
+                if live() {
+                    ctx.cancel();
+                }
+                ctx.cancelled()
+            };
+            crate::web_fetch::run(args, &self.web.settings, &seen, &mut stop)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+        } else if name == crate::web_search::WEB_SEARCH_TOOL {
+            if !self.builtins.web_search {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in web_search is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            let output = crate::web_search::run(args, self.web.provider.as_ref())
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?;
+            crate::web_search::record_results(&mut self.web.seen, &output);
+            output
         } else if name == SHELL_TOOL {
             match decode_command(args) {
                 Ok(command) => {
@@ -5173,6 +5210,9 @@ impl ChatSession {
             Some(crate::diagnostics::BuiltinSetting {
                 diagnostics: false,
                 ask_question,
+                web_fetch: false,
+                web_search: false,
+                web: config::WebSettings::default(),
                 notices: Vec::new(),
             }),
         )
@@ -5296,15 +5336,19 @@ impl ChatSession {
             crate::authority::read_surface_tools()
                 .map_err(|error| format!("tool surface config: {error}"))?
         };
-        let mut tool_catalog =
-            chat_catalog_with_builtins(builtins.diagnostics, builtins.ask_question)
-                .merge(
-                    &active_loadout
-                        .as_ref()
-                        .map(|active| active.catalog().clone())
-                        .unwrap_or_default(),
-                )
-                .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?;
+        let mut tool_catalog = chat_catalog_with_builtins(
+            builtins.diagnostics,
+            builtins.ask_question,
+            builtins.web_fetch,
+            builtins.web_search,
+        )
+        .merge(
+            &active_loadout
+                .as_ref()
+                .map(|active| active.catalog().clone())
+                .unwrap_or_default(),
+        )
+        .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?;
         tool_catalog = tool_catalog
             .merge(&memory_catalog)
             .map_err(|error| format!("memory catalog merge failed: {error}"))?;
@@ -5373,7 +5417,7 @@ impl ChatSession {
             &mcp,
             &share,
             &live_handle,
-            builtins,
+            builtins.clone(),
             &memory_runtime,
         )?;
         let recovery_notice = agent_loop.recovery_notice();
@@ -7579,7 +7623,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.builtins,
+            self.builtins.clone(),
             &self.memory_runtime,
         )
     }
@@ -7616,7 +7660,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.builtins,
+            self.builtins.clone(),
             &self.memory_runtime,
         );
         let parked = match parked {
@@ -7734,7 +7778,7 @@ impl ChatSession {
                 mcp,
                 share,
                 live_handle,
-                builtins,
+                builtins.clone(),
                 memory,
             ) {
                 Ok(loop_) => return Ok(loop_),
@@ -7776,7 +7820,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.builtins,
+            self.builtins.clone(),
             &self.memory_runtime,
         )
     }
@@ -7935,7 +7979,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.builtins,
+            self.builtins.clone(),
             &self.memory_runtime,
         ) {
             Ok(loop_) => Ok((root, loop_, queue)),
@@ -7980,6 +8024,7 @@ impl ChatSession {
         let segments_dir = root.join("segments");
         let session_id = corelib::segments::existing_session_in_dir(&segments_dir)
             .unwrap_or_else(|| session.clone());
+        let web = crate::web_tools::WebToolState::new(root, &session_id, builtins.web.clone());
         let loadout_catalog = loadout
             .as_ref()
             .map(|active| active.catalog().clone())
@@ -8026,15 +8071,20 @@ impl ChatSession {
             corelib::quota::QuotaConfig {
                 budget_bytes: 1 << 26,
             },
-            chat_catalog_with_builtins(builtins.diagnostics, builtins.ask_question)
-                .merge(&loadout_catalog)
-                .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
-                .merge(&mcp_catalog)
-                .map_err(|error| format!("mcp catalog merge failed: {error}"))?
-                .merge(&share_catalog)
-                .map_err(|error| format!("share catalog merge failed: {error}"))?
-                .merge(&memory_catalog)
-                .map_err(|error| format!("memory catalog merge failed: {error}"))?,
+            chat_catalog_with_builtins(
+                builtins.diagnostics,
+                builtins.ask_question,
+                builtins.web_fetch,
+                builtins.web_search,
+            )
+            .merge(&loadout_catalog)
+            .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
+            .merge(&mcp_catalog)
+            .map_err(|error| format!("mcp catalog merge failed: {error}"))?
+            .merge(&share_catalog)
+            .map_err(|error| format!("share catalog merge failed: {error}"))?
+            .merge(&memory_catalog)
+            .map_err(|error| format!("memory catalog merge failed: {error}"))?,
             policy,
             LoopConfig {
                 max_turns: 1024,
@@ -8065,6 +8115,7 @@ impl ChatSession {
                 share: Rc::clone(share),
                 hooks: hooks.to_vec(),
                 builtins,
+                web,
                 question_answers: BTreeMap::new(),
                 stubs,
             },
@@ -13341,7 +13392,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.builtins,
+            self.builtins.clone(),
             &self.memory_runtime,
         ) {
             Ok(fresh) => fresh,
@@ -17163,7 +17214,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.builtins,
+            self.builtins.clone(),
             &self.memory_runtime,
         );
         let parked = match parked {
@@ -17473,7 +17524,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.live_handle,
-            self.builtins,
+            self.builtins.clone(),
             &self.memory_runtime,
         ) {
             Ok(fresh) => fresh,
@@ -35229,6 +35280,7 @@ pub(crate) mod tests {
             share: Rc::new(RefCell::new(BTreeMap::new())),
             hooks: Vec::new(),
             builtins: BuiltinFlags::default(),
+            web: crate::web_tools::inert_for_tests(&dir),
             question_answers: BTreeMap::new(),
             stubs: Vec::new(),
         };

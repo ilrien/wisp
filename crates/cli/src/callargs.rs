@@ -96,6 +96,10 @@ pub(crate) fn subject(name: &str, args: &[u8]) -> String {
             .or_else(|| fields.get(&["action"]))
     } else if name == "tool/ask_question" {
         fields.get(&["question"])
+    } else if name == "tool/web_fetch" {
+        fields.get(&["url"])
+    } else if name == "tool/web_search" {
+        fields.get(&["query"])
     } else if name.starts_with("git/") {
         fields.get(&PATH_KEYS).or_else(|| fields.get(&REPO_KEYS))
     } else {
@@ -248,5 +252,17 @@ mod tests {
         let args = format!(r#"{{"path":"{long}"}}"#);
         let subject = subject("fs/read", args.as_bytes());
         assert!(subject.chars().count() <= SUBJECT_MAX, "{subject}");
+    }
+
+    #[test]
+    fn web_tools_name_their_url_and_query() {
+        assert_eq!(
+            subject("tool/web_fetch", br#"{"url":"https://example.com/a"}"#),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            subject("tool/web_search", br#"{"query":"wisp parity"}"#),
+            "wisp parity"
+        );
     }
 }

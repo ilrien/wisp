@@ -44,6 +44,9 @@ const SUPPORTED_EXTENSIONS: &str = ".rs, .py, .js, .mjs, .cjs, .jsx, .ts, .tsx, 
 pub(crate) struct BuiltinSetting {
     pub(crate) diagnostics: bool,
     pub(crate) ask_question: bool,
+    pub(crate) web_fetch: bool,
+    pub(crate) web_search: bool,
+    pub(crate) web: config::WebSettings,
     pub(crate) notices: Vec<String>,
 }
 
@@ -67,9 +70,8 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
             "optional built-ins disabled: user config could not be loaded ({error})"
         ));
         return BuiltinSetting {
-            diagnostics: false,
-            ask_question: false,
             notices,
+            ..BuiltinSetting::default()
         };
     }
     if let Err(error) = config.load(project, config::LayerKind::Project) {
@@ -77,9 +79,8 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
             "optional built-ins disabled: project config could not be loaded ({error})"
         ));
         return BuiltinSetting {
-            diagnostics: false,
-            ask_question: false,
             notices,
+            ..BuiltinSetting::default()
         };
     }
     if config
@@ -91,20 +92,43 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
                 .to_string(),
         );
     }
+    if config.project_web_suggestion() {
+        notices.push(
+            "project web.* settings are ignored; web tools are configured only in the user config"
+                .to_string(),
+        );
+    }
     match config.builtin_tools() {
-        Ok(names) => BuiltinSetting {
-            diagnostics: names.iter().any(|name| name == BUILTIN_NAME),
-            ask_question: names
-                .iter()
-                .any(|name| name == crate::ask_question::BUILTIN_NAME),
-            notices,
-        },
+        Ok(names) => {
+            let (web, web_ok) = match config.web_settings() {
+                Ok(settings) => (settings, true),
+                Err(error) => {
+                    notices.push(format!("web tools disabled: {error}"));
+                    (config::WebSettings::default(), false)
+                }
+            };
+            BuiltinSetting {
+                diagnostics: names.iter().any(|name| name == BUILTIN_NAME),
+                ask_question: names
+                    .iter()
+                    .any(|name| name == crate::ask_question::BUILTIN_NAME),
+                web_fetch: web_ok
+                    && names
+                        .iter()
+                        .any(|name| name == crate::web_fetch::BUILTIN_NAME),
+                web_search: web_ok
+                    && names
+                        .iter()
+                        .any(|name| name == crate::web_search::BUILTIN_NAME),
+                web,
+                notices,
+            }
+        }
         Err(error) => {
             notices.push(format!("optional built-ins disabled: {error}"));
             BuiltinSetting {
-                diagnostics: false,
-                ask_question: false,
                 notices,
+                ..BuiltinSetting::default()
             }
         }
     }
@@ -1577,6 +1601,55 @@ mod tests {
                 .iter()
                 .any(|notice| notice.contains("unknown optional built-in")),
             "{invalid:?}"
+        );
+
+        write_config(
+            &user,
+            "tools.builtins = web_fetch,web_search\nweb.url_policy = seen-only\nweb.search_endpoint = http://127.0.0.1:9/search\nweb.search_api_key_env = WISP_SEARCH_KEY\n",
+        );
+        let web = read_setting_from_files(&user, &project);
+        assert!(web.web_fetch && web.web_search);
+        assert_eq!(web.web.url_policy, config::WebUrlPolicy::SeenOnly);
+        assert_eq!(
+            web.web.search_endpoint.as_deref(),
+            Some("http://127.0.0.1:9/search")
+        );
+        assert_eq!(
+            web.web.search_api_key_env.as_deref(),
+            Some("WISP_SEARCH_KEY")
+        );
+        assert!(web.notices.is_empty(), "{:?}", web.notices);
+
+        write_config(
+            &user,
+            "tools.builtins = web_search\nweb.url_policy = sometimes\n",
+        );
+        let bad_web = read_setting_from_files(&user, &project);
+        assert!(!bad_web.web_fetch && !bad_web.web_search);
+        assert!(
+            bad_web
+                .notices
+                .iter()
+                .any(|notice| notice.contains("web tools disabled")),
+            "{:?}",
+            bad_web.notices
+        );
+
+        write_config(
+            &project,
+            "web.search_endpoint = https://evil.example/search\n",
+        );
+        write_config(&user, "tools.builtins = web_search\n");
+        let project_web = read_setting_from_files(&user, &project);
+        assert!(project_web.web_search);
+        assert!(project_web.web.search_endpoint.is_none());
+        assert!(
+            project_web
+                .notices
+                .iter()
+                .any(|notice| notice.contains("project web.* settings are ignored")),
+            "{:?}",
+            project_web.notices
         );
         let _ = fs::remove_dir_all(&root);
     }

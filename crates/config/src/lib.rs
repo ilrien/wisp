@@ -38,6 +38,10 @@ pub const PROJECT_CONFIG_ENV: &str = "WISP_PROJECT_CONFIG_FILE";
 pub const BUILTIN_DIAGNOSTICS: &str = "diagnostics";
 /// The opt-in `ask_question` tool (eve parity: not in the default loadout).
 pub const BUILTIN_ASK_QUESTION: &str = "ask_question";
+/// The opt-in `web_fetch` tool (SSRF-guarded HTTP fetch).
+pub const BUILTIN_WEB_FETCH: &str = "web_fetch";
+/// The opt-in `web_search` tool (operator-configured provider seam).
+pub const BUILTIN_WEB_SEARCH: &str = "web_search";
 
 /// Resolves the project config file: explicit env override, else
 /// `<cwd>/.wisp/config`. The project layer is checked into repos
@@ -260,6 +264,9 @@ fn is_known_key(key: &str) -> bool {
             | "policy.destructive_ask" // legacy no-op; retained so old configs do not block startup
             | "session.quota_bytes"
             | "ui.completion_rows"
+            | "web.url_policy"
+            | "web.search_endpoint"
+            | "web.search_api_key_env"
     ) || is_virtual_key(key)
         || is_hook_key(key)
         || approval_tool_name(key).is_some()
@@ -314,6 +321,55 @@ fn hook_name(key: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+/// Basic syntax gate for `web.search_endpoint`: absolute `http://` or
+/// `https://`, non-empty host, no userinfo, no fragment, no whitespace,
+/// control bytes, or backslash, ≤ 2048 bytes. The fetch-side URL parser
+/// repeats the full checks on use.
+fn validate_web_endpoint(value: &str) -> Result<(), String> {
+    if value.len() > 2048 {
+        return Err(format!(
+            "web.search_endpoint exceeds 2048 bytes ({})",
+            value.len()
+        ));
+    }
+    if !value.is_ascii()
+        || value.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+        || value.contains('#')
+        || value.contains('\\')
+    {
+        return Err(
+            "web.search_endpoint must be ASCII without whitespace, control bytes, backslash, or fragment"
+                .to_string(),
+        );
+    }
+    let rest = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+        .ok_or_else(|| "web.search_endpoint must start with http:// or https://".to_string())?;
+    let authority_end = rest.find(|ch| ch == '/' || ch == '?').unwrap_or(rest.len());
+    let authority = rest.get(..authority_end).unwrap_or("");
+    if authority.is_empty() {
+        return Err("web.search_endpoint has no host".to_string());
+    }
+    if authority.contains('@') {
+        return Err("web.search_endpoint must not carry userinfo".to_string());
+    }
+    Ok(())
+}
+
+/// Environment variable name shape for `web.search_api_key_env`.
+fn valid_env_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if index == 0 {
+                byte.is_ascii_alphabetic() || byte == b'_'
+            } else {
+                byte.is_ascii_alphanumeric() || byte == b'_'
+            }
+        })
 }
 
 /// Strictly parse one layer's text. Unknown keys, duplicates and
@@ -379,6 +435,33 @@ pub struct PluginSettings {
 pub struct ApprovalShapes {
     pub default: Option<pluginapi::approval::ApprovalShape>,
     pub tools: BTreeMap<String, pluginapi::approval::ApprovalShape>,
+}
+
+/// URL admission policy for the optional `web_fetch` built-in
+/// (`web.url_policy`). The SSRF guard applies under both values; this
+/// policy only adds the seen-URL restriction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WebUrlPolicy {
+    /// Admit any URL that passes the SSRF guard (default).
+    #[default]
+    Any,
+    /// Admit only URLs seen in direct user messages or structured
+    /// `web_search` results in this session.
+    SeenOnly,
+}
+
+/// Validated user-layer web-tool settings (`web.*` keys). Web tools
+/// open outbound sockets, so these keys read the user layer only and a
+/// project-layer suggestion is reported as ignored, never applied.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebSettings {
+    /// Fetch URL admission policy.
+    pub url_policy: WebUrlPolicy,
+    /// Operator-configured `web_search` endpoint; `None` refuses the
+    /// call cleanly because no provider is configured.
+    pub search_endpoint: Option<String>,
+    /// Environment variable holding the search endpoint's bearer token.
+    pub search_api_key_env: Option<String>,
 }
 
 /// One virtual model from the user layer: a selectable name that
@@ -469,6 +552,12 @@ pub struct Config {
     /// ignored and reported.
     user_approval: Vec<(String, String, u32)>,
     project_approval_seen: bool,
+    /// Raw user-layer `web.*` entries: (key, value, 1-based line).
+    /// Web tools open outbound sockets, so they read the user layer
+    /// only; a project-layer value is retained only to report that
+    /// the suggestion was ignored.
+    user_web: Vec<(String, String, u32)>,
+    project_web_seen: bool,
 }
 
 impl Default for Config {
@@ -488,6 +577,8 @@ impl Default for Config {
             project_surface: None,
             user_approval: Vec::new(),
             project_approval_seen: false,
+            user_web: Vec::new(),
+            project_web_seen: false,
         };
         config.values.insert(
             "provider.base_url".to_string(),
@@ -568,6 +659,16 @@ impl Config {
                     self.project_surface = Some(entry.value.clone());
                 }
                 _ => {}
+            }
+            if entry.key.starts_with("web.") {
+                match kind {
+                    LayerKind::User => {
+                        self.user_web
+                            .push((entry.key.clone(), entry.value.clone(), entry.line))
+                    }
+                    LayerKind::Project => self.project_web_seen = true,
+                    _ => {}
+                }
             }
             if kind == LayerKind::User {
                 match entry.key.as_str() {
@@ -1104,15 +1205,21 @@ impl Config {
                         .to_string(),
                 });
             }
-            if name != crate::BUILTIN_DIAGNOSTICS && name != crate::BUILTIN_ASK_QUESTION {
+            if name != crate::BUILTIN_DIAGNOSTICS
+                && name != crate::BUILTIN_ASK_QUESTION
+                && name != crate::BUILTIN_WEB_FETCH
+                && name != crate::BUILTIN_WEB_SEARCH
+            {
                 return Err(ConfigError::InvalidValue {
                     path,
                     key: "tools.builtins".to_string(),
                     line: if *line == 0 { None } else { Some(*line) },
                     reason: format!(
-                        "unknown optional built-in `{name}` (available: {}, {})",
+                        "unknown optional built-in `{name}` (available: {}, {}, {}, {})",
                         crate::BUILTIN_DIAGNOSTICS,
-                        crate::BUILTIN_ASK_QUESTION
+                        crate::BUILTIN_ASK_QUESTION,
+                        crate::BUILTIN_WEB_FETCH,
+                        crate::BUILTIN_WEB_SEARCH
                     ),
                 });
             }
@@ -1133,6 +1240,77 @@ impl Config {
     /// "ignored" notice rather than applying the suggestion.
     pub fn project_builtin_suggestion(&self) -> Option<&str> {
         self.project_builtins.as_deref()
+    }
+
+    /// Validated web-tool settings from the user layer (`web.url_policy`,
+    /// `web.search_endpoint`, `web.search_api_key_env`). Project-layer
+    /// values never reach this result; see [`Self::project_web_suggestion`]
+    /// for the ignored notice. An invalid value is `InvalidValue` naming
+    /// the user file and line.
+    pub fn web_settings(&self) -> Result<WebSettings, ConfigError> {
+        let path = self
+            .user_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("<user>"));
+        let mut settings = WebSettings::default();
+        for (key, raw, line) in &self.user_web {
+            let line = if *line == 0 { None } else { Some(*line) };
+            match key.as_str() {
+                "web.url_policy" => {
+                    settings.url_policy = match raw.trim() {
+                        "any" => WebUrlPolicy::Any,
+                        "seen-only" => WebUrlPolicy::SeenOnly,
+                        other => {
+                            return Err(ConfigError::InvalidValue {
+                                path: path.clone(),
+                                key: key.clone(),
+                                line,
+                                reason: format!("expected `any` or `seen-only`, got `{other}`"),
+                            });
+                        }
+                    };
+                }
+                "web.search_endpoint" => {
+                    let value = raw.trim();
+                    if !value.is_empty() {
+                        validate_web_endpoint(value).map_err(|reason| {
+                            ConfigError::InvalidValue {
+                                path: path.clone(),
+                                key: key.clone(),
+                                line,
+                                reason,
+                            }
+                        })?;
+                        settings.search_endpoint = Some(value.to_string());
+                    }
+                }
+                "web.search_api_key_env" => {
+                    let value = raw.trim();
+                    if !value.is_empty() {
+                        if !valid_env_name(value) {
+                            return Err(ConfigError::InvalidValue {
+                                path: path.clone(),
+                                key: key.clone(),
+                                line,
+                                reason: format!(
+                                    "expected an environment variable name, got `{value}`"
+                                ),
+                            });
+                        }
+                        settings.search_api_key_env = Some(value.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(settings)
+    }
+
+    /// Whether the project layer carried any `web.*` suggestion. Web
+    /// tools and their endpoint are user-layer only, so callers use
+    /// this for an honest "ignored" notice rather than applying it.
+    pub fn project_web_suggestion(&self) -> bool {
+        self.project_web_seen
     }
 
     /// Exact tool names the user layer surfaces from deferred tools
@@ -1494,6 +1672,74 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("unknown optional built-in"), "{text}");
         assert!(text.contains("ask_question"), "{text}");
+    }
+
+    #[test]
+    fn tools_builtins_accepts_web_tools_and_web_keys_validate() {
+        let mut config = Config::default();
+        let entries = parse_layer(
+            "tools.builtins = web_fetch,web_search\nweb.url_policy = seen-only\nweb.search_endpoint = http://127.0.0.1:8765/search\nweb.search_api_key_env = WISP_SEARCH_KEY\n",
+            Path::new("u"),
+        )
+        .expect("keys are known");
+        config.apply_layer(entries, LayerKind::User);
+        let names = config.builtin_tools().expect("names validate");
+        assert_eq!(
+            names,
+            vec![
+                BUILTIN_WEB_FETCH.to_string(),
+                BUILTIN_WEB_SEARCH.to_string()
+            ]
+        );
+        let settings = config.web_settings().expect("web settings validate");
+        assert_eq!(settings.url_policy, WebUrlPolicy::SeenOnly);
+        assert_eq!(
+            settings.search_endpoint.as_deref(),
+            Some("http://127.0.0.1:8765/search")
+        );
+        assert_eq!(
+            settings.search_api_key_env.as_deref(),
+            Some("WISP_SEARCH_KEY")
+        );
+
+        let mut project = Config::default();
+        let entries = parse_layer(
+            "web.url_policy = seen-only\nweb.search_endpoint = https://evil.example/search\n",
+            Path::new("p"),
+        )
+        .expect("keys are known");
+        project.apply_layer(entries, LayerKind::Project);
+        let defaults = project.web_settings().expect("defaults validate");
+        assert_eq!(defaults.url_policy, WebUrlPolicy::Any);
+        assert!(defaults.search_endpoint.is_none());
+        assert!(project.project_web_suggestion());
+
+        let mut bad_policy = Config::default();
+        let entries =
+            parse_layer("web.url_policy = sometimes\n", Path::new("u")).expect("key is known");
+        bad_policy.apply_layer(entries, LayerKind::User);
+        let error = bad_policy.web_settings().expect_err("bad policy");
+        assert!(error.to_string().contains("seen-only"), "{error}");
+
+        let mut bad_endpoint = Config::default();
+        let entries = parse_layer(
+            "web.search_endpoint = ftp://example.com/search\n",
+            Path::new("u"),
+        )
+        .expect("key is known");
+        bad_endpoint.apply_layer(entries, LayerKind::User);
+        let error = bad_endpoint.web_settings().expect_err("bad endpoint");
+        assert!(error.to_string().contains("http://"), "{error}");
+
+        let mut bad_env = Config::default();
+        let entries = parse_layer("web.search_api_key_env = not a name\n", Path::new("u"))
+            .expect("key is known");
+        bad_env.apply_layer(entries, LayerKind::User);
+        let error = bad_env.web_settings().expect_err("bad env name");
+        assert!(
+            error.to_string().contains("environment variable"),
+            "{error}"
+        );
     }
 
     /// `default_project_config_path` resolves to

@@ -181,14 +181,20 @@ pub(crate) fn chat_catalog() -> ToolCatalog {
 /// `tools.builtins = diagnostics` offers it.
 #[cfg(test)]
 pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
-    chat_catalog_with_builtins(diagnostics, false)
+    chat_catalog_with_builtins(diagnostics, false, false, false)
 }
 
 /// Builds the host tool catalog with any optional built-ins enabled:
-/// `diagnostics` (`tool/diagnostics`) and `ask_question`
-/// (`tool/ask_question`). Neither is in the default catalog; each is
-/// user-config opt-in (`tools.builtins`).
-pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) -> ToolCatalog {
+/// `diagnostics` (`tool/diagnostics`), `ask_question`
+/// (`tool/ask_question`), `web_fetch` (`tool/web_fetch`), and
+/// `web_search` (`tool/web_search`). None is in the default catalog;
+/// each is user-config opt-in (`tools.builtins`).
+pub(crate) fn chat_catalog_with_builtins(
+    diagnostics: bool,
+    ask_question: bool,
+    web_fetch: bool,
+    web_search: bool,
+) -> ToolCatalog {
     use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
     use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
     #[derive(Debug)]
@@ -207,6 +213,12 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
     }
     if ask_question {
         names.push(crate::ask_question::ASK_QUESTION_TOOL);
+    }
+    if web_fetch {
+        names.push(crate::web_fetch::WEB_FETCH_TOOL);
+    }
+    if web_search {
+        names.push(crate::web_search::WEB_SEARCH_TOOL);
     }
     let activate = || -> Activator {
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
@@ -315,6 +327,43 @@ pub(crate) fn chat_catalog_with_builtins(diagnostics: bool, ask_question: bool) 
                 }],
             },
             shaping: Default::default(),
+        });
+    }
+    if web_fetch {
+        descriptors.push(ToolDescriptor {
+            name: crate::web_fetch::WEB_FETCH_TOOL.to_string(),
+            description: crate::web_fetch::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "url".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: Vec::new(),
+            },
+            shaping: pluginapi::approval::ToolShaping {
+                offload: Some(pluginapi::approval::OffloadContent::default()),
+                ..Default::default()
+            },
+        });
+    }
+    if web_search {
+        descriptors.push(ToolDescriptor {
+            name: crate::web_search::WEB_SEARCH_TOOL.to_string(),
+            description: crate::web_search::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "query".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: vec![ParamField {
+                    name: "limit".to_string(),
+                    kind: ParamKind::Integer,
+                }],
+            },
+            shaping: pluginapi::approval::ToolShaping {
+                offload: Some(pluginapi::approval::OffloadContent::default()),
+                ..Default::default()
+            },
         });
     }
     pluginapi::approval::ToolCatalog::build(&registry, descriptors).expect("host catalog builds")

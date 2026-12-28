@@ -64,6 +64,7 @@ mod serve;
 mod session;
 mod share;
 mod spend;
+mod ssrf;
 mod steer;
 mod stop;
 mod summary;
@@ -73,7 +74,11 @@ mod tui;
 mod turn;
 mod ui;
 mod web;
+mod web_fetch;
+mod web_http;
+mod web_search;
 mod web_state;
+mod web_tools;
 mod worktree;
 
 use cli::command_registry::{

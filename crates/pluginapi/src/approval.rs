@@ -1121,11 +1121,7 @@ impl ApprovalGate {
                 })
             }
             Ok(false) => {
-                if evaluation
-                    .asks
-                    .iter()
-                    .any(|source| *source == AskSource::Once)
-                {
+                if evaluation.asks.contains(&AskSource::Once) {
                     self.session_approved.remove(tool);
                 }
                 self.record(

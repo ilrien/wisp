@@ -502,7 +502,8 @@ fn serve_slack_demo_receives_a_signed_event_and_posts_the_reply_over_loopback_ht
         "{head}"
     );
     assert!(
-        head.contains("Authorization: Bearer slack-bot-token-value\r\n"),
+        head.split("\r\n")
+            .any(|line| line == "Authorization: Bearer slack-bot-token-value"),
         "{head}"
     );
     assert!(

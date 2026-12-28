@@ -609,11 +609,12 @@ mod tests {
             "{head}"
         );
         assert!(head.contains("Connection: close\r\n"), "{head}");
+        let lines: Vec<&str> = head.split("\r\n").collect();
         assert!(
-            head.contains("Authorization: Bearer fixture-token\r\n"),
+            lines.contains(&"Authorization: Bearer fixture-token"),
             "{head}"
         );
-        assert!(head.contains("X-Trace: abc\r\n"), "{head}");
+        assert!(lines.contains(&"X-Trace: abc"), "{head}");
     }
 
     #[test]
@@ -755,7 +756,8 @@ mod tests {
             "{head}"
         );
         assert!(
-            head.contains("Authorization: Bearer fixture-slack-token\r\n"),
+            head.split("\r\n")
+                .any(|line| line == "Authorization: Bearer fixture-slack-token"),
             "{head}"
         );
         let parsed = provider::parse_json(body.as_bytes()).expect("json body");

@@ -1033,6 +1033,7 @@ mod tests {
     }
 
     fn plant_steer_note(root: &Path, session: &str, receipt: &str) {
+        std::fs::create_dir_all(root).expect("session root");
         let session_id = SessionId::new(session.to_string()).expect("session id");
         let (mut writer, _) = corelib::segments::LockedSegmentWriter::create_or_recover(
             &root.join("segments"),

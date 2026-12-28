@@ -1,8 +1,8 @@
 //! Shared loopback HTTP receiver plumbing for the webhook adapters
-//! (`docs/design/channels-v0.md`, `docs/design/channels-v1.md`): a
-//! bounded HTTP/1.1 request reader, response writer, and the
-//! `127.0.0.1` accept loops the Slack, Telegram, and GitHub receivers
-//! share.
+//! (`docs/design/channels-v0.md`, `docs/design/channels-v1.md`,
+//! `docs/design/channels-v2.md`): a bounded HTTP/1.1 request reader,
+//! response writer, and the `127.0.0.1` accept loops the Slack, Telegram,
+//! GitHub, Linear, and Twilio receivers share.
 //!
 //! Every request is bounded (16 KiB head, 256 KiB body, 5 second read and
 //! write deadline) and transfer-encoding is refused, so a chunked body or

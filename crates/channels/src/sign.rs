@@ -150,6 +150,12 @@ pub fn github_signature(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), body)))
 }
 
+/// The Linear webhook signature: lowercase hex HMAC-SHA256 over the raw
+/// body keyed by the signing secret (`Linear-Signature`, no prefix).
+pub fn linear_signature(secret: &str, body: &[u8]) -> String {
+    hex(&hmac_sha256(secret.as_bytes(), body))
+}
+
 /// Parses GitHub's RFC 3339 UTC timestamp form
 /// (`YYYY-MM-DDTHH:MM:SSZ`, with optional fractional seconds) into Unix
 /// seconds. Only the UTC `Z` designator is accepted; any other offset is

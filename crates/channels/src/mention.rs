@@ -1,6 +1,7 @@
 //! Shared `@username` mention handling for the mention-based adapters
-//! (`docs/design/channels-v1.md`): Telegram group messages and GitHub
-//! issue/PR comments both address a bot by an `@username` token.
+//! (`docs/design/channels-v1.md`, `docs/design/channels-v2.md`):
+//! Telegram group messages, GitHub issue/PR comments, and Linear issue
+//! comments all address a bot by an `@username` token.
 //!
 //! Matching is ASCII case-insensitive and requires a token boundary on
 //! both sides, so `a@bot.example` and `@bot_extra` do not address `bot`.

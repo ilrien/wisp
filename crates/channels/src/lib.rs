@@ -1,9 +1,11 @@
 //! channels: the messaging adapters behind one typed seam
-//! (`docs/design/channels-v0.md`, `docs/design/channels-v1.md`): a Discord
-//! gateway, a Slack webhook receiver, and the Telegram and GitHub mention
-//! webhook receivers, all mapping platform events to
-//! [`looplib::channel::ChannelTurn`] and [`looplib::channel::ChannelDecision`]
-//! values a host [`SessionSink`] consumes.
+//! (`docs/design/channels-v0.md`, `docs/design/channels-v1.md`,
+//! `docs/design/channels-v2.md`): a Discord gateway, a Slack webhook
+//! receiver, Telegram and GitHub mention webhook receivers, and the
+//! Linear and Twilio SMS webhook receivers, all mapping platform events
+//! to [`looplib::channel::ChannelTurn`] and
+//! [`looplib::channel::ChannelDecision`] values a host [`SessionSink`]
+//! consumes.
 //!
 //! Rules this crate keeps:
 //!
@@ -22,6 +24,7 @@ pub mod address;
 pub mod gateway;
 pub mod github;
 pub mod http;
+pub mod linear;
 pub mod mention;
 pub mod sign;
 pub mod slack;
@@ -784,6 +787,177 @@ pub fn github_send(
             "github send refused with status {}",
             response.status
         ));
+    }
+    Ok(())
+}
+
+/// The Linear webhook adapter as the host holds it.
+pub struct LinearChannel {
+    pub webhook_secret_env: String,
+    pub api_key_env: String,
+    pub owner_id_env: String,
+    pub bot_username_env: String,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The Linear API base for outbound GraphQL comments. `None` refuses
+    /// `deliver`.
+    pub api_base: Option<String>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<linear::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for LinearChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LinearChannel")
+            .field("webhook_secret_env", &self.webhook_secret_env)
+            .field("api_key_env", &self.api_key_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("bot_username_env", &self.bot_username_env)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("api_base", &self.api_base)
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl LinearChannel {
+    pub fn new() -> Self {
+        Self {
+            webhook_secret_env: "WISP_LINEAR_WEBHOOK_SECRET".to_string(),
+            api_key_env: "WISP_LINEAR_API_KEY".to_string(),
+            owner_id_env: "WISP_LINEAR_OWNER_ID".to_string(),
+            bot_username_env: "WISP_LINEAR_BOT_USERNAME".to_string(),
+            sink: None,
+            post: None,
+            api_base: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+}
+
+impl Default for LinearChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for LinearChannel {
+    fn describe(&self) -> String {
+        "linear".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for LinearChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.webhook_secret_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unsigned requests",
+                self.webhook_secret_env
+            ));
+        };
+        let Some(owner) = env_value(&self.owner_id_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        };
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let bot_username = std::env::var(&self.bot_username_env).unwrap_or_default();
+        let receiver = linear::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = linear::ReceiverConfig {
+            owner_id: owner,
+            bot_username,
+            secret,
+            sink,
+            log: self.log.clone(),
+            now: None,
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "linear webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let Some(api_base) = self.api_base.as_deref() else {
+            return Err("no outbound endpoint configured".to_string());
+        };
+        let api_key = std::env::var(&self.api_key_env).unwrap_or_default();
+        if api_key.is_empty() {
+            return Err(format!("{} unset", self.api_key_env));
+        }
+        linear_send(post.as_ref(), api_base, &api_key, reply)
+    }
+}
+
+/// Linear's API origin, for a host that wants the default.
+pub const DEFAULT_LINEAR_API: &str = "https://api.linear.app";
+
+/// Posts one reply as a top-level issue comment through Linear's GraphQL
+/// `commentCreate` mutation. The route is `<TEAM>/<issue-uuid>`.
+pub fn linear_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    api_key: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let issue = linear::parse_reply_route(&reply.route)
+        .ok_or_else(|| format!("route {:?} names no Linear issue", reply.route))?;
+    let body = serde_json::json!({
+        "query": "mutation CommentCreate($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }",
+        "variables": { "input": { "issueId": issue, "body": reply.text } }
+    });
+    let url = format!("{}/graphql", api_base.trim_end_matches('/'));
+    let headers = [http::Header::new("Authorization", api_key)];
+    let response = post
+        .post_json(&url, &headers, &body.to_string())
+        .map_err(|error| format!("linear send failed: {}", redact_token(&error, api_key)))?;
+    if !response.ok() {
+        return Err(format!(
+            "linear send refused with status {}",
+            response.status
+        ));
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&response.body) {
+        if parsed
+            .get("errors")
+            .and_then(|errors| errors.as_array())
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            return Err("linear send refused: GraphQL errors".to_string());
+        }
+        if parsed
+            .pointer("/data/commentCreate/success")
+            .and_then(|success| success.as_bool())
+            == Some(false)
+        {
+            return Err("linear send refused: commentCreate returned success=false".to_string());
+        }
     }
     Ok(())
 }

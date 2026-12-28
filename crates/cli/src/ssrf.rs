@@ -64,7 +64,7 @@ impl ParsedUrl {
         } else {
             return Err("url scheme must be http:// or https://".to_string());
         };
-        let end = rest.find(|ch| ch == '/' || ch == '?').unwrap_or(rest.len());
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
         let authority = &rest[..end];
         let remainder = &rest[end..];
         if authority.is_empty() {
@@ -465,6 +465,7 @@ pub(crate) struct Admitted {
 
 /// URL admission guard: parses, resolves, and checks every address
 /// before any socket is opened.
+#[derive(Debug)]
 pub(crate) struct SsrfGuard<'a> {
     resolver: &'a dyn Resolver,
     policy: AddressPolicy,

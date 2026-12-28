@@ -348,7 +348,7 @@ fn validate_web_endpoint(value: &str) -> Result<(), String> {
         .strip_prefix("http://")
         .or_else(|| value.strip_prefix("https://"))
         .ok_or_else(|| "web.search_endpoint must start with http:// or https://".to_string())?;
-    let authority_end = rest.find(|ch| ch == '/' || ch == '?').unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = rest.get(..authority_end).unwrap_or("");
     if authority.is_empty() {
         return Err("web.search_endpoint has no host".to_string());

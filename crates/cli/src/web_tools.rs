@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 /// settings and the session journal; structured `web_search` results
 /// recorded in this process are kept in `seen`, and direct user
 /// messages are re-read from the journal when a fetch needs them.
+#[derive(Debug)]
 pub(crate) struct WebToolState {
     pub(crate) settings: WebSettings,
     pub(crate) seen: SeenUrls,

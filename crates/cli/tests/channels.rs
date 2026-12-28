@@ -854,20 +854,19 @@ fn serve_github_demo_receives_a_signed_comment_and_posts_an_issue_comment_over_l
         head.starts_with("POST /repos/owner/wisp/issues/42/comments HTTP/1.1\r\n"),
         "{head}"
     );
-    assert!(
-        head.split("\r\n")
-            .any(|line| line == "Authorization: Bearer github-token-value"),
-        "{head}"
-    );
-    assert!(
-        head.contains("Accept: application/vnd.github+json\r\n"),
-        "{head}"
-    );
-    assert!(head.contains("User-Agent: wisp-channels\r\n"), "{head}");
-    assert!(
-        head.contains("Content-Type: application/json\r\n"),
-        "{head}"
-    );
+    let header_lines: Vec<&str> = head.split("\r\n").collect();
+    for expected in [
+        "Authorization: Bearer github-token-value",
+        "Accept: application/vnd.github+json",
+        "X-GitHub-Api-Version: 2026-03-10",
+        "User-Agent: wisp-channels",
+        "Content-Type: application/json",
+    ] {
+        assert!(
+            header_lines.contains(&expected),
+            "{expected} missing: {head}"
+        );
+    }
     let parsed = parse_json(sent_body.as_bytes()).expect("json response body");
     let field = |key: &str| parsed.get(key).and_then(JVal::as_str);
     assert_eq!(

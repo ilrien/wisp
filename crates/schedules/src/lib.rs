@@ -25,11 +25,20 @@
 //! system one.
 
 pub mod cron;
+pub mod dynamic;
 pub mod file;
 pub mod journal;
+pub mod payload;
 pub mod runner;
 
 pub use cron::{Cron, CronError};
+pub use dynamic::{
+    CreatorAccess, DynamicError, DynamicPatch, DynamicRecord, DynamicSchedule, DynamicState,
+    DynamicTiming, JournalScheduleProvider, NewDynamicSchedule, ScheduleProvider, TrustCheck,
+    TrustVerdict,
+};
 pub use file::{DiscoverError, Schedule, ScheduleSet};
 pub use journal::{FireError, FireJournal, FireOutcome, FireRecord};
-pub use runner::{format_minute, Clock, FireDone, FireHandler, ManualClock, Runner, UtcMinute};
+pub use runner::{
+    format_minute, parse_minute, Clock, FireDone, FireHandler, ManualClock, Runner, UtcMinute,
+};

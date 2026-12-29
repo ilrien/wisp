@@ -43,7 +43,7 @@ impl FireOutcome {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         match text {
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),

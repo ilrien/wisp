@@ -31,6 +31,36 @@ pub fn format_minute(minute: UtcMinute) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}Z")
 }
 
+/// Parses a canonical UTC minute `YYYY-MM-DDThh:mmZ`, validating the
+/// civil date and time by round-tripping the rendered form.
+pub fn parse_minute(text: &str) -> Option<UtcMinute> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 17 {
+        return None;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b'Z'
+    {
+        return None;
+    }
+    let year: i64 = text[0..4].parse().ok()?;
+    let month: u32 = text[5..7].parse().ok()?;
+    let day: u32 = text[8..10].parse().ok()?;
+    let hour: u32 = text[11..13].parse().ok()?;
+    let minute: u32 = text[14..16].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    let parsed = UtcMinute::from_parts(year, month, day, hour, minute);
+    if format_minute(parsed) != text {
+        return None;
+    }
+    Some(parsed)
+}
+
 /// The clock seam: the runner never reads the wall clock directly.
 pub trait Clock {
     fn now(&self) -> UtcMinute;

@@ -92,7 +92,7 @@ Example `.wisp-chat/connections/petstore.json`:
 
 | field | required | rule |
 | --- | --- | --- |
-| `description` | yes | non-empty metadata string, 1..=1024 bytes, no control characters. Shown in connection notices/listing; the model reads operation descriptions on each tool. |
+| `description` | yes | non-empty metadata string, 1..=1024 bytes, no control characters. Shown in the connection-loaded session notice; the model reads operation descriptions on each tool. |
 | `spec_path` | one of two | relative path to a local JSON spec file, resolved against the connection file's directory and required to stay inside the project root after canonicalization (symlinks that escape are refused). No absolute paths, no `\`, no control bytes, at most 512 bytes. |
 | `spec_url` | one of two | absolute URL fetched at load time. `https://`, or `http://` only for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`); lowercase scheme; no userinfo or fragment; at most 2048 bytes. No credentials are sent to fetch a spec. |
 | `base_url` | no | overrides the spec's `servers`. Same URL rule as `spec_url`, plus no query string. When omitted, the first usable `servers` entry in the spec is used: an absolute `http`/`https` URL that passes the same rule and has no `{variable}` template. Relative server URLs, templated URLs, and specs with no servers require `base_url`. |
@@ -101,7 +101,10 @@ Example `.wisp-chat/connections/petstore.json`:
 | `timeout_ms` | no | per-call overall deadline in milliseconds, integer 100..=60000, default 15000. Covers DNS, connect, TLS, write, and the whole response. There is no retry. |
 | `operations` | no | `{ "allow": [...] }` or `{ "block": [...] }`, exactly one, non-empty arrays of at most 128 unique non-empty strings (≤256 bytes). Entries match an operation's raw `operationId` or its derived bare tool name; an entry matching no operation is refused naming the entry, and an `allow` list that leaves no operations is refused. |
 
-Exactly one of `spec_path` and `spec_url` is required.
+Exactly one of `spec_path` and `spec_url` is required. There is no
+dedicated CLI command in v0: the layer loads automatically at session open
+(and rebuilds on a `/trust` transition), with load and refusal notices in
+the session.
 
 ### Spec loading and trust
 

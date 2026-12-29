@@ -157,6 +157,23 @@ variable holds. YAML specs, Swagger 2.0, cookie parameters, OAuth, and
 response type mapping are not shipped. The contract is in
 [`docs/design/openapi-connections-v0.md`](docs/design/openapi-connections-v0.md).
 
+Remote agents extend `.wisp-chat/agents/<name>.md` with header-only
+declarations: a file named by its stem carries one `> @remote: {...}` JSON
+object (`url` and `description` required; optional env-named `auth_env`,
+`timeout_ms`, and `path`) and no local brief. Each valid declaration exposes
+a `<name>__remote` catalog tool through the ordinary approval gate; the tool
+creates a session on the remote `wisp serve` through the session HTTP API v0
+and follows its NDJSON stream to a terminal phase, returning the final
+assistant text. The bearer token is read from `auth_env` at call time and
+never logged; requests use the shared bounded std+rustls client with no
+redirects or retries and caps on stream lines, bodies, and replies. The
+remote host runs with its own ambient authority and policies: a local
+approval authorizes only the outbound call, there is no tool/approval
+passthrough or progress streaming, no OIDC/`vercelOidc` verifier yet
+(Phase 4), and no remote-session resume across calls or restarts. The v0
+wire is Wisp's session HTTP API, not eve's v27 protocol. The contract is in
+[`docs/design/remote-agents-v0.md`](docs/design/remote-agents-v0.md).
+
 This repository contains the shipped workspace and the approved
 research/design documents. The implementation follows the gated
 milestones in [`docs/design/implementation-plan.md`](docs/design/implementation-plan.md)

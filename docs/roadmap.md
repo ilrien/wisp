@@ -60,8 +60,10 @@ that is sequenced after the surface, one increment at a time.
 The current slice journals provider responses, approved tool plans and
 their results. It returns structured tool results in bounded follow-up
 rounds. Subprocess tools run with ambient user authority. LSP/DAP
-remains in the backlog, and hosted distribution and remote execution
-remain outside the local program. [Model follow-up contract](design/model-followup-v0.md)
+remains in the backlog, and hosted distribution remains outside the local
+program; remote execution ships only as explicit operator-declared remote
+agent calls over the session HTTP API (`design/remote-agents-v0.md`), not as
+a hosted service. [Model follow-up contract](design/model-followup-v0.md)
 
 1. **Model follow-up contract (implemented):** structured tool results
    return to the provider through the durable loop under ABI v0.
@@ -445,6 +447,21 @@ under "The adjustment: scale first, not ergonomics".
   OAuth or per-caller auth, redirects, streaming, cookie parameters, and
   response type mapping; operator-configured endpoints skip the public-only
   SSRF guard and keep the session's ambient user authority.
+- Remote agents v0 (`docs/design/remote-agents-v0.md`, Phase 2 parity
+  slice): header-only `.wisp-chat/agents/<name>.md` declarations carry one
+  `> @remote: {...}` JSON object (`url` and `description` required, optional
+  env-named `auth_env`, `timeout_ms`, `path`) and no local brief; invalid or
+  conflicting declarations stay listed with a reason. Each valid declaration
+  exposes a `<name>__remote` catalog tool under the ordinary catalog and
+  approval gate (the `remote` verb classifies as Network). The bounded
+  std+rustls client creates a session through `wisp serve`'s session HTTP API
+  v0 and follows its NDJSON event stream to the terminal session phase,
+  returning the final assistant text; `auth_env` is read at call time and
+  never logged, and line/body/reply/timeout caps apply. Not shipped:
+  OIDC/`vercelOidc`, principal forwarding, static headers, `taskId`/remote
+  resume, progress streaming to the local UI, or tool/approval passthrough —
+  the remote host keeps its own ambient authority, and the wire is Wisp's
+  session API, not eve's v27 protocol.
 - Hooks v1 (`docs/design/hooks-v1.md`): declarative event-map hooks
   under `.wisp-chat/hooks/*.md` with `*` wildcard over the closed
   hookable-fact vocabulary, channel-scoped binding, and an

@@ -96,9 +96,11 @@ Discovery and validation follow the OpenAPI-connections pattern:
   remote agents. Trusting it later loads them, and changing trust recalculates
   the catalog and reopens the loop when tool names change.
 - Files without an `@remote` directive are local agents exactly as before.
-- An invalid remote declaration stays listed by `/agents` with its validation
-  reason, never exposes a tool, and yields one notice at session open/refresh;
-  valid siblings still load.
+- `/agents` lists a valid remote declaration marked `[remote]` and refuses
+  selecting it as a session brief; an invalid remote declaration stays listed
+  with its validation reason, never exposes a tool, and yields one notice at
+  session open/refresh. Valid declarations yield a loaded notice; valid
+  siblings still load when one declaration is invalid.
 - A tool name colliding with an existing catalog tool (for example an OpenAPI
   connection, MCP tool, or loadout tool named `<name>__remote`) or with an
   earlier remote tool is refused with a notice; that remote agent is skipped.

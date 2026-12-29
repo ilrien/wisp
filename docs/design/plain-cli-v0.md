@@ -367,10 +367,11 @@ allows 512 live facts, 2,048 bytes per fact, and 8 MiB total. The add
 limit reserves space to forget existing facts. Archive a full log
 with all project sessions closed before starting a new one.
 
-Projects marked `never` leave memory and named agent briefs unopened,
-including when their directories are set through `WISP_CHAT_MEMORY_DIR`
-or `WISP_CHAT_AGENTS_DIR`. Selecting `/trust never` clears any selected
-agent. Changing trust back makes the resources available for selection.
+Projects marked `never` leave memory, named agent briefs, and remote agent
+declarations unopened, including when their directories are set through
+`WISP_CHAT_MEMORY_DIR` or `WISP_CHAT_AGENTS_DIR`. Selecting `/trust never`
+clears any selected agent. Changing trust back makes the resources available
+for selection.
 
 A named agent can restrict its tools with a header directive in its
 `.wisp-chat/agents/<name>.md` brief.
@@ -390,6 +391,18 @@ and unknown names. Offers to the provider and dispatch through the
 session's approval gate both enforce the restriction. Session grants,
 operator policy and sandbox checks still apply. The directive does
 not change subprocess privileges.
+
+A header-only asset with a `> @remote: {...}` line is a remote agent
+declaration instead of a brief: it lists in `/agents` marked `[remote]`, is
+not selectable as a session brief, and exposes a `<name>__remote` catalog
+tool through the ordinary approval gate. The declaration JSON requires
+`url` and `description` and optionally carries `auth_env` (an environment
+variable read at call time, never a credential value), `timeout_ms`, and
+`path`; a local brief body, extra header line, or duplicate/conflicting
+directive is refused. The remote tool speaks `wisp serve`'s session HTTP API
+v0, returns the remote final assistant text, and inherits the remote host's
+authority rather than the local session's tools or approvals. See
+[`remote-agents-v0.md`](remote-agents-v0.md) for the wire and honest limits.
 
 `/init` scaffolds the default project surfaces without overwriting
 anything: it writes `AGENTS.md` and `.wisp-chat/agents/reviewer.md`

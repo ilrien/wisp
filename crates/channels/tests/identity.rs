@@ -11,6 +11,7 @@ use channels::github;
 use channels::linear;
 use channels::sign;
 use channels::slack;
+use channels::teams;
 use channels::telegram;
 use channels::twilio;
 
@@ -86,6 +87,34 @@ fn linear_config() -> linear::ReceiverConfig {
         log: None,
         now: None,
     }
+}
+
+fn teams_config() -> teams::ReceiverConfig {
+    teams::ReceiverConfig {
+        owner_id: "aad-own".to_string(),
+        bot_name: "Wisp".to_string(),
+        secret: "dGVhbXMtc2VjcmV0".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+    }
+}
+
+fn teams_activity(
+    conversation_id: &str,
+    kind: &str,
+    text: &str,
+    activity_id: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "type": "message",
+        "id": activity_id,
+        "timestamp": "2023-11-14T22:13:20Z",
+        "from": {"id": "29:own", "aadObjectId": "aad-own"},
+        "recipient": {"id": "28:bot"},
+        "conversation": {"id": conversation_id, "conversationType": kind},
+        "text": text
+    })
 }
 
 fn twilio_config() -> twilio::ReceiverConfig {
@@ -335,6 +364,7 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
         (Adapter::Github, "72d3162e-cc78-11e3-81ab-4c9367dc0958"),
         (Adapter::Linear, "234d1a4e-b617-4388-90fe-adc3633d6b72"),
         (Adapter::Twilio, "SM0123456789abcdef0123456789abcdef"),
+        (Adapter::Teams, "act-1"),
     ] {
         let first = address::receipt(adapter, id).expect("an id makes a receipt");
         let second = address::receipt(adapter, id).expect("an id makes a receipt");
@@ -351,10 +381,12 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
     assert_eq!(address::receipt(Adapter::Github, "a b"), None);
     assert_eq!(address::receipt(Adapter::Linear, ""), None);
     assert_eq!(address::receipt(Adapter::Twilio, "a b"), None);
+    assert_eq!(address::receipt(Adapter::Teams, ""), None);
+    assert_eq!(address::receipt(Adapter::Teams, "a b"), None);
 }
 
 #[test]
-fn all_six_adapters_share_the_key_session_and_digest_shape() {
+fn all_seven_adapters_share_the_key_session_and_digest_shape() {
     for (adapter, name) in [
         (Adapter::Discord, "discord"),
         (Adapter::Slack, "slack"),
@@ -362,6 +394,7 @@ fn all_six_adapters_share_the_key_session_and_digest_shape() {
         (Adapter::Github, "github"),
         (Adapter::Linear, "linear"),
         (Adapter::Twilio, "twilio"),
+        (Adapter::Teams, "teams"),
     ] {
         let key = ConversationKey::new(adapter, Scope::Channel, "SAME").expect("key");
         assert_eq!(key.key(), format!("{name}:channel:SAME"));
@@ -420,7 +453,7 @@ fn telegram_and_github_structural_events_match_the_v0_derivation() {
 }
 
 #[test]
-fn all_six_adapters_read_the_same_approval_grammar_and_drop_strangers() {
+fn all_seven_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     let approve = address::approval_custom_id("q-7", true).expect("a qid");
 
     let telegram_callback = serde_json::json!({
@@ -512,6 +545,60 @@ fn all_six_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     );
     let stranger_twilio = twilio_pairs(TWILIO_SID, "+15559990000", "wisp-approve:q-7");
     assert!(twilio::event_decision(&stranger_twilio, &twilio_config()).is_none());
+
+    let teams_reply = teams_activity("a:1personal@unq.gbl.spaces", "personal", &approve, "act-7");
+    let decision = teams::activity_decision(&teams_reply, &teams_config())
+        .expect("an owner Teams reply is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert_eq!(decision.receipt, "teams:act-7");
+    assert!(
+        teams::activity_turn(&teams_reply, &teams_config()).is_none(),
+        "the approval grammar is never also a prompt"
+    );
+    let mut stranger_teams =
+        teams_activity("a:1personal@unq.gbl.spaces", "personal", &approve, "act-8");
+    stranger_teams["from"]["aadObjectId"] = serde_json::json!("stranger-aad");
+    assert!(teams::activity_decision(&stranger_teams, &teams_config()).is_none());
+}
+
+#[test]
+fn teams_structural_events_match_the_v0_derivation() {
+    let teams_turn = teams::activity_turn(
+        &teams_activity("1001", "personal", "hi", "act-1"),
+        &teams_config(),
+    )
+    .expect("a personal conversation is a turn");
+    let slack_dm = slack::event_turn(&slack_event("1001", "im", "hi", "Ev1"), &slack_config())
+        .expect("a slack dm is a turn");
+    assert_eq!(teams_turn.conversation, "teams:dm:1001");
+    assert_eq!(slack_dm.conversation, "slack:dm:1001");
+    assert_eq!(teams_turn.receipt, "teams:act-1");
+    assert!(teams_turn.session_id.starts_with("teams-dm-"));
+    assert_eq!(
+        teams_turn.session_id.len() - "teams-dm-".len(),
+        slack_dm.session_id.len() - "slack-dm-".len()
+    );
+
+    let channel_turn = teams::activity_turn(
+        &teams_activity("C-SAME", "channel", "<at>Wisp</at> hi", "act-2"),
+        &teams_config(),
+    )
+    .expect("a channel mention is a turn");
+    let slack_channel = slack::event_turn(
+        &slack_event("C-SAME", "channel", "hi", "Ev2"),
+        &slack_config(),
+    )
+    .expect("a slack channel turn");
+    assert_eq!(channel_turn.conversation, "teams:channel:C-SAME");
+    assert_eq!(slack_channel.conversation, "slack:channel:C-SAME");
+    assert_eq!(channel_turn.prompt, "hi");
+    assert_eq!(
+        channel_turn.session_id,
+        ConversationKey::new(Adapter::Teams, Scope::Channel, "C-SAME")
+            .expect("teams key")
+            .session_id()
+    );
 }
 
 #[test]

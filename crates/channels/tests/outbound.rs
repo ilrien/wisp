@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use channels::http::{Header, HttpTransport};
 use channels::{
-    DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TelegramChannel, TwilioChannel,
+    DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel, TelegramChannel,
+    TwilioChannel,
 };
 use common::{EnvGuard, RecordingTransport};
 use looplib::channel::{Channel, ChannelReply};
@@ -115,6 +116,21 @@ fn twilio(
         account_sid_env: account_sid_env.to_string(),
         owner_phone_env: "WISP_TEST_UNSET_TWILIO_OWNER".to_string(),
         webhook_url_env: "WISP_TEST_UNSET_TWILIO_URL".to_string(),
+        sink: None,
+        post: Some(post),
+        api_base: api_base.map(|base| base.to_string()),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn teams(token_env: &str, post: Arc<dyn HttpTransport>, api_base: Option<&str>) -> TeamsChannel {
+    TeamsChannel {
+        secret_env: "WISP_TEST_UNSET_TEAMS_SECRET".to_string(),
+        token_env: token_env.to_string(),
+        owner_id_env: "WISP_TEST_UNSET_TEAMS_OWNER".to_string(),
+        bot_name_env: "WISP_TEST_UNSET_TEAMS_BOT".to_string(),
         sink: None,
         post: Some(post),
         api_base: api_base.map(|base| base.to_string()),
@@ -794,6 +810,108 @@ fn twilio_refusals_and_transport_failures_are_distinct_and_scrub_credentials() {
 }
 
 #[test]
+fn a_teams_reply_posts_a_bot_framework_connector_activity() {
+    let _token = EnvGuard::set("WISP_TEST_TEAMS_SEND_TOKEN", "teams-token-value");
+    let post = RecordingTransport::answering(201, r#"{"id":"act-1"}"#);
+    let mut channel = teams(
+        "WISP_TEST_TEAMS_SEND_TOKEN",
+        post.clone(),
+        Some("https://smba.teams.test/teams/"),
+    );
+    channel
+        .deliver(&reply("19:abc@thread.tacv2", "hello teams"))
+        .expect("201 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0].url,
+        "https://smba.teams.test/teams/v3/conversations/19:abc@thread.tacv2/activities"
+    );
+    assert_eq!(sent[0].content_type, "application/json");
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|header| header.name == "Authorization"
+                && header.value == "Bearer teams-token-value"),
+        "{:?}",
+        sent[0].headers
+    );
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json activity body");
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["text"], "hello teams");
+
+    let long = "x".repeat(9000);
+    channel
+        .deliver(&reply("19:abc@thread.tacv2", &long))
+        .expect("a long reply is clipped");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 2);
+    let body: serde_json::Value = serde_json::from_str(&sent[1].body).expect("json activity body");
+    let text = body["text"].as_str().expect("text");
+    assert_eq!(text.len(), 8192);
+    assert!(text.ends_with("\n…[truncated]"), "{text:?}");
+
+    for bad in [
+        "",
+        "19:abc/../other",
+        "19:abc?x=1",
+        "19:abc#frag",
+        "19:abc\r\nX-Injected: 1",
+        "a b",
+    ] {
+        let error = channel
+            .deliver(&reply(bad, "hi"))
+            .expect_err("route refused");
+        assert!(
+            error.contains("names no Teams conversation"),
+            "{bad:?}: {error}"
+        );
+    }
+    assert_eq!(post.recorded().len(), 2, "refused routes send nothing");
+}
+
+#[test]
+fn teams_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
+    let _token = EnvGuard::set("WISP_TEST_TEAMS_FAIL_TOKEN", "teams-leak-token");
+    let route = "19:abc@thread.tacv2";
+
+    let refused = RecordingTransport::answering(401, "{}");
+    let mut channel = teams(
+        "WISP_TEST_TEAMS_FAIL_TOKEN",
+        refused,
+        Some("https://smba.teams.test"),
+    );
+    let error = channel
+        .deliver(&reply(route, "hi"))
+        .expect_err("401 is a refusal");
+    assert!(error.contains("401"), "{error}");
+    assert!(!error.contains("teams-leak-token"), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut channel = teams(
+        "WISP_TEST_TEAMS_FAIL_TOKEN",
+        down,
+        Some("https://smba.teams.test"),
+    );
+    let error = channel
+        .deliver(&reply(route, "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
+
+    let mut leaking = teams(
+        "WISP_TEST_TEAMS_FAIL_TOKEN",
+        Arc::new(LeakingTransport("teams-leak-token")),
+        Some("https://smba.teams.test"),
+    );
+    let error = leaking
+        .deliver(&reply(route, "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("teams-leak-token"), "{error}");
+}
+
+#[test]
 fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     let token = EnvGuard::set("WISP_TEST_START_DISCORD_TOKEN", "tok");
     let owner = EnvGuard::set("WISP_TEST_START_DISCORD_OWNER", "own");
@@ -952,6 +1070,30 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     tw_channel.webhook_url_env = "WISP_TEST_BAD_TWILIO_URL".to_string();
     let error = tw_channel.start(stop).expect_err("bad url");
     assert!(error.contains("absolute http:// or https://"), "{error}");
+
+    let _teams_secret = EnvGuard::set("WISP_TEST_START_TEAMS_SECRET", "c2VjcmV0");
+    let _teams_owner = EnvGuard::set("WISP_TEST_START_TEAMS_OWNER", "aad-own");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut teams_channel = TeamsChannel {
+        secret_env: "WISP_TEST_UNSET_TEAMS_SECRET_X".to_string(),
+        token_env: "WISP_TEST_START_TEAMS_TOKEN".to_string(),
+        owner_id_env: "WISP_TEST_START_TEAMS_OWNER".to_string(),
+        bot_name_env: "WISP_TEST_UNSET_TEAMS_BOT_X".to_string(),
+        sink: None,
+        post: None,
+        api_base: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = teams_channel.start(stop.clone()).expect_err("secret unset");
+    assert!(error.contains("refuses unsigned requests"), "{error}");
+    teams_channel.secret_env = "WISP_TEST_START_TEAMS_SECRET".to_string();
+    let error = teams_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+    teams_channel.owner_id_env = "WISP_TEST_UNSET_TEAMS_OWNER_X".to_string();
+    let error = teams_channel.start(stop).expect_err("owner unset");
+    assert!(error.contains("owner gate"), "{error}");
 }
 
 #[test]
@@ -1000,5 +1142,13 @@ fn describing_an_adapter_names_it_and_never_touches_the_network() {
     assert!(
         twilio_printed.contains("WISP_TWILIO_AUTH_TOKEN"),
         "{twilio_printed}"
+    );
+    let teams_channel = TeamsChannel::new();
+    assert_eq!(Disposable::describe(&teams_channel), "teams");
+    assert_eq!(Channel::describe(&teams_channel), "teams webhook channel");
+    let teams_printed = format!("{teams_channel:?}");
+    assert!(
+        teams_printed.contains("WISP_TEAMS_SECRET"),
+        "{teams_printed}"
     );
 }

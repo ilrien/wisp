@@ -2986,3 +2986,313 @@ fn mcp_error_shapes_follow_jsonrpc_and_tool_errors() {
         wrong_method.body
     );
 }
+
+fn wait_for_park(root: &Path, session: &str, method: &str) -> String {
+    let outbox = root.join(corelib::inbox::UI_FILE);
+    let prefix = format!("{method}\n");
+    wait_until(Duration::from_secs(30), "parked ui request", || {
+        let (requests, _) = corelib::inbox::read_ui_from(&outbox, 0).ok()?;
+        requests
+            .iter()
+            .find(|request| request.session == session && request.text.starts_with(&prefix))
+            .map(|request| request.token.clone())
+    })
+}
+
+#[test]
+fn answer_route_refuses_unknown_stale_foreign_and_malformed_requests() {
+    let scratch = Scratch::new("answer-refuse");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    let session_root = proj.join(".wisp-chat");
+    std::fs::create_dir_all(&session_root).unwrap();
+    let outbox = session_root.join(corelib::inbox::UI_FILE);
+    for (token, session, text) in [
+        ("q-stale", "chat", "confirm\nrun `cargo test`?"),
+        ("q-foreign", "other", "confirm\nforeign question"),
+        ("q-notice", "chat", "notify\njust a notice"),
+    ] {
+        corelib::inbox::append_ui(
+            &outbox,
+            &corelib::inbox::InboxMessage {
+                token: token.to_string(),
+                session: session.to_string(),
+                text: text.to_string(),
+            },
+        )
+        .expect("outbox append");
+    }
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let serve = start_serve(dir, &proj, &creds, &state, true);
+
+    let path = "/eve/v1/session/chat/answer";
+    let missing_auth = request(
+        &serve,
+        "POST",
+        path,
+        &[("Host", serve.addr.as_str())],
+        Some(r#"{"qid":"q-stale","answer":"y"}"#),
+    );
+    expect_error(&missing_auth, 401, "unauthorized");
+    expect_error(&api(&serve, "GET", path, None), 405, "method_not_allowed");
+    expect_error(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat-9/answer",
+            Some(r#"{"qid":"q-stale","answer":"y"}"#),
+        ),
+        404,
+        "session_not_found",
+    );
+
+    let missing_qid = expect_error(
+        &api(&serve, "POST", path, Some("{}")),
+        400,
+        "invalid_request",
+    );
+    assert!(
+        str_field(&missing_qid, "error")
+            .unwrap_or("")
+            .contains("qid is required"),
+        "error names the missing field: {missing_qid:?}"
+    );
+    let missing_answer = expect_error(
+        &api(&serve, "POST", path, Some(r#"{"qid":"q-stale"}"#)),
+        400,
+        "invalid_request",
+    );
+    assert!(
+        str_field(&missing_answer, "error")
+            .unwrap_or("")
+            .contains("answer is required"),
+        "error names the missing field: {missing_answer:?}"
+    );
+    let unknown_field = expect_error(
+        &api(
+            &serve,
+            "POST",
+            path,
+            Some(r#"{"qid":"q-stale","answer":"y","extra":1}"#),
+        ),
+        400,
+        "invalid_request",
+    );
+    let unknown_error = str_field(&unknown_field, "error").unwrap_or("");
+    assert!(
+        unknown_error.contains("extra") && unknown_error.contains("qid, answer"),
+        "error names the unknown and accepted fields: {unknown_field:?}"
+    );
+    expect_error(
+        &api(
+            &serve,
+            "POST",
+            path,
+            Some(r#"{"qid":"q bad","answer":"y"}"#),
+        ),
+        400,
+        "invalid_request",
+    );
+    for qid in ["q-unknown", "q-foreign", "q-notice", "q-stale"] {
+        expect_error(
+            &api(
+                &serve,
+                "POST",
+                path,
+                Some(&format!(r#"{{"qid":"{qid}","answer":"y"}}"#)),
+            ),
+            404,
+            "question_not_found",
+        );
+    }
+    assert!(
+        !session_root.join(corelib::inbox::UI_ANSWER_FILE).exists(),
+        "refused answers write nothing"
+    );
+}
+
+#[test]
+fn answer_route_settles_a_parked_confirm_and_the_turn_completes() {
+    let scratch = Scratch::new("answer-confirm");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(dir.join("config"), "policy.approval.tool/shell = always\n").unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let mock = start_mock(vec![
+        MockTurn::ToolCall {
+            name: "tool/shell".to_string(),
+            args: r#"{"command":"printf SERVE-APPROVED"}"#.to_string(),
+        },
+        MockTurn::Text("ANSWER-CONFIRM-DONE".to_string()),
+    ]);
+    write_creds(&creds, &mock.base_url);
+    let serve = start_serve(dir, &proj, &creds, &state, false);
+
+    let created = expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session",
+            Some(r#"{"message":"run the command"}"#),
+        ),
+        202,
+    );
+    assert_eq!(str_field(&created, "sessionId"), Some("chat"));
+    let session_root = proj.join(".wisp-chat");
+    let qid = wait_for_park(&session_root, "chat", "confirm");
+
+    let refused = expect_error(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/answer",
+            Some(&format!(r#"{{"qid":"{qid}","answer":"maybe"}}"#)),
+        ),
+        400,
+        "invalid_request",
+    );
+    assert!(
+        str_field(&refused, "error")
+            .unwrap_or("")
+            .contains("y, yes, n, or no"),
+        "the refusal names the consent words: {refused:?}"
+    );
+    assert!(
+        !session_root.join(corelib::inbox::UI_ANSWER_FILE).exists(),
+        "a refused word writes nothing"
+    );
+
+    let answered = expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/answer",
+            Some(&format!(r#"{{"qid":"{qid}","answer":"yes"}}"#)),
+        ),
+        200,
+    );
+    assert_eq!(bool_field(&answered, "ok"), Some(true));
+    assert_eq!(str_field(&answered, "sessionId"), Some("chat"));
+    assert_eq!(str_field(&answered, "qid"), Some(qid.as_str()));
+    assert_eq!(bool_field(&answered, "recorded"), Some(true));
+    let answers_path = session_root.join(corelib::inbox::UI_ANSWER_FILE);
+    let (answers, _) = corelib::inbox::read_ui_answers_from(&answers_path, 0).expect("answers");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].token, qid);
+    assert_eq!(answers[0].session, "chat");
+    assert_eq!(answers[0].text, "y");
+
+    let repeat = expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/answer",
+            Some(&format!(r#"{{"qid":"{qid}","answer":"no"}}"#)),
+        ),
+        200,
+    );
+    assert_eq!(bool_field(&repeat, "recorded"), Some(false));
+    let (answers, _) = corelib::inbox::read_ui_answers_from(&answers_path, 0).expect("answers");
+    assert_eq!(answers.len(), 1, "the first answer wins: {answers:?}");
+
+    let events = wait_for_event(
+        &serve,
+        "chat",
+        |event| event.kind == "message" && event.text == "ANSWER-CONFIRM-DONE",
+        "confirmed reply",
+    );
+    assert!(assistant_texts(&events).contains(&"ANSWER-CONFIRM-DONE".to_string()));
+    let requests = mock.wait_requests(2);
+    assert!(
+        requests[1].contains("SERVE-APPROVED"),
+        "the approved tool ran and its output reached the model: {}",
+        requests[1]
+    );
+
+    let settled = expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/answer",
+            Some(&format!(r#"{{"qid":"{qid}","answer":"y"}}"#)),
+        ),
+        200,
+    );
+    assert_eq!(bool_field(&settled, "recorded"), Some(false));
+}
+
+#[test]
+fn answer_route_settles_a_parked_ask_question_with_answer_text() {
+    let scratch = Scratch::new("answer-question");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(dir.join("config"), "tools.builtins = ask_question\n").unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let mock = start_mock(vec![
+        MockTurn::ToolCall {
+            name: "tool/ask_question".to_string(),
+            args: r#"{"question":"Which branch?","options":[{"label":"main","description":"ship it"},{"label":"feature","description":"try it"}]}"#.to_string(),
+        },
+        MockTurn::Text("ANSWER-QUESTION-DONE".to_string()),
+    ]);
+    write_creds(&creds, &mock.base_url);
+    let serve = start_serve(dir, &proj, &creds, &state, false);
+
+    expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session",
+            Some(r#"{"message":"ask me first"}"#),
+        ),
+        202,
+    );
+    let session_root = proj.join(".wisp-chat");
+    let qid = wait_for_park(&session_root, "chat", "question");
+
+    expect_error(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/answer",
+            Some(&format!(r#"{{"qid":"{qid}","answer":"   "}}"#)),
+        ),
+        400,
+        "invalid_request",
+    );
+    let answered = expect_status(
+        &api(
+            &serve,
+            "POST",
+            "/eve/v1/session/chat/answer",
+            Some(&format!(r#"{{"qid":"{qid}","answer":"  2  "}}"#)),
+        ),
+        200,
+    );
+    assert_eq!(bool_field(&answered, "recorded"), Some(true));
+    let answers_path = session_root.join(corelib::inbox::UI_ANSWER_FILE);
+    let (answers, _) = corelib::inbox::read_ui_answers_from(&answers_path, 0).expect("answers");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].token, qid);
+    assert_eq!(answers[0].session, "chat");
+    assert_eq!(answers[0].text, "2");
+
+    let events = wait_for_event(
+        &serve,
+        "chat",
+        |event| event.kind == "message" && event.text == "ANSWER-QUESTION-DONE",
+        "question reply",
+    );
+    assert!(assistant_texts(&events).contains(&"ANSWER-QUESTION-DONE".to_string()));
+    let requests = mock.wait_requests(2);
+    assert!(
+        requests[1].contains("feature"),
+        "the answer text reached the model: {}",
+        requests[1]
+    );
+}

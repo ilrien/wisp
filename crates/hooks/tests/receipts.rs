@@ -227,6 +227,9 @@ fn post_tool_turn_and_observe_paths_are_receipted() {
             )
         })
         .collect();
+    // The class-based points are not event-map filtered: both advisory
+    // hooks are invoked at post-tool and at the turn boundary, and the
+    // observers are notified after them in chain order.
     assert_eq!(
         shape,
         vec![
@@ -238,31 +241,45 @@ fn post_tool_turn_and_observe_paths_are_receipted() {
                 0
             ),
             (
+                "turn-adv".to_string(),
+                ReceiptKind::PostTool,
+                "post_tool".to_string(),
+                ReceiptOutcome::Allow,
+                1
+            ),
+            (
                 "obs".to_string(),
                 ReceiptKind::Observe,
                 "post_tool".to_string(),
                 ReceiptOutcome::ObserveNoop,
-                1
+                2
+            ),
+            (
+                "post-adv".to_string(),
+                ReceiptKind::Turn,
+                "turn".to_string(),
+                ReceiptOutcome::Allow,
+                0
             ),
             (
                 "turn-adv".to_string(),
                 ReceiptKind::Turn,
                 "turn".to_string(),
                 ReceiptOutcome::Deny,
-                0
+                1
             ),
             (
                 "obs".to_string(),
                 ReceiptKind::Observe,
                 "turn".to_string(),
                 ReceiptOutcome::ObserveNoop,
-                1
+                2
             ),
         ],
         "{records:?}"
     );
     assert_eq!(records[0].receipt.text, "post ok");
-    assert_eq!(records[2].receipt.text, "stop");
+    assert_eq!(records[4].receipt.text, "stop");
     // Dense receipt-journal sequence across dispatches.
     for (index, record) in records.iter().enumerate() {
         assert_eq!(record.sequence.get(), index as u64 + 1);

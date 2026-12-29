@@ -57,7 +57,10 @@ fn serve(root: &Path, demo: bool) -> Result<(), String> {
         .canonicalize()
         .map_err(|error| format!("cannot resolve project root {}: {error}", root.display()))?;
     if !root.is_dir() {
-        return Err(format!("project root is not a directory: {}", root.display()));
+        return Err(format!(
+            "project root is not a directory: {}",
+            root.display()
+        ));
     }
     std::fs::read_dir(&root)
         .map_err(|error| format!("cannot read project root {}: {error}", root.display()))?;
@@ -258,9 +261,12 @@ fn session_new(shared: &Arc<Shared>, params: &JVal) -> Result<String, RpcError> 
     if !cwd.is_absolute() {
         return Err(RpcError::new(ERR_PARAMS, "cwd must be an absolute path"));
     }
-    let canonical = cwd
-        .canonicalize()
-        .map_err(|_| RpcError::new(ERR_PARAMS, "cwd must be the project root passed to wisp acp"))?;
+    let canonical = cwd.canonicalize().map_err(|_| {
+        RpcError::new(
+            ERR_PARAMS,
+            "cwd must be the project root passed to wisp acp",
+        )
+    })?;
     if canonical != shared.host.root {
         return Err(RpcError::new(
             ERR_PARAMS,
@@ -301,7 +307,12 @@ fn parse_prompt(params: &JVal) -> Result<(String, String), RpcError> {
     };
     let blocks = match field(pairs, "prompt") {
         Some(JVal::Arr(items)) if !items.is_empty() => items,
-        _ => return Err(RpcError::new(ERR_PARAMS, "prompt must be a non-empty array")),
+        _ => {
+            return Err(RpcError::new(
+                ERR_PARAMS,
+                "prompt must be a non-empty array",
+            ))
+        }
     };
     let mut texts: Vec<String> = Vec::with_capacity(blocks.len());
     for block in blocks {
@@ -473,7 +484,9 @@ fn turn(
         };
         if exited {
             let _ = active.child.lock().expect("acp child").take();
-            break result.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+            break result
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap_or_default();
         }
         if active.cancelled.load(Ordering::SeqCst) && !cancelled_signal {
             let mut slot = active.child.lock().expect("acp child");
@@ -506,7 +519,8 @@ fn turn(
         let line = notification_message("session/update", &update);
         let _ = write_line(shared, &line);
     })?;
-    let cancelled = active.cancelled.load(Ordering::SeqCst) || final_result.outcome == Some("cancelled");
+    let cancelled =
+        active.cancelled.load(Ordering::SeqCst) || final_result.outcome == Some("cancelled");
     Ok(if cancelled {
         "cancelled"
     } else {
@@ -570,12 +584,7 @@ fn cancel_turn(shared: &Shared, params: &JVal) -> Result<(), RpcError> {
             ))
         }
     };
-    let active = shared
-        .active
-        .lock()
-        .expect("acp active")
-        .get(&sid)
-        .cloned();
+    let active = shared.active.lock().expect("acp active").get(&sid).cloned();
     if let Some(active) = active {
         active.cancelled.store(true, Ordering::SeqCst);
         let slot = active.child.lock().expect("acp child");

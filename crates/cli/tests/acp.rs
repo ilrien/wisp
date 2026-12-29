@@ -202,7 +202,9 @@ fn bool_field(value: &JVal, key: &str) -> Option<bool> {
 }
 
 fn error_code(value: &JVal) -> Option<i64> {
-    value.get("error").and_then(|error| int_field(error, "code"))
+    value
+        .get("error")
+        .and_then(|error| int_field(error, "code"))
 }
 
 fn chunk(value: &JVal) -> Option<(String, String)> {
@@ -218,7 +220,9 @@ fn chunk(value: &JVal) -> Option<(String, String)> {
         .get("content")
         .and_then(|content| str_field(content, "text"))?;
     Some((
-        str_field(params, "sessionId").unwrap_or_default().to_string(),
+        str_field(params, "sessionId")
+            .unwrap_or_default()
+            .to_string(),
         text.to_string(),
     ))
 }
@@ -252,7 +256,9 @@ fn initialize_echoes_protocol_version_and_advertises_baseline_capabilities() {
     let mut acp = start_acp(dir, &proj, &creds, &state, true);
 
     let init = acp.rpc(&initialize_line(0), 0);
-    let result = init.get("result").unwrap_or_else(|| panic!("no initialize result: {init:?}"));
+    let result = init
+        .get("result")
+        .unwrap_or_else(|| panic!("no initialize result: {init:?}"));
     assert_eq!(int_field(result, "protocolVersion"), Some(1));
     let capabilities = result
         .get("agentCapabilities")
@@ -452,13 +458,20 @@ fn unknown_method_answers_method_not_found_and_malformed_line_answers_parse_erro
     let parse_error = acp.recv_until(Duration::from_secs(10), |message| {
         error_code(message) == Some(-32700)
     });
-    assert!(matches!(parse_error.get("id"), Some(JVal::Null)), "{parse_error:?}");
+    assert!(
+        matches!(parse_error.get("id"), Some(JVal::Null)),
+        "{parse_error:?}"
+    );
 
     let wrong_version = acp.rpc(
         r#"{"jsonrpc":"1.0","id":9,"method":"initialize","params":{"protocolVersion":1}}"#,
         9,
     );
-    assert_eq!(error_code(&wrong_version), Some(-32600), "{wrong_version:?}");
+    assert_eq!(
+        error_code(&wrong_version),
+        Some(-32600),
+        "{wrong_version:?}"
+    );
 }
 
 #[test]
@@ -506,7 +519,9 @@ fn a_second_session_in_the_same_process_runs_its_own_turn() {
         first_chunks.iter().all(|(sid, _)| sid == &first_id),
         "first session chunks carry first session id: {first_chunks:?}"
     );
-    assert!(first_chunks.iter().any(|(_, text)| text.contains("from first")));
+    assert!(first_chunks
+        .iter()
+        .any(|(_, text)| text.contains("from first")));
     assert_eq!(stop_reason(&first_response), Some("end_turn"));
 
     acp.send(&format!(
@@ -620,7 +635,10 @@ fn acp_refuses_unknown_flags_and_help_prints_usage() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("wisp acp"), "{stderr}");
-    assert!(stderr.contains("wisp acp [project-root] [--demo]"), "{stderr}");
+    assert!(
+        stderr.contains("wisp acp [project-root] [--demo]"),
+        "{stderr}"
+    );
 }
 
 #[derive(Clone)]

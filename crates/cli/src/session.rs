@@ -535,6 +535,7 @@ pub(crate) struct ChatExecutor {
     loadout: Option<ActiveLoadout>,
     mcp: SharedMcp,
     share: SharedShare,
+    connections: crate::connections::SharedConnections,
     /// Hook subscriptions in chain order, preflighted at loop open.
     /// Empty is the off state: admission falls through to the
     /// dispatch arms with no chain built and no lock taken.
@@ -749,6 +750,20 @@ impl ChatExecutor {
             let output = output.clone();
             *self.last_output.borrow_mut() = output.clone();
             return Ok(output);
+        }
+        // OpenAPI connection tools dispatch before the loadout check:
+        // their names live in the merged loop catalog (so the gate
+        // approves them like any cataloged tool), but no loadout owns
+        // them.
+        let owns_connection_tool = self.connections.borrow().owns_tool(name);
+        if owns_connection_tool {
+            match self.connections.borrow().execute(name, args) {
+                Ok(output) => {
+                    *self.last_output.borrow_mut() = output.clone();
+                    return Ok(output);
+                }
+                Err(reason) => return Err(looplib::ToolError::Failed(reason.into_bytes())),
+            }
         }
         // MCP tools dispatch before the loadout check: their names
         // live in the merged loop catalog (so the gate approves them
@@ -5014,6 +5029,13 @@ pub(crate) struct ChatSession {
     /// is undecided — docs still load YOLO-style, and the host says
     /// so instead of inventing an answer.
     trust: Option<config::trust::Trust>,
+    /// OpenAPI connections loaded from `.wisp-chat/connections/`, shared
+    /// with the executor. Every loop open re-merges their tools into the
+    /// gated catalog; trust transitions rebuild the runtime.
+    connections: crate::connections::SharedConnections,
+    /// The trust decision the connection runtime was built under, so a
+    /// `/trust` change rebuilds it once instead of on every refresh.
+    connections_trust: Option<config::trust::Trust>,
     /// One typed command vocabulary shared with argv dispatch.
     commands: CommandRegistry,
     /// Contributed command index (T12/T13). Built once at session
@@ -5390,6 +5412,14 @@ impl ChatSession {
         tool_catalog = tool_catalog
             .merge(&memory_catalog)
             .map_err(|error| format!("memory catalog merge failed: {error}"))?;
+        let existing_names = tool_catalog.names();
+        let (connections_rt, connection_notices) =
+            crate::connections::build_runtime(&project_dir, project_trust, &existing_names);
+        let connections: crate::connections::SharedConnections =
+            Rc::new(RefCell::new(connections_rt));
+        tool_catalog = tool_catalog
+            .merge(connections.borrow().catalog())
+            .map_err(|error| format!("connections catalog merge failed: {error}"))?;
         let tool_defs = provider_tools(
             &tool_catalog,
             &|name: &str| hard_deny_tools.contains(name),
@@ -5454,6 +5484,7 @@ impl ChatSession {
             active_loadout,
             &mcp,
             &share,
+            &connections,
             &live_handle,
             builtins.clone(),
             &memory_runtime,
@@ -5552,6 +5583,8 @@ impl ChatSession {
             hooks,
             keybindings,
             trust: None,
+            connections,
+            connections_trust: project_trust,
             commands,
             contrib,
             agents: crate::agents::AgentIndex::default(),
@@ -5621,6 +5654,9 @@ impl ChatSession {
         }
         for notice in checkpoint_notices {
             session.view.push_system(&notice);
+        }
+        for notice in &connection_notices {
+            session.view.push_system(notice);
         }
         for notice in scratch_notices {
             session.view.push_system(&notice);
@@ -6074,7 +6110,45 @@ impl ChatSession {
                 ));
             }
         }
+        self.replace_connections();
         self.refresh_catalog_skills(true);
+    }
+
+    /// Rebuilds the OpenAPI connection runtime when the project's trust
+    /// decision changed. A project marked `never` loads no connections;
+    /// trusting it later loads the declarations, and when the tool set
+    /// changed the loop reopens so the gate and provider schemas follow.
+    fn replace_connections(&mut self) {
+        if self.connections_trust == self.trust {
+            return;
+        }
+        let old_names = self.connections.borrow().tool_names();
+        let old_set: BTreeSet<&str> = old_names.iter().map(String::as_str).collect();
+        let existing_names: Vec<String> = self
+            .agent_loop
+            .catalog()
+            .iter()
+            .filter(|(name, _)| !old_set.contains(name.as_str()))
+            .map(|(name, _)| name.to_string())
+            .collect();
+        let (runtime, notices) =
+            crate::connections::build_runtime(&self.project_dir, self.trust, &existing_names);
+        let new_names = runtime.tool_names();
+        *self.connections.borrow_mut() = runtime;
+        self.connections_trust = self.trust;
+        for notice in notices {
+            self.view.push_system(&notice);
+        }
+        let new_set: BTreeSet<&str> = new_names.iter().map(String::as_str).collect();
+        let changed =
+            old_set.len() != new_set.len() || old_set.iter().any(|name| !new_set.contains(name));
+        if changed {
+            if let Err(error) = self.reopen_loop_for_catalog_change() {
+                self.view.show_error(&format!(
+                    "connection tools changed but the loop did not reopen: {error}"
+                ));
+            }
+        }
     }
 
     /// Discovers the project's skills for `eve__search` / `eve__skill`.
@@ -7640,6 +7714,7 @@ impl ChatSession {
         loadout: Option<ActiveLoadout>,
         mcp: &SharedMcp,
         share: &SharedShare,
+        connections: &crate::connections::SharedConnections,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
@@ -7661,6 +7736,7 @@ impl ChatSession {
             loadout,
             mcp,
             share,
+            connections,
             live_handle,
             builtins,
             memory,
@@ -7712,6 +7788,7 @@ impl ChatSession {
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
+            &self.connections,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -7750,6 +7827,7 @@ impl ChatSession {
             None,
             &self.mcp,
             &self.share,
+            &self.connections,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -7828,6 +7906,7 @@ impl ChatSession {
         loadout_root: Option<&Path>,
         mcp: &SharedMcp,
         share: &SharedShare,
+        connections: &crate::connections::SharedConnections,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
@@ -7870,6 +7949,7 @@ impl ChatSession {
                 loadout,
                 mcp,
                 share,
+                connections,
                 live_handle,
                 builtins.clone(),
                 memory,
@@ -7913,6 +7993,7 @@ impl ChatSession {
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
+            &self.connections,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -8073,6 +8154,7 @@ impl ChatSession {
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
+            &self.connections,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -8103,6 +8185,7 @@ impl ChatSession {
         loadout: Option<ActiveLoadout>,
         mcp: &SharedMcp,
         share: &SharedShare,
+        connections: &crate::connections::SharedConnections,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
@@ -8171,7 +8254,9 @@ impl ChatSession {
         .merge(&share_catalog)
         .map_err(|error| format!("share catalog merge failed: {error}"))?
         .merge(&memory_catalog)
-        .map_err(|error| format!("memory catalog merge failed: {error}"))?;
+        .map_err(|error| format!("memory catalog merge failed: {error}"))?
+        .merge(connections.borrow().catalog())
+        .map_err(|error| format!("connections catalog merge failed: {error}"))?;
         {
             let mut state = catalog_tools.borrow_mut();
             state.catalog = merged_catalog.clone();
@@ -8217,6 +8302,7 @@ impl ChatSession {
                 loadout,
                 mcp: Rc::clone(mcp),
                 share: Rc::clone(share),
+                connections: Rc::clone(connections),
                 hooks: hooks.to_vec(),
                 builtins,
                 web,
@@ -13556,6 +13642,7 @@ impl ChatSession {
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
+            &self.connections,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -14784,6 +14871,7 @@ impl ChatSession {
                         name.as_str() != SHELL_TOOL
                             && name.as_str() != EDIT_TOOL
                             && !name.starts_with("mcp/")
+                            && !self.connections.borrow().owns_tool(name)
                     })
                     .map(|(_, entry)| share::ShareEntry {
                         descriptor: entry.descriptor.clone(),
@@ -17379,6 +17467,7 @@ impl ChatSession {
             None,
             &self.mcp,
             &self.share,
+            &self.connections,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -17690,6 +17779,7 @@ impl ChatSession {
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
+            &self.connections,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -26528,6 +26618,82 @@ pub(crate) mod tests {
                 .iter()
                 .any(|line| line.contains("no MCP servers connected")),
             "list is empty again"
+        );
+    }
+
+    /// OpenAPI connections load through the session's project resources,
+    /// are offered in the provider schemas, and a scripted model call
+    /// settles through the gate and executor against the loopback fixture.
+    #[test]
+    fn openapi_connections_stage_into_the_session_and_execute() {
+        use crate::connections::test_support::{declaration, EnvGuard, FixtureServer, TempProject};
+        let project = TempProject::new("session");
+        let fixture = FixtureServer::start();
+        let _token = EnvGuard::set("WISP_TEST_PETSTORE_TOKEN", "local-fixture-cred");
+        project.write_spec_fixture();
+        let base_url = format!("http://{}/v1", fixture.addr());
+        project.write_connection("petstore", &declaration(&base_url, ""));
+
+        let dir = scratch();
+        let mut session = session(&dir, None);
+        session.apply_policy_rule(PolicyRule::Allow);
+        session.project_dir = project.root().to_path_buf();
+        session.trust = None;
+        session.connections_trust = Some(config::trust::Trust::Always);
+        session.refresh_project_resources();
+        let systems = system_lines(&session);
+        assert!(
+            systems
+                .iter()
+                .any(|line| line.contains("connections: loaded petstore (9 tool(s))")),
+            "the connection notice names the loaded tools: {systems:?}"
+        );
+        assert!(
+            session
+                .tool_defs
+                .iter()
+                .any(|def| def.name == "petstore__listPets"),
+            "tool_defs offer the loaded connection tool"
+        );
+
+        let turns = vec![sse_tool_turn(
+            "calling listPets",
+            "call-1",
+            "petstore__listPets",
+            "{\"limit\":2,\"X-Tenant\":\"acme\"}",
+        )];
+        let (base_url, _bodies, server) = script_server(turns);
+        session.live = Some(mock_live_on("m1", &base_url));
+        session.submit_with_pump("use the connection", &mut |_: &ChatView| {}, &mut NullPump);
+        server.join().expect("the scripted turn drains");
+        assert!(
+            session
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| call.name == "petstore__listPets" && call.ok),
+            "the connection call settled successfully: {:?}",
+            *session.calls.borrow()
+        );
+        let shown: String = session
+            .view
+            .lines()
+            .iter()
+            .map(|line| line.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            shown.contains("pets"),
+            "the shaped response reaches the view: {shown:?}"
+        );
+        let requests = fixture.requests();
+        assert!(
+            requests.iter().any(|request| {
+                request.starts_with("GET /v1/pets?limit=2 HTTP/1.1\r\n")
+                    && request.contains("X-Tenant: acme\r\n")
+                    && request.contains("Authorization: Bearer local-fixture-cred\r\n")
+            }),
+            "the executor sent the mapped request: {requests:?}"
         );
     }
 
@@ -35447,6 +35613,9 @@ pub(crate) mod tests {
             loadout: None,
             mcp: Rc::new(RefCell::new(BTreeMap::new())),
             share: Rc::new(RefCell::new(BTreeMap::new())),
+            connections: Rc::new(RefCell::new(
+                crate::connections::OpenApiConnections::default(),
+            )),
             hooks: Vec::new(),
             builtins: BuiltinFlags::default(),
             web: crate::web_tools::inert_for_tests(&dir),

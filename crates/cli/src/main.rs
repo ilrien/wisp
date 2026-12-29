@@ -25,6 +25,7 @@ mod channel_http;
 mod cmd;
 mod command_contrib;
 mod complete;
+mod connections;
 mod context;
 mod diagnostics;
 mod doctor;

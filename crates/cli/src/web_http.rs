@@ -20,6 +20,7 @@ const READ_CHUNK_BYTES: usize = 8192;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResponseHead {
     pub(crate) status: u16,
+    pub(crate) reason: String,
     pub(crate) headers: Vec<(String, String)>,
 }
 
@@ -71,7 +72,7 @@ pub(crate) struct ExchangeRequest<'a> {
 
 /// Performs one HTTP/1.1 exchange against `request.addrs`.
 pub(crate) fn exchange(request: &ExchangeRequest<'_>) -> Result<ExchangeResponse, String> {
-    if !matches!(request.method, "GET" | "POST") {
+    if !matches!(request.method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
         return Err(format!("unsupported HTTP method {:?}", request.method));
     }
     if request.max_body == 0 {
@@ -458,6 +459,7 @@ fn parse_response_head(
     if status < 200 {
         return Err("informational responses are not supported".to_string());
     }
+    let reason = parts.collect::<Vec<_>>().join(" ").trim().to_string();
     let mut headers = Vec::new();
     let mut head_bytes = status_line.len() + 2;
     loop {
@@ -487,7 +489,11 @@ fn parse_response_head(
             return Err("too many response headers".to_string());
         }
     }
-    Ok(ResponseHead { status, headers })
+    Ok(ResponseHead {
+        status,
+        reason,
+        headers,
+    })
 }
 
 enum Framing {

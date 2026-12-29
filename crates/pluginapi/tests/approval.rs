@@ -1605,6 +1605,10 @@ fn destructive_classification_covers_connection_tool_names() {
         Some(DestructiveClass::Network)
     );
     assert_eq!(
+        destructive_class("weather__remote"),
+        Some(DestructiveClass::Network)
+    );
+    assert_eq!(
         destructive_class("profile__delete"),
         Some(DestructiveClass::Mutation)
     );

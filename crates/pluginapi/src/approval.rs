@@ -667,7 +667,7 @@ fn method_verb(method: &str) -> &str {
 ///   `run`/`exec`/`bash`/`shell`/`sh` are execution, `write`/`edit`/
 ///   `delete`/`remove`/`rename`/`mkdir`/`create`/`apply`/`commit`/
 ///   `push`/`update`/`modify`/`patch` are mutation, and `fetch`/
-///   `post`/`put`/`request`/`upload` are network.
+///   `post`/`put`/`request`/`upload`/`remote` are network.
 ///
 /// Anything else (`fs/read`, `git/status`, `git/log`, `petstore__getPet`,
 /// …) is not classified. A name that hides its effect behind a read-only
@@ -722,7 +722,7 @@ pub fn destructive_class(tool: &str) -> Option<DestructiveClass> {
     .any(|word| is(word))
     {
         Some(DestructiveClass::Mutation)
-    } else if ["fetch", "post", "put", "request", "upload"]
+    } else if ["fetch", "post", "put", "request", "upload", "remote"]
         .iter()
         .any(|word| is(word))
     {

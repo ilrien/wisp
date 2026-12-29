@@ -536,6 +536,7 @@ pub(crate) struct ChatExecutor {
     mcp: SharedMcp,
     share: SharedShare,
     connections: crate::connections::SharedConnections,
+    remote_agents: crate::remote_agents::SharedRemoteAgents,
     /// Hook subscriptions in chain order, preflighted at loop open.
     /// Empty is the off state: admission falls through to the
     /// dispatch arms with no chain built and no lock taken.
@@ -758,6 +759,26 @@ impl ChatExecutor {
         let owns_connection_tool = self.connections.borrow().owns_tool(name);
         if owns_connection_tool {
             match self.connections.borrow().execute(name, args) {
+                Ok(output) => {
+                    *self.last_output.borrow_mut() = output.clone();
+                    return Ok(output);
+                }
+                Err(reason) => return Err(looplib::ToolError::Failed(reason.into_bytes())),
+            }
+        }
+        // Remote agent tools dispatch before the loadout check: their names
+        // live in the merged loop catalog (so the gate approves them like any
+        // cataloged tool), but no loadout owns them.
+        let remote_result = {
+            let remote = self.remote_agents.borrow();
+            if remote.owns_tool(name) {
+                Some(remote.execute(name, args))
+            } else {
+                None
+            }
+        };
+        if let Some(result) = remote_result {
+            match result {
                 Ok(output) => {
                     *self.last_output.borrow_mut() = output.clone();
                     return Ok(output);
@@ -5036,6 +5057,9 @@ pub(crate) struct ChatSession {
     /// The trust decision the connection runtime was built under, so a
     /// `/trust` change rebuilds it once instead of on every refresh.
     connections_trust: Option<config::trust::Trust>,
+    /// Remote agents loaded from `.wisp-chat/agents/`, shared with the
+    /// executor. Refreshed with project resources; trust `never` loads none.
+    remote_agents: crate::remote_agents::SharedRemoteAgents,
     /// One typed command vocabulary shared with argv dispatch.
     commands: CommandRegistry,
     /// Contributed command index (T12/T13). Built once at session
@@ -5420,6 +5444,19 @@ impl ChatSession {
         tool_catalog = tool_catalog
             .merge(connections.borrow().catalog())
             .map_err(|error| format!("connections catalog merge failed: {error}"))?;
+        let open_agents = if project_trust == Some(config::trust::Trust::Never) {
+            crate::agents::AgentIndex::default()
+        } else {
+            Self::build_agent_index(&project_dir)
+        };
+        let remote_existing_names = tool_catalog.names();
+        let (remote_rt, _remote_open_notices) =
+            crate::remote_agents::build_runtime(&open_agents, &remote_existing_names);
+        let remote_agents: crate::remote_agents::SharedRemoteAgents =
+            Rc::new(RefCell::new(remote_rt));
+        tool_catalog = tool_catalog
+            .merge(remote_agents.borrow().catalog())
+            .map_err(|error| format!("remote agents catalog merge failed: {error}"))?;
         let tool_defs = provider_tools(
             &tool_catalog,
             &|name: &str| hard_deny_tools.contains(name),
@@ -5485,6 +5522,7 @@ impl ChatSession {
             &mcp,
             &share,
             &connections,
+            &remote_agents,
             &live_handle,
             builtins.clone(),
             &memory_runtime,
@@ -5585,6 +5623,7 @@ impl ChatSession {
             trust: None,
             connections,
             connections_trust: project_trust,
+            remote_agents,
             commands,
             contrib,
             agents: crate::agents::AgentIndex::default(),
@@ -6111,7 +6150,40 @@ impl ChatSession {
             }
         }
         self.replace_connections();
+        self.replace_remote_agents();
         self.refresh_catalog_skills(true);
+    }
+
+    /// Rebuilds the remote agent runtime from the freshly discovered agents,
+    /// replacing the shared runtime and reopening the loop when the exposed
+    /// tool names changed. Invalid declarations and collisions become notices;
+    /// trust `never` reaches here with an empty agent index and stages nothing.
+    fn replace_remote_agents(&mut self) {
+        let old_names = self.remote_agents.borrow().tool_names();
+        let old_set: BTreeSet<&str> = old_names.iter().map(String::as_str).collect();
+        let existing_names: Vec<String> = self
+            .agent_loop
+            .catalog()
+            .iter()
+            .filter(|(name, _)| !old_set.contains(name.as_str()))
+            .map(|(name, _)| name.to_string())
+            .collect();
+        let (runtime, notices) = crate::remote_agents::build_runtime(&self.agents, &existing_names);
+        let new_names = runtime.tool_names();
+        *self.remote_agents.borrow_mut() = runtime;
+        for notice in notices {
+            self.view.push_system(&notice);
+        }
+        let new_set: BTreeSet<&str> = new_names.iter().map(String::as_str).collect();
+        let changed =
+            old_set.len() != new_set.len() || old_set.iter().any(|name| !new_set.contains(name));
+        if changed {
+            if let Err(error) = self.reopen_loop_for_catalog_change() {
+                self.view.show_error(&format!(
+                    "remote agent tools changed but the loop did not reopen: {error}"
+                ));
+            }
+        }
     }
 
     /// Rebuilds the OpenAPI connection runtime when the project's trust
@@ -7715,6 +7787,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         connections: &crate::connections::SharedConnections,
+        remote_agents: &crate::remote_agents::SharedRemoteAgents,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
@@ -7737,6 +7810,7 @@ impl ChatSession {
             mcp,
             share,
             connections,
+            remote_agents,
             live_handle,
             builtins,
             memory,
@@ -7789,6 +7863,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.connections,
+            &self.remote_agents,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -7828,6 +7903,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.connections,
+            &self.remote_agents,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -7907,6 +7983,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         connections: &crate::connections::SharedConnections,
+        remote_agents: &crate::remote_agents::SharedRemoteAgents,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
@@ -7950,6 +8027,7 @@ impl ChatSession {
                 mcp,
                 share,
                 connections,
+                remote_agents,
                 live_handle,
                 builtins.clone(),
                 memory,
@@ -7994,6 +8072,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.connections,
+            &self.remote_agents,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -8155,6 +8234,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.connections,
+            &self.remote_agents,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -8186,6 +8266,7 @@ impl ChatSession {
         mcp: &SharedMcp,
         share: &SharedShare,
         connections: &crate::connections::SharedConnections,
+        remote_agents: &crate::remote_agents::SharedRemoteAgents,
         live_handle: &Rc<RefCell<Option<LiveProvider>>>,
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
@@ -8256,7 +8337,9 @@ impl ChatSession {
         .merge(&memory_catalog)
         .map_err(|error| format!("memory catalog merge failed: {error}"))?
         .merge(connections.borrow().catalog())
-        .map_err(|error| format!("connections catalog merge failed: {error}"))?;
+        .map_err(|error| format!("connections catalog merge failed: {error}"))?
+        .merge(remote_agents.borrow().catalog())
+        .map_err(|error| format!("remote agents catalog merge failed: {error}"))?;
         {
             let mut state = catalog_tools.borrow_mut();
             state.catalog = merged_catalog.clone();
@@ -8303,6 +8386,7 @@ impl ChatSession {
                 mcp: Rc::clone(mcp),
                 share: Rc::clone(share),
                 connections: Rc::clone(connections),
+                remote_agents: Rc::clone(remote_agents),
                 hooks: hooks.to_vec(),
                 builtins,
                 web,
@@ -12564,8 +12648,13 @@ impl ChatSession {
                         Ok(()) => String::new(),
                         Err(error) => format!(" — invalid: {error}"),
                     };
+                    let kind = if def.remote.is_some() {
+                        " [remote]"
+                    } else {
+                        ""
+                    };
                     rows.push(format!(
-                        "  {}{} — {}{}",
+                        "  {}{} — {}{}{}",
                         def.name,
                         mark,
                         if def.description.is_empty() {
@@ -12573,6 +12662,7 @@ impl ChatSession {
                         } else {
                             def.description.as_str()
                         },
+                        kind,
                         note
                     ));
                 }
@@ -12592,6 +12682,14 @@ impl ChatSession {
                 };
                 if let Err(error) = crate::agents::AgentIndex::validate(def) {
                     self.view.push_system(&error);
+                    return;
+                }
+                if def.remote.is_some() {
+                    self.view.push_system(&format!(
+                        "agent `{}` is a remote agent: its tool `{}` is model-callable, not a session brief",
+                        def.name,
+                        crate::remote_agents::mapped_tool_name(&def.name)
+                    ));
                     return;
                 }
                 let tools = def.tools.as_ref().expect("agent definition validated");
@@ -13643,6 +13741,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.connections,
+            &self.remote_agents,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -17468,6 +17567,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.connections,
+            &self.remote_agents,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -17780,6 +17880,7 @@ impl ChatSession {
             &self.mcp,
             &self.share,
             &self.connections,
+            &self.remote_agents,
             &self.live_handle,
             self.builtins.clone(),
             &self.memory_runtime,
@@ -35616,6 +35717,7 @@ pub(crate) mod tests {
             connections: Rc::new(RefCell::new(
                 crate::connections::OpenApiConnections::default(),
             )),
+            remote_agents: Rc::new(RefCell::new(crate::remote_agents::RemoteAgents::default())),
             hooks: Vec::new(),
             builtins: BuiltinFlags::default(),
             web: crate::web_tools::inert_for_tests(&dir),

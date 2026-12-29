@@ -622,6 +622,242 @@ fn read_chunked(
     }
 }
 
+/// One streaming exchange result for callers that consume a line-framed 2xx
+/// body incrementally (remote agents' NDJSON stream). For a non-2xx response
+/// `on_line` is never called and the bounded error body head is returned in
+/// the second tuple element; for a 2xx response that element is empty.
+pub(crate) fn exchange_lines(
+    request: &ExchangeRequest<'_>,
+    max_line: usize,
+    max_total: usize,
+    max_error_body: usize,
+    on_line: &mut dyn FnMut(&[u8]) -> Result<bool, String>,
+) -> Result<(ResponseHead, Vec<u8>), String> {
+    if !matches!(request.method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+        return Err(format!("unsupported HTTP method {:?}", request.method));
+    }
+    if request.max_body == 0 {
+        return Err("response body cap must be positive".to_string());
+    }
+    if max_line == 0 || max_total == 0 || max_error_body == 0 {
+        return Err("stream caps must be positive".to_string());
+    }
+    if request.path.is_empty()
+        || !request.path.starts_with('/')
+        || !request
+            .path
+            .bytes()
+            .all(|byte| (0x21..=0x7e).contains(&byte))
+    {
+        return Err("request path is not writable".to_string());
+    }
+    if !visible_ascii(request.host_header) {
+        return Err("request host is not writable".to_string());
+    }
+    if !visible_ascii(request.tls_name) {
+        return Err("request tls name is not writable".to_string());
+    }
+    if !valid_header_value(request.user_agent) {
+        return Err("request user agent is not writable".to_string());
+    }
+    for &(name, value) in request.headers {
+        if !valid_header(name, value) {
+            return Err(format!("request header {name:?} is not writable"));
+        }
+    }
+    let tcp = connect_with_deadline(request.addrs, request.deadline)?;
+    let mut stream = if request.scheme == "https" {
+        Stream::Tls(upgrade_tls(tcp, request.tls_name, request.deadline)?)
+    } else if request.scheme == "http" {
+        Stream::Plain(tcp)
+    } else {
+        return Err(format!("unsupported scheme {:?}", request.scheme));
+    };
+    let mut head = String::new();
+    head.push_str(request.method);
+    head.push(' ');
+    head.push_str(request.path);
+    head.push_str(" HTTP/1.1\r\nHost: ");
+    head.push_str(request.host_header);
+    head.push_str("\r\nUser-Agent: ");
+    head.push_str(request.user_agent);
+    head.push_str("\r\n");
+    for &(name, value) in request.headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    if let Some(body) = request.body {
+        head.push_str("Content-Type: application/json\r\nContent-Length: ");
+        head.push_str(&body.len().to_string());
+        head.push_str("\r\n");
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    write_bytes(&mut stream, head.as_bytes(), request.deadline)?;
+    if let Some(body) = request.body {
+        write_bytes(&mut stream, body, request.deadline)?;
+    }
+    stream
+        .flush()
+        .map_err(|error| io_failure("write request", error))?;
+
+    let mut reader = Reader::new(&mut stream, request.deadline);
+    let status_line = reader
+        .read_line(1024)?
+        .ok_or_else(|| "empty response".to_string())?;
+    let head = parse_response_head(&status_line, &mut reader)?;
+    let mut state = StreamFraming::from_head(&head)?;
+    if !(200..=299).contains(&head.status) {
+        let mut body = Vec::new();
+        while body.len() < max_error_body {
+            let Some(chunk) = next_stream_chunk(&mut reader, &mut state)? else {
+                break;
+            };
+            let room = max_error_body - body.len();
+            let take = room.min(chunk.len());
+            body.extend_from_slice(&chunk[..take]);
+        }
+        return Ok((head, body));
+    }
+    let mut line: Vec<u8> = Vec::new();
+    let mut total: usize = 0;
+    loop {
+        let Some(chunk) = next_stream_chunk(&mut reader, &mut state)? else {
+            if !line.is_empty() {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                if line.len() > max_line {
+                    return Err("response line exceeds the cap".to_string());
+                }
+                on_line(&line)?;
+            }
+            break;
+        };
+        total = total.saturating_add(chunk.len());
+        if total > max_total {
+            return Err("response body exceeds the cap".to_string());
+        }
+        for byte in chunk {
+            if byte == b'\n' {
+                let mut emitted = std::mem::take(&mut line);
+                if emitted.last() == Some(&b'\r') {
+                    emitted.pop();
+                }
+                if emitted.len() > max_line {
+                    return Err("response line exceeds the cap".to_string());
+                }
+                if on_line(&emitted)? {
+                    return Ok((head, Vec::new()));
+                }
+            } else {
+                line.push(byte);
+                if line.len() > max_line + 1 {
+                    return Err("response line exceeds the cap".to_string());
+                }
+            }
+        }
+    }
+    Ok((head, Vec::new()))
+}
+
+enum StreamFraming {
+    UntilClose,
+    ContentLength { remaining: usize },
+    Chunked { remaining: usize, finished: bool },
+}
+
+impl StreamFraming {
+    fn from_head(head: &ResponseHead) -> Result<Self, String> {
+        Ok(match framing(head)? {
+            Framing::UntilClose => Self::UntilClose,
+            Framing::ContentLength(length) => Self::ContentLength { remaining: length },
+            Framing::Chunked => Self::Chunked {
+                remaining: 0,
+                finished: false,
+            },
+        })
+    }
+}
+
+fn next_stream_chunk(
+    reader: &mut Reader<'_>,
+    state: &mut StreamFraming,
+) -> Result<Option<Vec<u8>>, String> {
+    match state {
+        StreamFraming::UntilClose => {
+            let mut out = Vec::new();
+            let read = reader.read_up_to(READ_CHUNK_BYTES, &mut out)?;
+            if read == 0 {
+                Ok(None)
+            } else {
+                Ok(Some(out))
+            }
+        }
+        StreamFraming::ContentLength { remaining } => {
+            if *remaining == 0 {
+                return Ok(None);
+            }
+            let mut out = Vec::new();
+            let read = reader.read_up_to((*remaining).min(READ_CHUNK_BYTES), &mut out)?;
+            if read == 0 {
+                return Err("response ended mid-body".to_string());
+            }
+            *remaining -= read;
+            Ok(Some(out))
+        }
+        StreamFraming::Chunked {
+            remaining,
+            finished,
+        } => {
+            if *finished {
+                return Ok(None);
+            }
+            if *remaining == 0 {
+                let Some(size_line) = reader.read_line(4096)? else {
+                    return Err("response ended mid-chunk".to_string());
+                };
+                let text = String::from_utf8_lossy(&size_line);
+                let size_text = text.split(';').next().unwrap_or("").trim();
+                if size_text.is_empty() || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err("bad chunk size".to_string());
+                }
+                let size = usize::from_str_radix(size_text, 16)
+                    .map_err(|_| "bad chunk size".to_string())?;
+                if size == 0 {
+                    for _ in 0..=MAX_HEADER_LINES {
+                        let Some(trailer) = reader.read_line(MAX_LINE_BYTES)? else {
+                            return Err("response ended before chunk trailers".to_string());
+                        };
+                        if trailer.is_empty() {
+                            *finished = true;
+                            return Ok(None);
+                        }
+                    }
+                    return Err("too many response trailers".to_string());
+                }
+                *remaining = size;
+            }
+            let limit = (*remaining).min(READ_CHUNK_BYTES);
+            let mut out = Vec::new();
+            let read = reader.read_up_to(limit, &mut out)?;
+            if read == 0 {
+                return Err("response ended mid-chunk".to_string());
+            }
+            *remaining -= read;
+            if *remaining == 0 {
+                let mut terminator = Vec::new();
+                reader.read_exact(2, &mut terminator)?;
+                if terminator.as_slice() != b"\r\n" {
+                    return Err("bad chunk terminator".to_string());
+                }
+            }
+            Ok(Some(out))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

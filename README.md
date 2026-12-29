@@ -164,6 +164,18 @@ serving process's memory and shadow admitted tool calls only — they are not
 sandboxing and add no isolation claim. The contract is in
 [`docs/design/behavioral-evals-v0.md`](docs/design/behavioral-evals-v0.md).
 
+`wisp eval diff <segments-dir> <session-id> [--turn n] [--json]` is the
+third eval layer: it reads a real recorded session journal (the same
+inputs `wisp replay` takes), reconstructs the recorded provider stream
+and recorded tool results, re-runs them through the current loop, and
+diffs the normalized projection against the one the journal recorded.
+Exit `0` identical, `1` divergence (first divergence plus every listed
+divergence, with the journal sequence and frame on both sides), `2`
+usage or unreadable/incompatible journal. It replays the recorded
+provider stream rather than re-inferring a turn with a live model, and
+it never re-executes tools. The contract is in
+[`docs/design/replay-diff-evals-v0.md`](docs/design/replay-diff-evals-v0.md).
+
 In the fullscreen interface, type `/` to open the command menu. Search with
 the command name, move with the arrow keys, and press Enter to choose. The
 same menu drives `/settings`, where welcome artwork, themes, approval policy,

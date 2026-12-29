@@ -577,6 +577,15 @@ under "The adjustment: scale first, not ergonomics".
   stream (`--json`, `--junit`, exit `0`/`1`/`2`). No LLM judge, datasets,
   external reporters, mock model, or live paid calls ship in v0; per-model
   behavioral comparison stays behind a separate live workflow.
+  Replay-diff evals (`docs/design/replay-diff-evals-v0.md`) are the
+  third layer: `wisp eval diff <segments-dir> <session-id> [--turn n]
+  [--json]` replays a real recorded session turn through the current loop
+  (recorded provider stream and recorded tool results, never a live
+  model, never re-executing a tool) and diffs the fixture layer's
+  normalized projection against the journal, exiting `0` identical, `1`
+  divergence at a named frame/sequence, `2` unreadable or incompatible
+  journal. It is auditable history, not model re-inference, and the
+  recorded schema/normalization version is pinned in the report.
 
 ## Phase 5 — Beta exit (EVE-77–EVE-80)
 

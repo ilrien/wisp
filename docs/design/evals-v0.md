@@ -1,10 +1,15 @@
 # EVE-70 — Recorded-fixture regression evals per provider and model
 
-> Sibling layer: behavioral evals against a real loopback `wisp serve`
+> Sibling layers: behavioral evals against a real loopback `wisp serve`
 > session server (`wisp eval behavior`, judge-free deterministic stream
 > checks, tool stubs, fixed history) are specified in
-> [`behavioral-evals-v0.md`](behavioral-evals-v0.md). This document covers
-> the recorded-fixture loop-conformance layer unchanged.
+> [`behavioral-evals-v0.md`](behavioral-evals-v0.md). The third layer —
+> replay-diff evals (`wisp eval diff <segments-dir> <session-id>
+> [--turn n] [--json]`), which replays a real recorded session turn
+> through the current loop and diffs the same normalized projection
+> against the recorded journal — is specified in
+> [`replay-diff-evals-v0.md`](replay-diff-evals-v0.md). This document
+> covers the recorded-fixture loop-conformance layer unchanged.
 
 ## Goal
 

@@ -464,6 +464,14 @@ pub(crate) fn respond_json(stream: &mut TcpStream, status: u16, body: &str) {
         .and_then(|()| stream.write_all(body.as_bytes()));
 }
 
+pub(crate) fn respond_empty(stream: &mut TcpStream, status: u16) {
+    let reason = reason_phrase(status);
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+    );
+    let _ = stream.write_all(head.as_bytes());
+}
+
 fn respond_error(stream: &mut TcpStream, error: &ApiError) {
     let body = format!(
         r#"{{"ok":false,"code":{},"error":{}}}"#,
@@ -486,6 +494,7 @@ enum Route {
     Stream(String),
     AgentCard,
     A2a,
+    Mcp,
     Unknown,
 }
 
@@ -495,6 +504,7 @@ impl Route {
             Route::Health | Route::Info | Route::Stream(_) | Route::AgentCard => method == "GET",
             Route::Stubs(_) => method == "GET" || method == "POST",
             Route::A2a => method == "POST",
+            Route::Mcp => method == "POST",
             Route::Unknown => true,
             _ => method == "POST",
         }
@@ -542,6 +552,7 @@ fn classify(path: &str) -> Result<Route, ApiError> {
     Ok(match segments.as_slice() {
         [".well-known", "agent-card.json"] => Route::AgentCard,
         ["eve", "v1", "a2a"] => Route::A2a,
+        ["eve", "v1", "mcp"] => Route::Mcp,
         ["eve", "v1", "health"] => Route::Health,
         ["eve", "v1", "info"] => Route::Info,
         ["eve", "v1", "session"] => Route::Create,
@@ -607,6 +618,10 @@ fn handle(stream: &mut TcpStream, host: &Host) {
     let public = request.method == "GET"
         && (path == "/eve/v1/health" || path == "/.well-known/agent-card.json");
     if !public && !authorized(&request.headers, &host.token) {
+        if path == crate::mcp_server::MCP_PATH {
+            crate::mcp_server::unauthorized(stream);
+            return;
+        }
         respond_error(
             stream,
             &ApiError::new(401, "unauthorized", "Missing or invalid bearer token"),
@@ -713,6 +728,9 @@ fn dispatch(
         }
         Route::A2a => {
             crate::a2a::handle(stream, host, &request.headers, &request.body)?;
+        }
+        Route::Mcp => {
+            crate::mcp_server::handle(stream, host, &request.headers, &request.body)?;
         }
         Route::Unknown => {
             return Err(ApiError::new(404, "unknown_route", "Unknown route"));

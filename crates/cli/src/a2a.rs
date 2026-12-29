@@ -7,6 +7,10 @@
 //! every read resolves it back to the session root and journal the session
 //! API already serves.
 
+use crate::jsonrpc::{
+    field, json_content_type, object, optional_string, params_object, required_string, write_error,
+    write_result, RpcError, ERR_INTERNAL, ERR_METHOD, ERR_PARAMS, ERR_PARSE, ERR_REQUEST,
+};
 use crate::serve::{self, ApiError, Host};
 use crate::web_state::json_string;
 use corelib::SessionId;
@@ -29,11 +33,6 @@ const BLOCKING_WAIT: Duration = Duration::from_secs(25);
 const POLL_MS: u64 = 50;
 const MAX_SKILL_DESCRIPTION_BYTES: usize = 200;
 
-const ERR_PARSE: i64 = -32700;
-const ERR_REQUEST: i64 = -32600;
-const ERR_METHOD: i64 = -32601;
-const ERR_PARAMS: i64 = -32602;
-const ERR_INTERNAL: i64 = -32603;
 const ERR_TASK_NOT_FOUND: i64 = -32001;
 const ERR_TASK_NOT_CANCELABLE: i64 = -32002;
 const ERR_PUSH_UNSUPPORTED: i64 = -32003;
@@ -121,27 +120,6 @@ fn card_skills(host: &Host, project: &str) -> String {
     format!("[{}]", entries.join(","))
 }
 
-struct RpcError {
-    code: i64,
-    message: String,
-    data: Option<String>,
-}
-
-impl RpcError {
-    fn new(code: i64, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            data: None,
-        }
-    }
-
-    fn with_data(mut self, data: String) -> Self {
-        self.data = Some(data);
-        self
-    }
-}
-
 fn task_not_found(task_id: &str) -> RpcError {
     RpcError::new(ERR_TASK_NOT_FOUND, format!("Task not found: {task_id}")).with_data(error_info(
         "TASK_NOT_FOUND",
@@ -157,58 +135,6 @@ fn error_info(reason: &str, key: &str, value: &str) -> String {
         key,
         json_string(value)
     )
-}
-
-fn json_value(value: &JVal) -> String {
-    match value {
-        JVal::Null => "null".to_string(),
-        JVal::Bool(flag) => flag.to_string(),
-        JVal::Int(number) => number.to_string(),
-        JVal::Float(number) => {
-            if number.is_finite() {
-                number.to_string()
-            } else {
-                "null".to_string()
-            }
-        }
-        JVal::Str(text) => json_string(text),
-        JVal::Arr(items) => {
-            let parts: Vec<String> = items.iter().map(json_value).collect();
-            format!("[{}]", parts.join(","))
-        }
-        JVal::Obj(pairs) => {
-            let parts: Vec<String> = pairs
-                .iter()
-                .map(|(key, value)| format!("{}:{}", json_string(key), json_value(value)))
-                .collect();
-            format!("{{{}}}", parts.join(","))
-        }
-    }
-}
-
-fn write_result(stream: &mut TcpStream, id: &JVal, result: &str) -> Result<(), ApiError> {
-    let body = format!(
-        r#"{{"jsonrpc":"2.0","id":{},"result":{result}}}"#,
-        json_value(id)
-    );
-    serve::respond_json(stream, 200, &body);
-    Ok(())
-}
-
-fn write_error(stream: &mut TcpStream, id: &JVal, error: &RpcError) -> Result<(), ApiError> {
-    let mut body = format!(
-        r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":{},"message":{}"#,
-        json_value(id),
-        error.code,
-        json_string(&error.message)
-    );
-    if let Some(data) = &error.data {
-        body.push_str(",\"data\":");
-        body.push_str(data);
-    }
-    body.push_str("}}");
-    serve::respond_json(stream, 200, &body);
-    Ok(())
 }
 
 pub(crate) fn handle(
@@ -318,68 +244,8 @@ pub(crate) fn handle(
     }
 }
 
-fn json_content_type(headers: &BTreeMap<String, String>) -> bool {
-    let Some(raw) = headers.get("content-type") else {
-        return false;
-    };
-    raw.split(';')
-        .next()
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
-}
-
-fn params_object(params: &JVal) -> Result<&[(String, JVal)], RpcError> {
-    match params {
-        JVal::Obj(pairs) => Ok(pairs),
-        _ => Err(RpcError::new(ERR_PARAMS, "params must be a JSON object")),
-    }
-}
-
-fn field<'a>(pairs: &'a [(String, JVal)], key: &str) -> Option<&'a JVal> {
-    pairs
-        .iter()
-        .rev()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value)
-}
-
-fn object<'a>(value: &'a JVal, what: &str) -> Result<&'a [(String, JVal)], RpcError> {
-    match value {
-        JVal::Obj(pairs) => Ok(pairs),
-        _ => Err(RpcError::new(
-            ERR_PARAMS,
-            format!("{what} must be a JSON object"),
-        )),
-    }
-}
-
-fn required_string(pairs: &[(String, JVal)], key: &str, what: &str) -> Result<String, RpcError> {
-    match field(pairs, key) {
-        Some(JVal::Str(text)) if !text.is_empty() => Ok(text.clone()),
-        _ => Err(RpcError::new(
-            ERR_PARAMS,
-            format!("{what} must be a non-empty string"),
-        )),
-    }
-}
-
-fn optional_string(
-    pairs: &[(String, JVal)],
-    key: &str,
-    what: &str,
-) -> Result<Option<String>, RpcError> {
-    match field(pairs, key) {
-        None | Some(JVal::Null) => Ok(None),
-        Some(JVal::Str(text)) if text.is_empty() => Ok(None),
-        Some(JVal::Str(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(RpcError::new(
-            ERR_PARAMS,
-            format!("{what} must be a string"),
-        )),
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TaskState {
+pub(crate) enum TaskState {
     Submitted,
     Working,
     InputRequired,
@@ -389,7 +255,7 @@ enum TaskState {
 }
 
 impl TaskState {
-    fn wire(self) -> &'static str {
+    pub(crate) fn wire(self) -> &'static str {
         match self {
             Self::Submitted => "TASK_STATE_SUBMITTED",
             Self::Working => "TASK_STATE_WORKING",
@@ -400,21 +266,21 @@ impl TaskState {
         }
     }
 
-    fn terminal(self) -> bool {
+    pub(crate) fn terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Canceled)
     }
 
-    fn settled_or_interrupted(self) -> bool {
+    pub(crate) fn settled_or_interrupted(self) -> bool {
         self.terminal() || self == Self::InputRequired
     }
 }
 
-struct TaskRef {
-    session: String,
-    turn: u64,
+pub(crate) struct TaskRef {
+    pub(crate) session: String,
+    pub(crate) turn: u64,
 }
 
-fn parse_task_id(raw: &str) -> Option<TaskRef> {
+pub(crate) fn parse_task_id(raw: &str) -> Option<TaskRef> {
     if raw.is_empty() || raw.len() > MAX_TASK_ID_BYTES {
         return None;
     }
@@ -436,12 +302,12 @@ fn parse_task_id(raw: &str) -> Option<TaskRef> {
     })
 }
 
-struct TurnFacts {
-    phase: Option<SessionPhase>,
-    reply: String,
+pub(crate) struct TurnFacts {
+    pub(crate) phase: Option<SessionPhase>,
+    pub(crate) reply: String,
 }
 
-fn journal_turns(root: &Path, session: &SessionId) -> Result<Vec<TurnFacts>, RpcError> {
+pub(crate) fn journal_turns(root: &Path, session: &SessionId) -> Result<Vec<TurnFacts>, RpcError> {
     let segments = root.join("segments");
     let is_directory = segments.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     if !is_directory {
@@ -499,12 +365,12 @@ fn journal_turns(root: &Path, session: &SessionId) -> Result<Vec<TurnFacts>, Rpc
     Ok(turns)
 }
 
-struct TaskSnapshot {
-    state: TaskState,
-    reply: String,
+pub(crate) struct TaskSnapshot {
+    pub(crate) state: TaskState,
+    pub(crate) reply: String,
 }
 
-fn task_snapshot(
+pub(crate) fn task_snapshot(
     host: &Host,
     task_id: &str,
     tref: &TaskRef,
@@ -544,7 +410,7 @@ fn task_snapshot(
     Ok(None)
 }
 
-fn rpc_from_session(error: ApiError) -> RpcError {
+pub(crate) fn rpc_from_session(error: ApiError) -> RpcError {
     match error.code {
         "session_not_found" | "session_ambiguous" | "session_not_active" => {
             RpcError::new(ERR_PARAMS, error.message)
@@ -812,7 +678,7 @@ fn task_json(task_id: &str, context_id: &str, snapshot: &TaskSnapshot) -> String
     out
 }
 
-fn bound_text(text: &str, limit: usize) -> String {
+pub(crate) fn bound_text(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }

@@ -246,6 +246,65 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Decodes standard Base64 with `=` padding (the Microsoft Teams
+/// outgoing-webhook security token form). The alphabet is the standard
+/// table, the input length must be a multiple of four, padding may only
+/// appear in the final quantum, and any other byte is refused.
+pub fn base64_decode(raw: &str) -> Option<Vec<u8>> {
+    let bytes = raw.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let value = |byte: u8| -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut index = 0;
+    while index < bytes.len() {
+        let chunk = &bytes[index..index + 4];
+        let last = index + 4 == bytes.len();
+        let pad = chunk.iter().filter(|byte| **byte == b'=').count();
+        if pad > 0 {
+            if !last || pad > 2 || chunk[4 - pad..].iter().any(|byte| *byte != b'=') {
+                return None;
+            }
+        }
+        let a = value(chunk[0])?;
+        let b = value(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = value(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = value(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+        index += 4;
+    }
+    Some(out)
+}
+
+/// The Microsoft Teams outgoing-webhook signature: the Base64 encoding of
+/// HMAC-SHA256 over the raw body keyed by the Base64-decoded security
+/// token. `None` when the configured token is not valid Base64 or decodes
+/// to nothing. The receiver compares this value against the part of the
+/// `Authorization: HMAC <signature>` header after the scheme.
+pub fn teams_signature(security_token: &str, body: &[u8]) -> Option<String> {
+    let key = base64_decode(security_token)?;
+    if key.is_empty() {
+        return None;
+    }
+    Some(base64_encode(&hmac_sha256(&key, body)))
+}
+
 /// The Slack request signature: `v0=` + hex HMAC-SHA256 over
 /// `v0:<timestamp>:<raw body>` keyed by the signing secret.
 pub fn slack_signature(secret: &str, timestamp: &str, body: &[u8]) -> String {
@@ -629,6 +688,46 @@ mod tests {
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64_encode(&[0xfb, 0xff]), "+/8=");
         assert_eq!(base64_encode(&[0, 0, 0]), "AAAA");
+    }
+
+    #[test]
+    fn base64_decodes_standard_vectors_and_refuses_malformed_forms() {
+        assert_eq!(base64_decode(""), Some(Vec::new()));
+        assert_eq!(base64_decode("Zg=="), Some(b"f".to_vec()));
+        assert_eq!(base64_decode("Zm8="), Some(b"fo".to_vec()));
+        assert_eq!(base64_decode("Zm9v"), Some(b"foo".to_vec()));
+        assert_eq!(base64_decode("Zm9vYmFy"), Some(b"foobar".to_vec()));
+        assert_eq!(base64_decode("+/8="), Some(vec![0xfb, 0xff]));
+        assert_eq!(base64_decode("AAAA"), Some(vec![0, 0, 0]));
+        for bad in [
+            "Zg=", "Zg", "Z===", "Zg==Zg==", "=Zg=", "Z!g=", "Zm9v ", "Zm9v-",
+        ] {
+            assert_eq!(base64_decode(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn teams_signature_is_base64_hmac_sha256_under_the_decoded_token() {
+        // The token "teams-secret" Base64-encodes to "dGVhbXMtc2VjcmV0".
+        let token = "dGVhbXMtc2VjcmV0";
+        let body = b"{\"type\":\"message\"}";
+        let signature = teams_signature(token, body).expect("the token decodes");
+        assert_eq!(
+            signature,
+            base64_encode(&hmac_sha256(b"teams-secret", body))
+        );
+        assert_eq!(signature.len() % 4, 0);
+        assert_eq!(signature, teams_signature(token, body).expect("stable"));
+        assert_ne!(
+            signature,
+            teams_signature(token, b"{\"type\":\"other\"}").expect("decodes")
+        );
+        assert_ne!(
+            signature,
+            teams_signature("dGVhbXMtc2VjcmV0Mg==", body).expect("other token decodes")
+        );
+        assert_eq!(teams_signature("not*base64", body), None);
+        assert_eq!(teams_signature("", body), None);
     }
 
     #[test]

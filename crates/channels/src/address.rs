@@ -16,6 +16,7 @@ pub enum Adapter {
     Github,
     Linear,
     Twilio,
+    Teams,
 }
 
 impl Adapter {
@@ -27,6 +28,7 @@ impl Adapter {
             Self::Github => "github",
             Self::Linear => "linear",
             Self::Twilio => "twilio",
+            Self::Teams => "teams",
         }
     }
 }

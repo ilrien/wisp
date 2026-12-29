@@ -451,6 +451,17 @@ under "The adjustment: scale first, not ergonomics".
   marketplace, executable tools/channels in bundles, or bundled stock
   extensions (no eve-code/eve-git equivalent is installed); extension
   assets retain ambient authority and normal approval paths.
+- Session HTTP API answer route (`docs/design/session-http-api-v0.md`,
+  hardening slice): `wisp serve` turn children park `ask` approvals and
+  opt-in `tool/ask_question` prompts on the session's `ui.outbox` and wait on
+  `ui.inbox` (bounded by `WISP_UI_ANSWER_WAIT_SECS`, default 300 s), and
+  `POST /eve/v1/session/:sessionId/answer` settles a parked `confirm` or
+  `question` by qid — the same answer file the `wisp answer` CLI and the
+  channel host write, first answer wins, idempotent repeat. Unknown, foreign,
+  notice, and settled qids answer `404 question_not_found`; malformed bodies
+  `400 invalid_request`; unauthenticated `401`. Not shipped: a questions
+  listing route (read `ui.outbox` with `wisp ui`), answering over A2A/MCP/ACP,
+  dismissal, or any approval beyond the session's own policy.
 - Publish-side A2A server v0 (`docs/design/a2a-server-v0.md`, Phase 3
   parity slice): `wisp serve` publishes the project agent as an A2A v1.0
   server — the public Agent Card at the spec-fixed

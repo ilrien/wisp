@@ -32,9 +32,13 @@ session. The web contract is in
 `wisp serve [project-root] [--port <port>] [--demo]` starts the loopback
 session HTTP API on `127.0.0.1` (an ephemeral port by default): health and
 info, session create, send with steer or queue turns, cancel, compact,
-clear, end/reset, installable tool stubs, and a resumable NDJSON event
-stream projected from the session journal, authenticated with a
-per-process bearer token printed at startup. It shares the session
+clear, end/reset, answering a parked approval or `ask_question` prompt,
+installable tool stubs, and a resumable NDJSON event stream projected from
+the session journal, authenticated with a per-process bearer token printed
+at startup. Turn children park `ask` approvals and questions on the
+session's `ui.outbox` and settle them through `ui.inbox` — the same file
+`wisp answer` writes — so a headless `ask` turn no longer fails closed
+before its deadline. It shares the session
 runtime and journal with `wisp exec` and adds no new authority. The
 contract is in
 [`docs/design/session-http-api-v0.md`](docs/design/session-http-api-v0.md).

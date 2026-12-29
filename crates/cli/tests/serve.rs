@@ -2437,3 +2437,552 @@ fn a2a_cancel_task_stops_an_in_flight_turn() {
     assert_eq!(a2a_state(task), "TASK_STATE_COMPLETED");
     assert_eq!(a2a_artifact_text(task), "AFTER-CANCEL");
 }
+
+fn mcp_rpc(serve: &Serve, body: &str) -> Response {
+    let bearer = format!("Bearer {}", serve.token);
+    request(
+        serve,
+        "POST",
+        "/eve/v1/mcp",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        Some(body),
+    )
+}
+
+fn mcp_tool_call(serve: &Serve, id: u64, tool: &str, arguments: &str) -> Response {
+    mcp_rpc(
+        serve,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+        ),
+    )
+}
+
+fn mcp_error_code(value: &JVal) -> i64 {
+    value
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(|code| match code {
+            JVal::Int(number) => Some(*number),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no JSON-RPC error code: {value:?}"))
+}
+
+fn mcp_structured(value: &JVal) -> &JVal {
+    value
+        .get("result")
+        .and_then(|result| result.get("structuredContent"))
+        .unwrap_or_else(|| panic!("no result.structuredContent: {value:?}"))
+}
+
+fn mcp_is_error(value: &JVal) -> bool {
+    value
+        .get("result")
+        .and_then(|result| bool_field(result, "isError"))
+        .unwrap_or_else(|| panic!("no result.isError: {value:?}"))
+}
+
+fn mcp_tool_error_code(value: &JVal) -> &str {
+    mcp_structured(value)
+        .get("error")
+        .and_then(|error| str_field(error, "code"))
+        .unwrap_or_else(|| panic!("no tool error code: {value:?}"))
+}
+
+fn mcp_tool_error_retryable(value: &JVal) -> Option<bool> {
+    mcp_structured(value)
+        .get("error")
+        .and_then(|error| bool_field(error, "retryable"))
+}
+
+fn mcp_wait_for_settled(serve: &Serve, invocation: &str) -> JVal {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let response = mcp_tool_call(
+            serve,
+            99,
+            "agent_get",
+            &format!(r#"{{"invocationId":"{invocation}"}}"#),
+        );
+        assert_eq!(response.status, 200, "get body: {:?}", response.body);
+        let value = response.json();
+        let invocation_value = mcp_structured(&value).clone();
+        let status = str_field(&invocation_value, "status")
+            .unwrap_or_else(|| panic!("no invocation status: {invocation_value:?}"))
+            .to_string();
+        if matches!(status.as_str(), "completed" | "failed" | "cancelled") {
+            return invocation_value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "invocation {invocation} never settled: {invocation_value:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn mcp_initialize_handshake_negotiates_protocol_and_advertises_tools() {
+    let scratch = Scratch::new("mcp-init");
+    let dir = scratch.path();
+    let proj = dir.join("init-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let init = mcp_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+    );
+    assert_eq!(init.status, 200, "init body: {:?}", init.body);
+    let value = init.json();
+    assert_eq!(str_field(&value, "jsonrpc"), Some("2.0"));
+    assert!(matches!(value.get("id"), Some(JVal::Int(1))));
+    let result = value
+        .get("result")
+        .unwrap_or_else(|| panic!("no initialize result: {value:?}"));
+    assert_eq!(str_field(result, "protocolVersion"), Some("2025-03-26"));
+    let capabilities = result.get("capabilities").expect("capabilities");
+    assert!(matches!(capabilities.get("tools"), Some(JVal::Obj(_))));
+    assert!(capabilities.get("resources").is_none());
+    assert!(capabilities.get("prompts").is_none());
+    let info = result.get("serverInfo").expect("serverInfo");
+    assert_eq!(str_field(info, "name"), Some("wisp"));
+    assert_eq!(str_field(info, "version"), Some(env!("CARGO_PKG_VERSION")));
+    let instructions = str_field(result, "instructions").expect("instructions");
+    for tool in ["agent_start", "agent_get", "agent_update", "agent_cancel"] {
+        assert!(
+            instructions.contains(tool),
+            "instructions mention {tool}: {instructions}"
+        );
+    }
+
+    let other = mcp_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
+    );
+    let other = other.json();
+    assert_eq!(
+        str_field(other.get("result").expect("result"), "protocolVersion"),
+        Some("2025-11-25"),
+        "an unsupported version answers the newest supported version"
+    );
+
+    let unversioned = mcp_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#,
+    );
+    assert_eq!(mcp_error_code(&unversioned.json()), -32602);
+
+    let ping = mcp_rpc(&serve, r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#);
+    let ping = ping.json();
+    assert!(matches!(ping.get("result"), Some(JVal::Obj(pairs)) if pairs.is_empty()));
+
+    let initialized = mcp_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    assert_eq!(
+        initialized.status, 202,
+        "notification body: {:?}",
+        initialized.body
+    );
+    assert!(
+        initialized.body.is_empty(),
+        "notification has no body: {:?}",
+        initialized.body
+    );
+}
+
+#[test]
+fn mcp_tools_list_returns_the_four_agent_tools_with_schemas() {
+    let scratch = Scratch::new("mcp-tools");
+    let dir = scratch.path();
+    let proj = dir.join("tools-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let listed = mcp_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
+    );
+    assert_eq!(listed.status, 200, "list body: {:?}", listed.body);
+    let value = listed.json();
+    assert!(value.get("error").is_none(), "no JSON-RPC error: {value:?}");
+    let Some(JVal::Arr(tools)) = value.get("result").and_then(|result| result.get("tools")) else {
+        panic!("no result.tools: {value:?}");
+    };
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| str_field(tool, "name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["agent_start", "agent_get", "agent_update", "agent_cancel"]
+    );
+
+    let required = |name: &str| -> Vec<String> {
+        let tool = tools
+            .iter()
+            .find(|tool| str_field(tool, "name") == Some(name))
+            .unwrap_or_else(|| panic!("tool {name} missing"));
+        assert!(
+            str_field(tool, "description").is_some_and(|text| !text.is_empty()),
+            "tool {name} has a description"
+        );
+        let schema = tool
+            .get("inputSchema")
+            .unwrap_or_else(|| panic!("tool {name} has no inputSchema"));
+        assert_eq!(str_field(schema, "type"), Some("object"));
+        let Some(JVal::Obj(props)) = schema.get("properties") else {
+            panic!("tool {name} has no properties: {schema:?}");
+        };
+        let Some(JVal::Arr(required)) = schema.get("required") else {
+            panic!("tool {name} has no required list: {schema:?}");
+        };
+        let names: Vec<String> = required
+            .iter()
+            .filter_map(|field| field.as_str().map(str::to_string))
+            .collect();
+        for key in &names {
+            assert!(
+                props.iter().any(|(prop, _)| prop == key),
+                "tool {name} schema lacks property {key}"
+            );
+        }
+        names
+    };
+    assert_eq!(required("agent_start"), vec!["message".to_string()]);
+    assert_eq!(required("agent_get"), vec!["invocationId".to_string()]);
+    assert_eq!(
+        required("agent_update"),
+        vec!["invocationId".to_string(), "message".to_string()]
+    );
+    assert_eq!(required("agent_cancel"), vec!["invocationId".to_string()]);
+}
+
+#[test]
+fn mcp_agent_start_creates_a_session_and_a_task_and_agent_get_reports_the_result() {
+    let scratch = Scratch::new("mcp-start");
+    let dir = scratch.path();
+    let proj = dir.join("start-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let started = mcp_tool_call(&serve, 1, "agent_start", r#"{"message":"hello mcp"}"#);
+    assert_eq!(started.status, 200, "start body: {:?}", started.body);
+    let value = started.json();
+    assert_eq!(mcp_is_error(&value), false);
+    let invocation = mcp_structured(&value).clone();
+    assert_eq!(str_field(&invocation, "invocationId"), Some("chat:t1"));
+    assert_eq!(str_field(&invocation, "sessionId"), Some("chat"));
+    assert!(
+        matches!(
+            str_field(&invocation, "status"),
+            Some("working" | "completed")
+        ),
+        "agent_start returns immediately with the invocation's status: {invocation:?}"
+    );
+    let Some(JVal::Arr(content)) = value.get("result").and_then(|result| result.get("content"))
+    else {
+        panic!("no result.content: {value:?}");
+    };
+    assert_eq!(content.len(), 1);
+    assert_eq!(str_field(&content[0], "type"), Some("text"));
+    let text = str_field(&content[0], "text").expect("text content");
+    assert!(
+        text.contains("chat:t1"),
+        "the text block carries the serialized invocation: {text}"
+    );
+
+    let done = mcp_wait_for_settled(&serve, "chat:t1");
+    assert_eq!(str_field(&done, "invocationId"), Some("chat:t1"));
+    assert_eq!(str_field(&done, "sessionId"), Some("chat"));
+    assert_eq!(str_field(&done, "status"), Some("completed"));
+    assert_eq!(
+        str_field(&done, "result"),
+        Some("demo: echo: hello mcp (no model called)")
+    );
+    assert!(done.get("error").is_none());
+    assert!(
+        serve.root.join(".wisp-chat").join("segments").is_dir(),
+        "agent_start created the durable session journal"
+    );
+}
+
+#[test]
+fn mcp_agent_update_continues_the_same_session() {
+    let scratch = Scratch::new("mcp-update");
+    let dir = scratch.path();
+    let proj = dir.join("update-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let first = mcp_tool_call(&serve, 1, "agent_start", r#"{"message":"first turn"}"#);
+    let first = first.json();
+    assert_eq!(mcp_is_error(&first), false);
+    assert_eq!(
+        str_field(mcp_structured(&first), "invocationId"),
+        Some("chat:t1")
+    );
+    let first_done = mcp_wait_for_settled(&serve, "chat:t1");
+    assert_eq!(str_field(&first_done, "status"), Some("completed"));
+
+    let updated = mcp_tool_call(
+        &serve,
+        2,
+        "agent_update",
+        r#"{"invocationId":"chat:t1","message":"second turn"}"#,
+    );
+    assert_eq!(updated.status, 200, "update body: {:?}", updated.body);
+    let value = updated.json();
+    assert_eq!(mcp_is_error(&value), false);
+    let invocation = mcp_structured(&value).clone();
+    assert_eq!(str_field(&invocation, "invocationId"), Some("chat:t2"));
+    assert_eq!(str_field(&invocation, "sessionId"), Some("chat"));
+
+    let done = mcp_wait_for_settled(&serve, "chat:t2");
+    assert_eq!(str_field(&done, "status"), Some("completed"));
+    assert_eq!(
+        str_field(&done, "result"),
+        Some("demo: echo: second turn (no model called)")
+    );
+
+    let events = session_events(&serve, "chat");
+    assert!(events
+        .iter()
+        .any(|event| event.kind == "custom" && event.text == "eve/chat-user-v0\nfirst turn"));
+    assert!(events
+        .iter()
+        .any(|event| event.kind == "custom" && event.text == "eve/chat-user-v0\nsecond turn"));
+    assert!(
+        !proj.join(".wisp-chat-1").exists(),
+        "the follow-up reused the session instead of creating another"
+    );
+}
+
+#[test]
+fn mcp_agent_cancel_stops_a_slow_turn() {
+    let scratch = Scratch::new("mcp-cancel");
+    let dir = scratch.path();
+    let proj = dir.join("cancel-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let mock = start_mock(vec![
+        MockTurn::Drip {
+            text: "SLOW-STREAM-".repeat(8),
+            delay_ms: 25,
+        },
+        MockTurn::Text("AFTER-CANCEL".to_string()),
+    ]);
+    write_creds(&creds, &mock.base_url);
+    let serve = start_serve(dir, &proj, &creds, &state, false);
+
+    let started = mcp_tool_call(&serve, 1, "agent_start", r#"{"message":"slow prompt"}"#);
+    assert_eq!(started.status, 200, "start body: {:?}", started.body);
+    let started = started.json();
+    assert_eq!(mcp_is_error(&started), false);
+    let invocation_id = str_field(mcp_structured(&started), "invocationId")
+        .expect("invocation id")
+        .to_string();
+    assert_eq!(invocation_id, "chat:t1");
+    let _ = mock.wait_requests(1);
+
+    let busy = mcp_tool_call(
+        &serve,
+        2,
+        "agent_update",
+        r#"{"invocationId":"chat:t1","message":"parallel"}"#,
+    );
+    let busy = busy.json();
+    assert_eq!(mcp_is_error(&busy), true);
+    assert_eq!(mcp_tool_error_code(&busy), "conflict");
+    assert_eq!(mcp_tool_error_retryable(&busy), Some(true));
+
+    let cancel_started = Instant::now();
+    let cancelled = mcp_tool_call(&serve, 3, "agent_cancel", r#"{"invocationId":"chat:t1"}"#);
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(10),
+        "cancel waits for the child, bounded"
+    );
+    assert_eq!(cancelled.status, 200, "cancel body: {:?}", cancelled.body);
+    let cancelled = cancelled.json();
+    assert_eq!(mcp_is_error(&cancelled), false);
+    assert_eq!(
+        str_field(mcp_structured(&cancelled), "status"),
+        Some("cancelled"),
+        "cancel body: {cancelled:?}"
+    );
+
+    let got = mcp_tool_call(&serve, 4, "agent_get", r#"{"invocationId":"chat:t1"}"#);
+    let got = got.json();
+    assert_eq!(mcp_is_error(&got), false);
+    assert_eq!(str_field(mcp_structured(&got), "status"), Some("cancelled"));
+
+    let again = mcp_tool_call(&serve, 5, "agent_cancel", r#"{"invocationId":"chat:t1"}"#);
+    let again = again.json();
+    assert_eq!(mcp_is_error(&again), true);
+    assert_eq!(mcp_tool_error_code(&again), "conflict");
+    assert_eq!(mcp_tool_error_retryable(&again), Some(false));
+
+    let updated = mcp_tool_call(
+        &serve,
+        6,
+        "agent_update",
+        r#"{"invocationId":"chat:t1","message":"after cancel"}"#,
+    );
+    let updated = updated.json();
+    assert_eq!(mcp_is_error(&updated), false);
+    assert_eq!(
+        str_field(mcp_structured(&updated), "invocationId"),
+        Some("chat:t2")
+    );
+    let done = mcp_wait_for_settled(&serve, "chat:t2");
+    assert_eq!(str_field(&done, "status"), Some("completed"));
+    assert_eq!(str_field(&done, "result"), Some("AFTER-CANCEL"));
+}
+
+#[test]
+fn mcp_unauthenticated_request_returns_401_with_a_jsonrpc_error() {
+    let scratch = Scratch::new("mcp-401");
+    let dir = scratch.path();
+    let proj = dir.join("auth-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let denied = request(
+        &serve,
+        "POST",
+        "/eve/v1/mcp",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#),
+    );
+    assert_eq!(denied.status, 401, "unauth body: {:?}", denied.body);
+    assert_eq!(
+        denied.headers.get("www-authenticate").map(String::as_str),
+        Some("Bearer")
+    );
+    let value = denied.json();
+    assert_eq!(str_field(&value, "jsonrpc"), Some("2.0"));
+    assert!(matches!(value.get("id"), Some(JVal::Null)));
+    assert_eq!(mcp_error_code(&value), -32001);
+    assert!(value.get("result").is_none());
+    assert!(
+        !denied.body.contains(&serve.token),
+        "the auth error does not echo the bearer token"
+    );
+}
+
+#[test]
+fn mcp_error_shapes_follow_jsonrpc_and_tool_errors() {
+    let scratch = Scratch::new("mcp-errors");
+    let dir = scratch.path();
+    let proj = dir.join("errors-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let malformed = mcp_rpc(&serve, "{not json");
+    assert_eq!(
+        malformed.status, 200,
+        "malformed body: {:?}",
+        malformed.body
+    );
+    assert_eq!(mcp_error_code(&malformed.json()), -32700);
+
+    let bearer = format!("Bearer {}", serve.token);
+    let non_json = request(
+        &serve,
+        "POST",
+        "/eve/v1/mcp",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "text/plain"),
+        ],
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#),
+    );
+    assert_eq!(non_json.status, 200, "non-JSON body: {:?}", non_json.body);
+    assert_eq!(mcp_error_code(&non_json.json()), -32600);
+
+    let unknown_method = mcp_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
+    );
+    assert_eq!(mcp_error_code(&unknown_method.json()), -32601);
+
+    let unknown_tool = mcp_tool_call(&serve, 3, "agent_delete", "{}");
+    assert_eq!(mcp_error_code(&unknown_tool.json()), -32602);
+
+    let missing_arg = mcp_tool_call(&serve, 4, "agent_start", "{}");
+    assert_eq!(mcp_error_code(&missing_arg.json()), -32602);
+
+    let unknown_invocation =
+        mcp_tool_call(&serve, 5, "agent_get", r#"{"invocationId":"chat:t99"}"#);
+    let unknown_invocation = unknown_invocation.json();
+    assert_eq!(mcp_is_error(&unknown_invocation), true);
+    assert_eq!(mcp_tool_error_code(&unknown_invocation), "not_found");
+    assert_eq!(mcp_tool_error_retryable(&unknown_invocation), Some(false));
+
+    let bad_id = mcp_tool_call(&serve, 6, "agent_get", r#"{"invocationId":"not-a-task"}"#);
+    let bad_id = bad_id.json();
+    assert_eq!(mcp_is_error(&bad_id), true);
+    assert_eq!(mcp_tool_error_code(&bad_id), "not_found");
+
+    let slash = mcp_tool_call(&serve, 7, "agent_start", r#"{"message":"/compact"}"#);
+    let slash = slash.json();
+    assert_eq!(mcp_is_error(&slash), true);
+    assert_eq!(mcp_tool_error_code(&slash), "invalid_input");
+    assert_eq!(mcp_tool_error_retryable(&slash), Some(false));
+
+    let wrong_method = api(&serve, "GET", "/eve/v1/mcp", None);
+    assert_eq!(
+        wrong_method.status, 405,
+        "GET body: {:?}",
+        wrong_method.body
+    );
+}

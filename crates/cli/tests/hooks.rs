@@ -327,4 +327,32 @@ fn a_configured_hook_answers_a_tool_call() {
         authored,
         "a settle carries the hook's verdict text:\n{dump}"
     );
+
+    // The same invocation has a durable receipt fact in the session's
+    // hook-receipts journal, replayable through `wisp hooks receipts`.
+    let receipts = run_wisp(
+        &project,
+        &home,
+        &config,
+        &credentials,
+        &base_url,
+        &[
+            "hooks",
+            "receipts",
+            session.to_str().unwrap(),
+            "--session",
+            "chat",
+        ],
+    );
+    assert!(
+        receipts.status.success(),
+        "{:?}: {}",
+        receipts.status,
+        String::from_utf8_lossy(&receipts.stderr)
+    );
+    let receipt_text = String::from_utf8_lossy(&receipts.stdout);
+    assert!(
+        receipt_text.contains("gate/no kind=pre_tool fact=pre_tool scope=* outcome=deny order=0 text=veto-by-gate-hook"),
+        "{receipt_text}"
+    );
 }

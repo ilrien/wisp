@@ -169,6 +169,10 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
         "the session HTTP server runs at a shell: start it with `wisp serve` there",
     ),
     (
+        CommandId::Acp,
+        "the ACP stdio server owns stdin and stdout for an editor client: run `wisp acp` from the editor's agent configuration at a shell",
+    ),
+    (
         CommandId::Channels,
         "messaging channel adapters are configured from a shell, not inside a session: run `wisp channels list` or `wisp channels serve` there",
     ),
@@ -228,6 +232,8 @@ pub enum CommandId {
     Web,
     /// The loopback session HTTP API and NDJSON event stream (`wisp serve`).
     Serve,
+    /// The Agent Client Protocol stdio server (`wisp acp`).
+    Acp,
     Exec,
     Usage,
     Login,
@@ -315,6 +321,7 @@ impl CommandId {
             Self::Tui => "tui",
             Self::Web => "web",
             Self::Serve => "serve",
+            Self::Acp => "acp",
             Self::Exec => "exec",
             Self::Usage => "usage",
             Self::Login => "login",
@@ -895,6 +902,14 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandSurface::Argv,
             "serve the loopback session HTTP API and NDJSON event stream",
             "wisp serve [project-root] [--port <port>] [--demo]",
+        ),
+        spec(
+            CommandId::Acp,
+            &[],
+            CommandCategory::Session,
+            CommandSurface::Argv,
+            "serve the Agent Client Protocol over stdio for editor clients",
+            "wisp acp [project-root] [--demo]",
         ),
         spec(
             CommandId::Channels,
@@ -1644,6 +1659,7 @@ fn spec(
             CommandTrust::Builtin,
             false,
         ),
+        CommandId::Acp => ("[project-root] [--demo]", CommandTrust::Builtin, false),
         CommandId::Channels => (
             "list | serve <discord|slack|telegram|github|linear|twilio> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]",
             CommandTrust::Builtin,
@@ -2157,6 +2173,7 @@ mod tests {
         assert_eq!(
             argv_only,
             [
+                "acp",
                 "answer",
                 "auth",
                 "channels",

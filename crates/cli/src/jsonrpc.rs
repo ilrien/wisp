@@ -61,24 +61,14 @@ pub(crate) fn json_value(value: &JVal) -> String {
     }
 }
 
-pub(crate) fn write_result(
-    stream: &mut TcpStream,
-    id: &JVal,
-    result: &str,
-) -> Result<(), ApiError> {
-    let body = format!(
+pub(crate) fn result_message(id: &JVal, result: &str) -> String {
+    format!(
         r#"{{"jsonrpc":"2.0","id":{},"result":{result}}}"#,
         json_value(id)
-    );
-    serve::respond_json(stream, 200, &body);
-    Ok(())
+    )
 }
 
-pub(crate) fn write_error(
-    stream: &mut TcpStream,
-    id: &JVal,
-    error: &RpcError,
-) -> Result<(), ApiError> {
+pub(crate) fn error_message(id: &JVal, error: &RpcError) -> String {
     let mut body = format!(
         r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":{},"message":{}"#,
         json_value(id),
@@ -90,7 +80,31 @@ pub(crate) fn write_error(
         body.push_str(data);
     }
     body.push_str("}}");
-    serve::respond_json(stream, 200, &body);
+    body
+}
+
+pub(crate) fn notification_message(method: &str, params: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","method":{},"params":{params}}}"#,
+        json_string(method)
+    )
+}
+
+pub(crate) fn write_result(
+    stream: &mut TcpStream,
+    id: &JVal,
+    result: &str,
+) -> Result<(), ApiError> {
+    serve::respond_json(stream, 200, &result_message(id, result));
+    Ok(())
+}
+
+pub(crate) fn write_error(
+    stream: &mut TcpStream,
+    id: &JVal,
+    error: &RpcError,
+) -> Result<(), ApiError> {
+    serve::respond_json(stream, 200, &error_message(id, error));
     Ok(())
 }
 

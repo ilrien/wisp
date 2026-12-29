@@ -12,6 +12,7 @@
 //! depends on. See `docs/design/pi-terminal-parity.md`.
 
 mod a2a;
+mod acp;
 mod agents;
 mod answer;
 mod argv_spec;
@@ -122,6 +123,7 @@ fn argv_flag_check(token: &str, command: &str, usage_line: &str) {
 fn usage() -> ! {
     eprintln!("usage: wisp [chat [session-root]]");
     eprintln!("       wisp web [workspace-root] [--port <port>] [--demo]");
+    eprintln!("       wisp acp [project-root] [--demo]");
     eprintln!("       wisp serve [project-root] [--port <port>] [--demo]");
     eprintln!("       wisp channels list");
     eprintln!("       wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]");
@@ -517,6 +519,37 @@ fn main() {
         CommandId::Channels => channel_cli::run(args.collect()),
         CommandId::Schedules => schedules_cli::run(args.collect()),
         CommandId::Hooks => hooks_cli::run(args.collect()),
+        CommandId::Acp => {
+            let rest: Vec<String> = args.collect();
+            let mut root = None;
+            let mut demo = false;
+            let mut index = 0;
+            while index < rest.len() {
+                match rest[index].as_str() {
+                    "--help" | "-h" => {
+                        println!("usage: wisp acp [project-root] [--demo]");
+                        return;
+                    }
+                    "--demo" => demo = true,
+                    value if value.starts_with('-') => {
+                        eprintln!("wisp acp: unknown flag {value:?}");
+                        usage();
+                    }
+                    value => {
+                        if root.is_some() {
+                            usage();
+                        }
+                        root = Some(argv_path(
+                            value.to_string(),
+                            "acp",
+                            "wisp acp [project-root] [--demo]",
+                        ));
+                    }
+                }
+                index += 1;
+            }
+            acp::run(root.as_deref().unwrap_or_else(|| Path::new(".")), demo);
+        }
         CommandId::Serve => {
             let rest: Vec<String> = args.collect();
             let mut root = None;

@@ -110,6 +110,13 @@ const PLUGIN_LANGS: &[&str] = &["rust", "typescript", "python"];
 /// a shell, in canonical order.
 pub const ARGV_SPEC: &[ArgvCommand] = &[
     ArgvCommand {
+        name: "acp",
+        verbs: &[],
+        flags: &["--demo"],
+        positionals: &[],
+        values: &[],
+    },
+    ArgvCommand {
         name: "answer",
         verbs: &[],
         flags: &["--dir", "--session", "--text"],

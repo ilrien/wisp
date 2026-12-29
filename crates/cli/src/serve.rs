@@ -299,6 +299,38 @@ fn spawn_turn(
     })
 }
 
+/// A host for a non-listening surface (`wisp acp`): the same session
+/// allocator, project root, and turn child shape, with no listener or
+/// bearer token behind it.
+pub(crate) fn embedded_host(root: PathBuf, demo: bool) -> Host {
+    Host {
+        root,
+        address: String::new(),
+        token: String::new(),
+        demo,
+        state: Mutex::new(ServeState::default()),
+    }
+}
+
+/// One turn child spawned by the session API's exec shape and the
+/// final-result receiver its stdout feeds.
+pub(crate) struct TurnChild {
+    pub(crate) child: Child,
+    pub(crate) result: Receiver<FinalResult>,
+}
+
+/// Spawn one ordinary exec turn child in the given session root; the
+/// caller owns the child's life and reads its final result.
+pub(crate) fn spawn_turn_child(
+    host: &Host,
+    root: &Path,
+    session_id: &str,
+    prompt: &str,
+) -> Result<TurnChild, String> {
+    let (child, result) = spawn_exec(host, root, session_id, prompt, host.demo, &[])?;
+    Ok(TurnChild { child, result })
+}
+
 pub(crate) struct ApiError {
     pub(crate) status: u16,
     pub(crate) code: &'static str,

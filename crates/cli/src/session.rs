@@ -12550,6 +12550,7 @@ impl ChatSession {
             // category error.
             | CommandId::Schedules
             | CommandId::Hooks
+            | CommandId::Acp
             | CommandId::Web
             | CommandId::Chat
             | CommandId::Exec
@@ -27515,6 +27516,7 @@ pub(crate) mod tests {
         assert_eq!(
             argv_only,
             vec![
+                "acp",
                 "answer",
                 "auth",
                 "channels",

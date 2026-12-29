@@ -9,7 +9,7 @@
 //! has.
 
 use channels::address;
-use corelib::inbox::{self, InboxMessage, SteerMessage};
+use corelib::inbox::{self, SteerMessage};
 use corelib::{EventKind, SessionId};
 use looplib::channel::{ChannelDecision, ChannelReply, ChannelTurn, DeliveryState, SessionSink};
 use std::collections::{BTreeMap, BTreeSet};
@@ -538,31 +538,19 @@ impl SessionSink for ChannelHost {
             return Ok(());
         }
 
-        let outbox_path = root.join(inbox::UI_FILE);
-        let (requests, _) = inbox::read_ui_from(&outbox_path, 0)
-            .map_err(|error| format!("cannot read {}: {error}", outbox_path.display()))?;
-        let parked = requests.iter().find_map(|request| {
-            if request.session == decision.session_id && request.token == decision.qid {
-                request.text.split('\n').next()
-            } else {
-                None
-            }
-        });
-        let answer_text = match parked {
-            Some("confirm") => {
+        let input = match crate::answer::park_kind(&root, &decision.session_id, &decision.qid)
+            .map_err(|error| format!("decision refused: {error}"))?
+        {
+            Some(crate::answer::ParkKind::Confirm) => {
                 if decision.answer.is_some() {
                     return Err(format!(
                         "decision refused: question {} is a confirmation, not an answer prompt",
                         decision.qid
                     ));
                 }
-                if decision.allow {
-                    "y".to_string()
-                } else {
-                    "n".to_string()
-                }
+                crate::answer::AnswerKind::Consent(decision.allow)
             }
-            Some("question") => {
+            Some(crate::answer::ParkKind::Question) => {
                 let text = decision
                     .answer
                     .as_deref()
@@ -574,52 +562,17 @@ impl SessionSink for ChannelHost {
                         decision.qid
                     ));
                 }
-                if text.len() > crate::ask_question::ANSWER_MAX_BYTES {
-                    return Err(format!(
-                        "decision refused: answer for question {} is over {} bytes",
-                        decision.qid,
-                        crate::ask_question::ANSWER_MAX_BYTES
-                    ));
-                }
-                if text.chars().any(|character| {
-                    character.is_control() && character != '\n' && character != '\t'
-                }) {
-                    return Err(format!(
-                        "decision refused: answer for question {} carries a control character",
-                        decision.qid
-                    ));
-                }
-                text.to_string()
+                crate::answer::AnswerKind::Text(text.to_string())
             }
-            _ => {
+            None => {
                 return Err(format!(
                     "decision refused: question {} is not a park in session {}",
                     decision.qid, decision.session_id
                 ))
             }
         };
-
-        let answers_path = root.join(inbox::UI_ANSWER_FILE);
-        let (answers, _) = inbox::read_ui_answers_from(&answers_path, 0)
-            .map_err(|error| format!("cannot read {}: {error}", answers_path.display()))?;
-        let answered = answers.iter().any(|answer| {
-            answer.session == decision.session_id
-                && answer.token == decision.qid
-                && if parked == Some("question") {
-                    !answer.text.trim().is_empty()
-                } else {
-                    crate::plain::answer_words(answer.text.trim()).is_some()
-                }
-        });
-        if !answered {
-            let message = InboxMessage {
-                token: decision.qid.clone(),
-                session: decision.session_id.clone(),
-                text: answer_text,
-            };
-            inbox::append_ui_answer(&answers_path, &message)
-                .map_err(|error| format!("cannot write {}: {error}", answers_path.display()))?;
-        }
+        crate::answer::submit_answer(&root, &decision.session_id, &decision.qid, &input)
+            .map_err(|error| format!("decision refused: {error}"))?;
         session_state.decisions.insert(decision.receipt.clone());
         Ok(())
     }

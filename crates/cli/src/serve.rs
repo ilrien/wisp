@@ -7,6 +7,7 @@
 //! authority, and matches every turn child to the session id its root
 //! journals under through the `WISP_SESSION_ID` launch seam.
 
+use crate::answer::{self, AnswerKind, ParkKind, SubmitOutcome};
 use crate::web::query_params;
 use crate::web::read_result;
 use crate::web::FinalResult;
@@ -248,9 +249,16 @@ fn spawn_exec(
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot locate wisp: {error}"))?;
     let mut command = Command::new(executable);
+    let ui_wait_secs = std::env::var("WISP_UI_ANSWER_WAIT_SECS")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(300);
     command
         .current_dir(&host.root)
         .env("WISP_SESSION_ID", session_id)
+        .env("WISP_WEB_UI_APPROVAL", "1")
+        .env("WISP_UI_ANSWER_WAIT_SECS", ui_wait_secs.to_string())
         .args(["exec", "--format", "final-json", "--session-root"])
         .arg(root);
     if stubs.is_empty() {
@@ -364,6 +372,14 @@ fn busy() -> ApiError {
         409,
         "session_busy",
         "Session has a turn or control in progress",
+    )
+}
+
+fn question_not_found() -> ApiError {
+    ApiError::new(
+        404,
+        "question_not_found",
+        "No parked question with that id in this session",
     )
 }
 
@@ -522,6 +538,7 @@ enum Route {
     Compact(String),
     Clear(String),
     End(String),
+    Answer(String),
     Stubs(String),
     Stream(String),
     AgentCard,
@@ -595,6 +612,7 @@ fn classify(path: &str) -> Result<Route, ApiError> {
         ["eve", "v1", "session", raw, "end"] | ["eve", "v1", "session", raw, "reset"] => {
             Route::End(path_session_id(raw)?)
         }
+        ["eve", "v1", "session", raw, "answer"] => Route::Answer(path_session_id(raw)?),
         ["eve", "v1", "session", raw, "stubs"] => Route::Stubs(path_session_id(raw)?),
         ["eve", "v1", "session", raw, "stream"] => Route::Stream(path_session_id(raw)?),
         _ => Route::Unknown,
@@ -728,6 +746,11 @@ fn dispatch(
         Route::End(sid) => {
             require_session(&host.root, sid)?;
             let (status, body) = end_route(host, sid, &request.body)?;
+            respond_json(stream, status, &body);
+        }
+        Route::Answer(sid) => {
+            let (root, _id) = require_session(&host.root, sid)?;
+            let (status, body) = answer_route(host, sid, &root, &request.body)?;
             respond_json(stream, status, &body);
         }
         Route::Stubs(sid) => {
@@ -1192,6 +1215,84 @@ fn install_stubs_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, Stri
         stubs
     };
     Ok((200, stubs_response(sid, &stored)))
+}
+
+fn answer_error(error: answer::AnswerError) -> ApiError {
+    match error {
+        answer::AnswerError::BadQid(message) | answer::AnswerError::Refused(message) => {
+            invalid(message)
+        }
+        answer::AnswerError::NotParked(message) => {
+            ApiError::new(404, "question_not_found", message)
+        }
+        answer::AnswerError::Io(message) => ApiError::new(500, "inbox_error", message),
+    }
+}
+
+fn answer_route(
+    host: &Host,
+    sid: &str,
+    root: &Path,
+    body: &[u8],
+) -> Result<(u16, String), ApiError> {
+    let pairs = parse_body(body, &["qid", "answer"])?;
+    let qid = match body_field(&pairs, "qid") {
+        Some(JVal::Str(raw)) => raw.clone(),
+        Some(_) => return Err(invalid("qid must be a string")),
+        None => return Err(invalid("qid is required")),
+    };
+    let raw_answer = match body_field(&pairs, "answer") {
+        Some(JVal::Str(raw)) => raw.clone(),
+        Some(_) => return Err(invalid("answer must be a string")),
+        None => return Err(invalid("answer is required")),
+    };
+    if !channels::address::is_qid(&qid) {
+        return Err(invalid(
+            "qid must be 1..=64 printable ASCII bytes with no whitespace or colon",
+        ));
+    }
+    if session_is_ended(host, sid) {
+        return Err(not_active());
+    }
+    if host.state.lock().expect("serve state").busy.contains(sid) {
+        return Err(busy());
+    }
+    let kind = answer::park_kind(root, sid, &qid)
+        .map_err(answer_error)?
+        .ok_or_else(question_not_found)?;
+    let input = match kind {
+        ParkKind::Confirm => match crate::plain::answer_words(raw_answer.trim()) {
+            Some(allow) => AnswerKind::Consent(allow),
+            None => {
+                return Err(invalid(
+                    "answer must be y, yes, n, or no for a confirmation",
+                ))
+            }
+        },
+        ParkKind::Question => {
+            let text = raw_answer.trim();
+            if text.is_empty() {
+                return Err(invalid("answer must not be empty for a question"));
+            }
+            AnswerKind::Text(text.to_string())
+        }
+    };
+    let outcome = if session_has_live_turn(host, sid) {
+        answer::submit_answer(root, sid, &qid, &input).map_err(answer_error)?
+    } else if answer::answer_recorded(root, sid, &qid, kind).map_err(answer_error)? {
+        SubmitOutcome::AlreadyRecorded
+    } else {
+        return Err(question_not_found());
+    };
+    let recorded = matches!(outcome, SubmitOutcome::Recorded);
+    Ok((
+        200,
+        format!(
+            r#"{{"ok":true,"sessionId":{},"qid":{},"recorded":{recorded}}}"#,
+            json_string(sid),
+            json_string(&qid)
+        ),
+    ))
 }
 
 pub(crate) struct CancelReport {

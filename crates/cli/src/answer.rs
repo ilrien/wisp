@@ -22,9 +22,10 @@
 //! - **No network, no registry, no publish.** The answer file is in
 //!   the session's own root, and this command touches nothing else.
 
+use channels::address;
 use corelib::inbox::{self, InboxMessage};
 use corelib::SessionId;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const USAGE: &str =
     "usage: wisp answer --dir <session-root> --session <id> <qid> <y|n> (or --text <answer> <qid>)";
@@ -159,6 +160,169 @@ pub(crate) fn plan(args: &[String]) -> Result<Plan, String> {
         qid,
         answer,
     })
+}
+
+/// What kind of park one outbox request names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParkKind {
+    /// A `confirm` approval prompt: the answer is a consent word.
+    Confirm,
+    /// A `question` prompt (`tool/ask_question`): the answer is free text.
+    Question,
+}
+
+/// What one answer submission did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubmitOutcome {
+    /// This call appended the answer line to the answer file.
+    Recorded,
+    /// An answer for the same session and qid was already in the file.
+    AlreadyRecorded,
+}
+
+/// Why one answer was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AnswerError {
+    /// The question id is not a usable park id.
+    BadQid(String),
+    /// The qid is not a park in this session's outbox.
+    NotParked(String),
+    /// The answer does not fit the parked request.
+    Refused(String),
+    /// Reading or writing the outbox or answer file failed.
+    Io(String),
+}
+
+impl std::fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadQid(reason)
+            | Self::NotParked(reason)
+            | Self::Refused(reason)
+            | Self::Io(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// The kind of park the named qid is in one session root's outbox.
+///
+/// Only a `confirm` or `question` addressed to this session is a park:
+/// an unknown qid, another session's request, and a `notify` notice
+/// read as `None`.
+pub(crate) fn park_kind(
+    root: &Path,
+    session: &str,
+    qid: &str,
+) -> Result<Option<ParkKind>, AnswerError> {
+    if !address::is_qid(qid) {
+        return Err(AnswerError::BadQid(format!(
+            "qid {qid:?} is not a question id"
+        )));
+    }
+    let outbox_path = root.join(inbox::UI_FILE);
+    let (requests, _) = inbox::read_ui_from(&outbox_path, 0).map_err(|error| {
+        AnswerError::Io(format!("cannot read {}: {error}", outbox_path.display()))
+    })?;
+    Ok(requests
+        .iter()
+        .find(|request| request.session == session && request.token == qid)
+        .and_then(|request| match request.text.split('\n').next() {
+            Some("confirm") => Some(ParkKind::Confirm),
+            Some("question") => Some(ParkKind::Question),
+            _ => None,
+        }))
+}
+
+/// Whether an answer for the same session and qid is already in the
+/// session's answer file. The rule is the channel host's: a consent
+/// answer counts when it carries a consent word, a question answer
+/// when it carries non-empty text.
+pub(crate) fn answer_recorded(
+    root: &Path,
+    session: &str,
+    qid: &str,
+    kind: ParkKind,
+) -> Result<bool, AnswerError> {
+    let answers_path = root.join(inbox::UI_ANSWER_FILE);
+    let (answers, _) = inbox::read_ui_answers_from(&answers_path, 0).map_err(|error| {
+        AnswerError::Io(format!("cannot read {}: {error}", answers_path.display()))
+    })?;
+    Ok(answers.iter().any(|answer| {
+        answer.session == session
+            && answer.token == qid
+            && match kind {
+                ParkKind::Question => !answer.text.trim().is_empty(),
+                ParkKind::Confirm => crate::plain::answer_words(answer.text.trim()).is_some(),
+            }
+    }))
+}
+
+/// Writes one answer for the named park to the session's UI answer file,
+/// unless an answer for the same session and qid is already recorded.
+/// The first answer wins; a repeat appends nothing.
+pub(crate) fn submit_answer(
+    root: &Path,
+    session: &str,
+    qid: &str,
+    answer: &AnswerKind,
+) -> Result<SubmitOutcome, AnswerError> {
+    let kind = park_kind(root, session, qid)?.ok_or_else(|| {
+        AnswerError::NotParked(format!("question {qid} is not a park in session {session}"))
+    })?;
+    let text = match (kind, answer) {
+        (ParkKind::Confirm, AnswerKind::Text(_)) => {
+            return Err(AnswerError::Refused(format!(
+                "question {qid} is a confirmation, not an answer prompt"
+            )))
+        }
+        (ParkKind::Question, AnswerKind::Consent(_)) => {
+            return Err(AnswerError::Refused(format!(
+                "question {qid} requires an answer text"
+            )))
+        }
+        (ParkKind::Confirm, AnswerKind::Consent(allow)) => {
+            if *allow { "y" } else { "n" }.to_string()
+        }
+        (ParkKind::Question, AnswerKind::Text(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(AnswerError::Refused(format!(
+                    "question {qid} requires an answer text"
+                )));
+            }
+            if trimmed.len() > crate::ask_question::ANSWER_MAX_BYTES {
+                return Err(AnswerError::Refused(format!(
+                    "answer for question {qid} is over {} bytes",
+                    crate::ask_question::ANSWER_MAX_BYTES
+                )));
+            }
+            if trimmed
+                .chars()
+                .any(|character| character.is_control() && character != '\n' && character != '\t')
+            {
+                return Err(AnswerError::Refused(format!(
+                    "answer for question {qid} carries a control character"
+                )));
+            }
+            trimmed.to_string()
+        }
+    };
+    if answer_recorded(root, session, qid, kind)? {
+        return Ok(SubmitOutcome::AlreadyRecorded);
+    }
+    let answers_path = root.join(inbox::UI_ANSWER_FILE);
+    inbox::append_ui_answer(
+        &answers_path,
+        &InboxMessage {
+            token: qid.to_string(),
+            session: session.to_string(),
+            text,
+        },
+    )
+    .map_err(|error| {
+        AnswerError::Io(format!("cannot write {}: {error}", answers_path.display()))
+    })?;
+    Ok(SubmitOutcome::Recorded)
 }
 
 /// Entry point for `wisp answer`. Exit 0 is an answer queued, 1 is a

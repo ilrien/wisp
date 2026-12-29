@@ -88,14 +88,16 @@ and write deadline.
 2. **Host check.** The `Host` header must equal the listener's own
    `127.0.0.1:<port>` address, else `403 {"ok":false,"code":"forbidden",...}`.
    This refuses DNS-rebinding and cross-host browser requests even before auth.
-3. **Bearer auth (fail-closed).** `GET /eve/v1/health` is the only
-   unauthenticated route (its body is a liveness fact and nothing else). Every
+3. **Bearer auth (fail-closed).** `GET /eve/v1/health` and the A2A Agent Card
+   (`GET /.well-known/agent-card.json`) are the only unauthenticated routes
+   (their bodies are liveness/a public card facts and nothing else). Every
    other path, known or unknown, requires
    `Authorization: Bearer <token>`; a missing, malformed, or wrong credential
    returns `401 {"ok":false,"code":"unauthorized","error":"Missing or invalid
-   bearer token"}` with `WWW-Authenticate: Bearer`. The comparison is
-   constant-time over the token bytes. The token is never echoed in a body,
-   error, or event.
+   bearer token"}` with `WWW-Authenticate: Bearer` (the MCP path's `401`
+   carries a JSON-RPC error body instead, `docs/design/mcp-server-v0.md`). The
+   comparison is constant-time over the token bytes. The token is never echoed
+   in a body, error, or event.
 4. **Responses.** JSON responses carry `Content-Type: application/json`, an
    exact `Content-Length`, `Connection: close`, `Cache-Control: no-store`,
    `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`. The
@@ -144,11 +146,17 @@ sessions from disk on every request (there is no registry file):
 | `GET` | `/eve/v1/session/:sessionId/stream` | bearer | NDJSON journal projection, resumable |
 | `GET` | `/.well-known/agent-card.json` | public | A2A v1.0 Agent Card (`docs/design/a2a-server-v0.md`) |
 | `POST` | `/eve/v1/a2a` | bearer | A2A v1.0 JSON-RPC endpoint (`docs/design/a2a-server-v0.md`) |
+| `POST` | `/eve/v1/mcp` | bearer | MCP Streamable HTTP JSON-RPC endpoint (`docs/design/mcp-server-v0.md`) |
 
 The two A2A routes are served on the same listener and share the Host check
 and bearer token; their success bodies and JSON-RPC error objects follow the
 A2A contract (`docs/design/a2a-server-v0.md`) rather than the wisp error
-shape, and a JSON-RPC error keeps HTTP `200`.
+shape, and a JSON-RPC error keeps HTTP `200`. The MCP route follows the MCP
+contract (`docs/design/mcp-server-v0.md`): its unauthenticated `401` carries a
+JSON-RPC error body (`-32001`, `id: null`) with `WWW-Authenticate: Bearer`
+instead of the wisp error shape, `GET`/`DELETE` on the path answer
+`405 method_not_allowed` (no SSE stream, stateless server), and JSON-RPC
+errors keep HTTP `200`.
 
 A known path with the wrong method is `405 method_not_allowed`; an unknown
 path is `404 unknown_route` (after auth). Errors are always

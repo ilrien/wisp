@@ -45,6 +45,13 @@ contexts are durable wisp sessions and whose tasks are derived from the
 session journal. Loopback only, no streaming or push notifications; the
 contract is in
 [`docs/design/a2a-server-v0.md`](docs/design/a2a-server-v0.md).
+The same listener also publishes the agent as an MCP server over Streamable
+HTTP at `POST /eve/v1/mcp`: `initialize`/`tools/list`/`tools/call` with four
+tools (`agent_start`, `agent_get`, `agent_update`, `agent_cancel`) that start,
+follow, continue, and cancel ordinary wisp turns whose invocation ids are
+journaled session turns. Loopback, bearer token, stateless (no
+`Mcp-Session-Id`, no SSE stream, no resources/prompts); the contract is in
+[`docs/design/mcp-server-v0.md`](docs/design/mcp-server-v0.md).
 
 `wisp channels list` prints the messaging adapters (Discord gateway, Slack
 webhook, Telegram webhook, GitHub mention webhook, Linear comment webhook,

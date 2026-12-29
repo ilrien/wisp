@@ -445,6 +445,22 @@ under "The adjustment: scale first, not ergonomics".
   authority; not shipped: streaming/SSE, push notifications, history,
   `ListTasks`, extended Agent Card, taskId continuation, parked question
   answers over A2A, message idempotency, TLS, or multi-tenant principals.
+- Publish-side MCP server v0 (`docs/design/mcp-server-v0.md`, Phase 3 parity
+  slice): `wisp serve` publishes the project agent as an MCP server over the
+  Streamable HTTP transport at `POST /eve/v1/mcp` (bearer auth, JSON-RPC 2.0,
+  stateless with no `Mcp-Session-Id`). `initialize` negotiates the protocol
+  version and advertises `tools` only; `tools/list` returns the four eve
+  channel tools — `agent_start` (new session, next turn, returns an
+  invocation id immediately), `agent_get` (status and final reply from the
+  journal), `agent_update` (follow-up message as the same session's next
+  turn), `agent_cancel` (reuses the session cancel path) — and `tools/call`
+  answers `structuredContent` plus text with eve's `invalid_input` /
+  `not_found` / `conflict` / `internal` tool error codes. An invocation is an
+  A2A-style task `<sessionId>:t<turn>` derived from the session journal.
+  Loopback only with ambient authority; not shipped: `oauthResource()` /
+  RFC 9728 metadata, forwarded principals, W3C `traceparent`, `resources` /
+  `prompts` publishing (skills stay unpublished over MCP), SSE streaming
+  notifications, `Mcp-Session-Id` sessions, or multi-tenant principals.
 - Skills system (EVE-64 implemented in `skills`: directory-scoped
   capabilities, bounded frontmatter manifests, local atomic install,
   and approval-catalog projection).

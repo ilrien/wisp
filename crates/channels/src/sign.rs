@@ -252,7 +252,7 @@ pub fn base64_encode(bytes: &[u8]) -> String {
 /// appear in the final quantum, and any other byte is refused.
 pub fn base64_decode(raw: &str) -> Option<Vec<u8>> {
     let bytes = raw.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let value = |byte: u8| -> Option<u8> {
@@ -271,10 +271,8 @@ pub fn base64_decode(raw: &str) -> Option<Vec<u8>> {
         let chunk = &bytes[index..index + 4];
         let last = index + 4 == bytes.len();
         let pad = chunk.iter().filter(|byte| **byte == b'=').count();
-        if pad > 0 {
-            if !last || pad > 2 || chunk[4 - pad..].iter().any(|byte| *byte != b'=') {
-                return None;
-            }
+        if pad > 0 && (!last || pad > 2 || chunk[4 - pad..].iter().any(|byte| *byte != b'=')) {
+            return None;
         }
         let a = value(chunk[0])?;
         let b = value(chunk[1])?;

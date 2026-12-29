@@ -2987,6 +2987,17 @@ fn mcp_error_shapes_follow_jsonrpc_and_tool_errors() {
     );
 }
 
+fn write_user_config(dir: &Path, text: &str) {
+    let path = dir.join("config");
+    std::fs::write(&path, text).expect("write user config");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("config is 0600");
+    }
+}
+
 fn wait_for_park(root: &Path, session: &str, method: &str) -> String {
     let outbox = root.join(corelib::inbox::UI_FILE);
     let prefix = format!("{method}\n");
@@ -3118,7 +3129,7 @@ fn answer_route_settles_a_parked_confirm_and_the_turn_completes() {
     let dir = scratch.path();
     let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).unwrap();
-    std::fs::write(dir.join("config"), "policy.approval.tool/shell = always\n").unwrap();
+    write_user_config(dir, "policy.approval.tool/shell = always\n");
     let creds = dir.join("credentials.env");
     let state = dir.join("web-state");
     let mock = start_mock(vec![
@@ -3230,7 +3241,7 @@ fn answer_route_settles_a_parked_ask_question_with_answer_text() {
     let dir = scratch.path();
     let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).unwrap();
-    std::fs::write(dir.join("config"), "tools.builtins = ask_question\n").unwrap();
+    write_user_config(dir, "tools.builtins = ask_question\n");
     let creds = dir.join("credentials.env");
     let state = dir.join("web-state");
     let mock = start_mock(vec![

@@ -32,6 +32,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+#[derive(Debug)]
 struct NullHandle;
 
 impl Disposable for NullHandle {
@@ -81,6 +82,7 @@ fn catalog(tools: &[String]) -> ToolCatalog {
     ToolCatalog::build(&registry, descriptors).expect("catalog")
 }
 
+#[derive(Debug)]
 struct AppendExecutor;
 
 impl ToolExecutor for AppendExecutor {
@@ -96,6 +98,7 @@ impl ToolExecutor for AppendExecutor {
     }
 }
 
+#[derive(Debug)]
 struct Queue {
     events: VecDeque<ProviderEvent>,
 }

@@ -11,7 +11,8 @@
 use crate::channel_host::{ChannelHost, ExecRunner, LogFn, TurnRunner};
 use crate::channel_http::RealHttpTransport;
 use channels::{
-    DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TelegramChannel, TwilioChannel,
+    DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel, TelegramChannel,
+    TwilioChannel,
 };
 use looplib::channel::{Channel, ChannelReply, SessionSink};
 use std::io::Write;
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const USAGE: &str = "usage: wisp channels list";
-pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServeAdapter {
@@ -32,6 +33,7 @@ pub(crate) enum ServeAdapter {
     Github,
     Linear,
     Twilio,
+    Teams,
 }
 
 impl ServeAdapter {
@@ -43,6 +45,7 @@ impl ServeAdapter {
             "github" => Some(Self::Github),
             "linear" => Some(Self::Linear),
             "twilio" => Some(Self::Twilio),
+            "teams" => Some(Self::Teams),
             _ => None,
         }
     }
@@ -55,6 +58,7 @@ impl ServeAdapter {
             Self::Github => "github",
             Self::Linear => "linear",
             Self::Twilio => "twilio",
+            Self::Teams => "teams",
         }
     }
 
@@ -86,6 +90,11 @@ impl ServeAdapter {
                 "WISP_TWILIO_AUTH_TOKEN",
                 "WISP_TWILIO_ACCOUNT_SID",
                 "WISP_TWILIO_WEBHOOK_URL",
+            ],
+            Self::Teams => &[
+                "WISP_TEAMS_OWNER_ID",
+                "WISP_TEAMS_SECRET",
+                "WISP_TEAMS_TOKEN",
             ],
         }
     }
@@ -144,7 +153,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
     };
     let Some(adapter) = ServeAdapter::parse(first) else {
         return Err(format!(
-            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, or twilio; {SERVE_USAGE}"
+            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, or teams; {SERVE_USAGE}"
         ));
     };
     let mut dir: Option<PathBuf> = None;
@@ -180,7 +189,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
             "--port" => {
                 if adapter == ServeAdapter::Discord {
                     return Err(format!(
-                        "--port applies only to slack, telegram, github, linear, and twilio; {SERVE_USAGE}"
+                        "--port applies only to slack, telegram, github, linear, twilio, and teams; {SERVE_USAGE}"
                     ));
                 }
                 index += 1;
@@ -335,6 +344,19 @@ fn serve(plan: ServePlan) -> Result<(), String> {
             bound_port = Some(slot);
             Box::new(twilio)
         }
+        ServeAdapter::Teams => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut teams = TeamsChannel::new();
+            teams.port = port;
+            teams.sink = Some(Arc::clone(&sink));
+            teams.post = Some(Arc::clone(&post));
+            teams.api_base =
+                Some(api_base.unwrap_or_else(|| channels::DEFAULT_TEAMS_API.to_string()));
+            teams.log = Some(Arc::clone(&log));
+            teams.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(teams)
+        }
     };
     adapter
         .start(stop.shared())
@@ -347,7 +369,8 @@ fn serve(plan: ServePlan) -> Result<(), String> {
         | ServeAdapter::Telegram
         | ServeAdapter::Github
         | ServeAdapter::Linear
-        | ServeAdapter::Twilio => {
+        | ServeAdapter::Twilio
+        | ServeAdapter::Teams => {
             let Some(slot) = bound_port else {
                 return Err(format!("{} receiver bound no port", kind.word()));
             };
@@ -378,6 +401,9 @@ fn serve(plan: ServePlan) -> Result<(), String> {
                     println!(
                         "Twilio receiver listening at http://127.0.0.1:{actual}/twilio/webhook"
                     );
+                }
+                ServeAdapter::Teams => {
+                    println!("Teams receiver listening at http://127.0.0.1:{actual}/teams/webhook");
                 }
                 ServeAdapter::Discord => {}
             }
@@ -424,6 +450,7 @@ fn adapters() -> Vec<AdapterLine> {
     let github = GithubChannel::new();
     let linear = LinearChannel::new();
     let twilio = TwilioChannel::new();
+    let teams = TeamsChannel::new();
     vec![
         AdapterLine {
             name: "discord",
@@ -482,6 +509,16 @@ fn adapters() -> Vec<AdapterLine> {
                 ("account_sid", twilio.account_sid_env),
                 ("owner_phone", twilio.owner_phone_env),
                 ("webhook_url", twilio.webhook_url_env),
+            ],
+        },
+        AdapterLine {
+            name: "teams",
+            describe: Channel::describe(&teams),
+            vars: vec![
+                ("secret", teams.secret_env),
+                ("token", teams.token_env),
+                ("owner", teams.owner_id_env),
+                ("bot_name", teams.bot_name_env),
             ],
         },
     ]
@@ -575,7 +612,7 @@ mod tests {
     #[test]
     fn the_listing_names_each_adapter_its_env_vars_and_no_values() {
         let lines = render_list(&|name| name == "WISP_DISCORD_TOKEN");
-        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert_eq!(lines.len(), 7, "{lines:?}");
         assert!(lines[0].contains("discord gateway channel"), "{lines:?}");
         assert!(
             lines[0].contains("token=WISP_DISCORD_TOKEN:set"),
@@ -646,6 +683,23 @@ mod tests {
             lines[5].contains("webhook_url=WISP_TWILIO_WEBHOOK_URL:unset"),
             "{lines:?}"
         );
+        assert!(lines[6].contains("teams webhook channel"), "{lines:?}");
+        assert!(
+            lines[6].contains("secret=WISP_TEAMS_SECRET:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[6].contains("token=WISP_TEAMS_TOKEN:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[6].contains("owner=WISP_TEAMS_OWNER_ID:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[6].contains("bot_name=WISP_TEAMS_BOT_NAME:unset"),
+            "{lines:?}"
+        );
         let joined = lines.join("\n");
         assert!(!joined.contains("Bearer"), "{joined}");
     }
@@ -658,6 +712,7 @@ mod tests {
         let github = GithubChannel::new();
         let linear = LinearChannel::new();
         let twilio = TwilioChannel::new();
+        let teams = TeamsChannel::new();
         let lines = render_list(&|_| false);
         assert!(lines[0].contains(&discord.token_env), "{lines:?}");
         assert!(lines[0].contains(&discord.owner_id_env), "{lines:?}");
@@ -680,6 +735,10 @@ mod tests {
         assert!(lines[5].contains(&twilio.account_sid_env), "{lines:?}");
         assert!(lines[5].contains(&twilio.owner_phone_env), "{lines:?}");
         assert!(lines[5].contains(&twilio.webhook_url_env), "{lines:?}");
+        assert!(lines[6].contains(&teams.secret_env), "{lines:?}");
+        assert!(lines[6].contains(&teams.token_env), "{lines:?}");
+        assert!(lines[6].contains(&teams.owner_id_env), "{lines:?}");
+        assert!(lines[6].contains(&teams.bot_name_env), "{lines:?}");
     }
 
     #[test]
@@ -722,6 +781,7 @@ mod tests {
             ("github", ServeAdapter::Github),
             ("linear", ServeAdapter::Linear),
             ("twilio", ServeAdapter::Twilio),
+            ("teams", ServeAdapter::Teams),
         ] {
             let request = parse_serve(&strings(&[word, "--dir", "/tmp/channels", "--port", "0"]))
                 .expect("receiver plan");
@@ -770,6 +830,7 @@ mod tests {
             &["github", "--dir", "/a", "--port", "70000"],
             &["linear", "--dir", "/a", "--port", "70000"],
             &["twilio", "--dir", "/a", "--port", "not-a-port"],
+            &["teams", "--dir", "/a", "--port", "70000"],
         ];
         for case in cases {
             assert!(
@@ -850,6 +911,16 @@ mod tests {
             "satisfied variables are not named as missing: {twilio}"
         );
         assert!(check_required_env(ServeAdapter::Twilio, &|_: &str| true).is_ok());
+
+        let teams = check_required_env(ServeAdapter::Teams, &|name| name == "WISP_TEAMS_OWNER_ID")
+            .expect_err("teams needs the rest");
+        assert!(teams.contains("WISP_TEAMS_SECRET"), "{teams}");
+        assert!(teams.contains("WISP_TEAMS_TOKEN"), "{teams}");
+        assert!(
+            !teams.contains("WISP_TEAMS_OWNER_ID"),
+            "satisfied variables are not named as missing: {teams}"
+        );
+        assert!(check_required_env(ServeAdapter::Teams, &|_: &str| true).is_ok());
     }
 
     #[test]
@@ -887,5 +958,11 @@ mod tests {
         assert!(vars.contains(&twilio.auth_token_env.as_str()));
         assert!(vars.contains(&twilio.account_sid_env.as_str()));
         assert!(vars.contains(&twilio.webhook_url_env.as_str()));
+        let teams = TeamsChannel::new();
+        let vars = ServeAdapter::Teams.required_vars();
+        assert!(vars.contains(&teams.owner_id_env.as_str()));
+        assert!(vars.contains(&teams.secret_env.as_str()));
+        assert!(vars.contains(&teams.token_env.as_str()));
+        assert!(!vars.contains(&teams.bot_name_env.as_str()));
     }
 }

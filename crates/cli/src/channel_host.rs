@@ -258,7 +258,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
     };
     if !matches!(
         adapter,
-        "discord" | "slack" | "telegram" | "github" | "linear" | "twilio"
+        "discord" | "slack" | "telegram" | "github" | "linear" | "twilio" | "teams"
     ) {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
@@ -1246,6 +1246,36 @@ mod tests {
         assert_eq!(reply.text, "TWILIO");
         assert!(f.scratch.path().join(&linear_turn.session_id).is_dir());
         assert!(f.scratch.path().join(&twilio_turn.session_id).is_dir());
+    }
+
+    #[test]
+    fn teams_turns_start_sessions_and_queue_their_routes() {
+        let f = fixture("v3-teams");
+        let conversation = "19:abc@thread.tacv2";
+        let teams_key =
+            ConversationKey::new(Adapter::Teams, Scope::Channel, conversation).expect("teams key");
+        let teams_turn = ChannelTurn {
+            conversation: format!("teams:channel:{conversation}"),
+            session_id: teams_key.session_id().to_string(),
+            receipt: "teams:activity-1".to_string(),
+            prompt: "teams prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&teams_turn).expect("teams starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(0).release(TurnOutcome {
+            reply: Some("TEAMS".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("teams reply queued");
+        assert_eq!(reply.route, conversation);
+        assert_eq!(reply.conversation, format!("teams:channel:{conversation}"));
+        assert_eq!(reply.session_id, teams_key.session_id());
+        assert_eq!(reply.text, "TEAMS");
+        assert!(f.scratch.path().join(&teams_turn.session_id).is_dir());
     }
 
     #[test]

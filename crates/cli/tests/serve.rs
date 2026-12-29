@@ -1949,3 +1949,484 @@ fn remote_agent_calls_a_real_serve_demo_instance_end_to_end() {
         "the remote tool result reached the parent model: {requests:?}"
     );
 }
+
+fn a2a_rpc(serve: &Serve, body: &str) -> Response {
+    let bearer = format!("Bearer {}", serve.token);
+    request(
+        serve,
+        "POST",
+        "/eve/v1/a2a",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("A2A-Version", "1.0"),
+        ],
+        Some(body),
+    )
+}
+
+fn a2a_error_code(value: &JVal) -> i64 {
+    value
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(|code| match code {
+            JVal::Int(number) => Some(*number),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no JSON-RPC error code: {value:?}"))
+}
+
+fn a2a_task(value: &JVal) -> &JVal {
+    value
+        .get("result")
+        .and_then(|result| result.get("task"))
+        .unwrap_or_else(|| panic!("no result.task: {value:?}"))
+}
+
+fn a2a_state(task: &JVal) -> &str {
+    task.get("status")
+        .and_then(|status| str_field(status, "state"))
+        .unwrap_or_else(|| panic!("no task status.state: {task:?}"))
+}
+
+fn a2a_artifact_text(task: &JVal) -> String {
+    let Some(JVal::Arr(artifacts)) = task.get("artifacts") else {
+        panic!("no task artifacts: {task:?}");
+    };
+    let Some(parts) = artifacts.first().and_then(|artifact| artifact.get("parts")) else {
+        panic!("no artifact parts: {task:?}");
+    };
+    let JVal::Arr(parts) = parts else {
+        panic!("artifact parts is not an array: {task:?}");
+    };
+    let Some(part) = parts.first() else {
+        panic!("artifact has no parts: {task:?}");
+    };
+    str_field(part, "text")
+        .unwrap_or_else(|| panic!("artifact part has no text: {task:?}"))
+        .to_string()
+}
+
+#[test]
+fn a2a_agent_card_is_served_publicly_without_secrets() {
+    let scratch = Scratch::new("a2a-card");
+    let dir = scratch.path();
+    let proj = dir.join("card-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let card = request(
+        &serve,
+        "GET",
+        "/.well-known/agent-card.json",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    assert_eq!(card.status, 200, "card body: {:?}", card.body);
+    assert_eq!(
+        card.headers.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
+    assert!(
+        !card.body.contains(&serve.token),
+        "agent card leaks the bearer token"
+    );
+    let root_text = serve.root.to_str().expect("utf-8 root");
+    assert!(
+        !card.body.contains(root_text),
+        "agent card leaks the project path"
+    );
+
+    let json = card.json();
+    assert_eq!(str_field(&json, "name"), Some("card-project"));
+    assert_eq!(
+        str_field(&json, "version"),
+        Some(env!("CARGO_PKG_VERSION")),
+        "the card reports the running wisp version"
+    );
+    let Some(JVal::Arr(interfaces)) = json.get("supportedInterfaces") else {
+        panic!("no supportedInterfaces: {:?}", card.body);
+    };
+    assert_eq!(interfaces.len(), 1);
+    let expected_url = format!("http://{}/eve/v1/a2a", serve.addr);
+    assert_eq!(
+        str_field(&interfaces[0], "url"),
+        Some(expected_url.as_str())
+    );
+    assert_eq!(
+        str_field(&interfaces[0], "protocolBinding"),
+        Some("JSONRPC")
+    );
+    assert_eq!(str_field(&interfaces[0], "protocolVersion"), Some("1.0"));
+    let capabilities = json.get("capabilities").expect("capabilities");
+    assert_eq!(bool_field(capabilities, "streaming"), Some(false));
+    assert_eq!(bool_field(capabilities, "pushNotifications"), Some(false));
+    assert_eq!(bool_field(capabilities, "extendedAgentCard"), Some(false));
+    for key in ["defaultInputModes", "defaultOutputModes"] {
+        let Some(JVal::Arr(modes)) = json.get(key) else {
+            panic!("no {key}: {:?}", card.body);
+        };
+        assert_eq!(modes.len(), 1);
+        assert_eq!(modes[0].as_str(), Some("text/plain"));
+    }
+    let Some(JVal::Arr(skills)) = json.get("skills") else {
+        panic!("no skills: {:?}", card.body);
+    };
+    assert_eq!(skills.len(), 1, "no agent briefs means one project skill");
+    assert_eq!(str_field(&skills[0], "id"), Some("session"));
+    assert_eq!(str_field(&skills[0], "name"), Some("card-project"));
+    assert!(str_field(&skills[0], "description").is_some());
+    assert!(matches!(skills[0].get("tags"), Some(JVal::Arr(tags)) if tags.len() == 2));
+
+    let bearer = format!("Bearer {}", serve.token);
+    let refused = request(
+        &serve,
+        "POST",
+        "/.well-known/agent-card.json",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", bearer.as_str()),
+        ],
+        Some("{}"),
+    );
+    assert_eq!(refused.status, 405, "the card route is GET only");
+}
+
+#[test]
+fn a2a_agent_card_lists_project_agent_briefs_as_skills() {
+    let scratch = Scratch::new("a2a-card-skills");
+    let dir = scratch.path();
+    let proj = dir.join("skills-project");
+    let agents = proj.join(".wisp-chat").join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("auditor.md"),
+        "# auditor\n> Audits a diff for regressions.\n---\nAudit the diff.\n",
+    )
+    .unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+    let card = request(
+        &serve,
+        "GET",
+        "/.well-known/agent-card.json",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    let json = expect_status(&card, 200);
+    let Some(JVal::Arr(skills)) = json.get("skills") else {
+        panic!("no skills: {:?}", card.body);
+    };
+    assert_eq!(skills.len(), 1);
+    assert_eq!(str_field(&skills[0], "id"), Some("auditor"));
+    assert_eq!(str_field(&skills[0], "name"), Some("auditor"));
+    assert_eq!(
+        str_field(&skills[0], "description"),
+        Some("Audits a diff for regressions.")
+    );
+}
+
+#[test]
+fn a2a_send_message_creates_a_session_context_and_completes_with_a_reply() {
+    let scratch = Scratch::new("a2a-send");
+    let dir = scratch.path();
+    let proj = dir.join("send-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let denied = request(
+        &serve,
+        "POST",
+        "/eve/v1/a2a",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Content-Type", "application/json"),
+            ("A2A-Version", "1.0"),
+        ],
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"chat:t1"}}"#),
+    );
+    assert_eq!(denied.status, 401, "unauth body: {:?}", denied.body);
+    assert_eq!(
+        denied.headers.get("www-authenticate").map(String::as_str),
+        Some("Bearer")
+    );
+
+    let response = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m-1","role":"ROLE_USER","parts":[{"text":"hello a2a"}]}}}"#,
+    );
+    assert_eq!(response.status, 200, "send body: {:?}", response.body);
+    let value = response.json();
+    assert_eq!(str_field(&value, "jsonrpc"), Some("2.0"));
+    assert!(matches!(value.get("id"), Some(JVal::Int(1))));
+    let task = a2a_task(&value);
+    assert_eq!(str_field(task, "id"), Some("chat:t1"));
+    assert_eq!(str_field(task, "contextId"), Some("chat"));
+    assert_eq!(a2a_state(task), "TASK_STATE_COMPLETED");
+    assert_eq!(
+        a2a_artifact_text(task),
+        "demo: echo: hello a2a (no model called)"
+    );
+    let root = serve.root.clone();
+    assert!(
+        root.join(".wisp-chat").join("segments").is_dir(),
+        "the send created the durable session journal"
+    );
+}
+
+#[test]
+fn a2a_follow_up_send_with_the_same_context_continues_the_same_session() {
+    let scratch = Scratch::new("a2a-follow-up");
+    let dir = scratch.path();
+    let proj = dir.join("follow-up-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+
+    let first = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m-1","role":"ROLE_USER","parts":[{"text":"first turn"}]}}}"#,
+    );
+    let first = first.json();
+    let first_task = a2a_task(&first).clone();
+    assert_eq!(str_field(&first_task, "id"), Some("chat:t1"));
+    assert_eq!(a2a_state(&first_task), "TASK_STATE_COMPLETED");
+
+    let second = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"message":{"messageId":"m-2","role":"ROLE_USER","contextId":"chat","parts":[{"text":"second turn"}]}}}"#,
+    );
+    assert_eq!(second.status, 200, "send body: {:?}", second.body);
+    let second = second.json();
+    let task = a2a_task(&second);
+    assert_eq!(str_field(task, "id"), Some("chat:t2"));
+    assert_eq!(str_field(task, "contextId"), Some("chat"));
+    assert_eq!(a2a_state(task), "TASK_STATE_COMPLETED");
+    assert_eq!(
+        a2a_artifact_text(task),
+        "demo: echo: second turn (no model called)"
+    );
+
+    let events = session_events(&serve, "chat");
+    assert!(events
+        .iter()
+        .any(|event| event.kind == "custom" && event.text == "eve/chat-user-v0\nfirst turn"));
+    assert!(events
+        .iter()
+        .any(|event| event.kind == "custom" && event.text == "eve/chat-user-v0\nsecond turn"));
+    assert!(
+        !proj.join(".wisp-chat-1").exists(),
+        "the follow-up reused the context session instead of creating another"
+    );
+}
+
+#[test]
+fn a2a_get_task_reads_terminal_state_from_the_journal_and_unknown_ids_error() {
+    let scratch = Scratch::new("a2a-get");
+    let dir = scratch.path();
+    let proj = dir.join("get-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let serve = start_serve(
+        dir,
+        &proj,
+        &dir.join("creds.env"),
+        &dir.join("web-state"),
+        true,
+    );
+    let sent = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m-1","role":"ROLE_USER","parts":[{"text":"read me back"}]}}}"#,
+    );
+    let sent = sent.json();
+    let task_id = str_field(a2a_task(&sent), "id")
+        .expect("task id")
+        .to_string();
+
+    let got = a2a_rpc(
+        &serve,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"GetTask","params":{{"id":"{task_id}","historyLength":10}}}}"#
+        ),
+    );
+    assert_eq!(got.status, 200, "get body: {:?}", got.body);
+    let value = got.json();
+    let task = value
+        .get("result")
+        .unwrap_or_else(|| panic!("no result: {value:?}"));
+    assert_eq!(str_field(task, "id"), Some(task_id.as_str()));
+    assert_eq!(str_field(task, "contextId"), Some("chat"));
+    assert_eq!(a2a_state(task), "TASK_STATE_COMPLETED");
+    assert_eq!(
+        a2a_artifact_text(task),
+        "demo: echo: read me back (no model called)"
+    );
+    assert!(str_field(task, "history").is_none(), "v0 omits history");
+
+    let missing = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":3,"method":"GetTask","params":{"id":"chat:t99"}}"#,
+    );
+    assert_eq!(missing.status, 200);
+    let missing = missing.json();
+    assert_eq!(a2a_error_code(&missing), -32001);
+    assert!(missing.get("result").is_none());
+
+    let bearer = format!("Bearer {}", serve.token);
+    let unversioned = request(
+        &serve,
+        "POST",
+        "/eve/v1/a2a",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        Some(&format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"GetTask","params":{{"id":"{task_id}"}}}}"#
+        )),
+    );
+    assert_eq!(unversioned.status, 200);
+    assert_eq!(a2a_error_code(&unversioned.json()), -32009);
+
+    let unknown_method = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":5,"method":"NoSuchMethod","params":{}}"#,
+    );
+    assert_eq!(a2a_error_code(&unknown_method.json()), -32601);
+    let streaming = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":6,"method":"SendStreamingMessage","params":{}}"#,
+    );
+    assert_eq!(a2a_error_code(&streaming.json()), -32004);
+    let push = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":7,"method":"CreateTaskPushNotificationConfig","params":{}}"#,
+    );
+    assert_eq!(a2a_error_code(&push.json()), -32003);
+    let non_text = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":8,"method":"SendMessage","params":{"message":{"messageId":"m-8","role":"ROLE_USER","contextId":"chat","parts":[{"data":{"x":1}}]}}}"#,
+    );
+    assert_eq!(a2a_error_code(&non_text.json()), -32005);
+    let unknown_context = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":9,"method":"SendMessage","params":{"message":{"messageId":"m-9","role":"ROLE_USER","contextId":"ghost","parts":[{"text":"boo"}]}}}"#,
+    );
+    assert_eq!(a2a_error_code(&unknown_context.json()), -32602);
+    let no_immediate = a2a_rpc(
+        &serve,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":10,"method":"SendMessage","params":{{"message":{{"messageId":"m-10","role":"ROLE_USER","taskId":"{task_id}","parts":[{{"text":"again"}}]}}}}}}"#
+        ),
+    );
+    assert_eq!(a2a_error_code(&no_immediate.json()), -32004);
+}
+
+#[test]
+fn a2a_cancel_task_stops_an_in_flight_turn() {
+    let scratch = Scratch::new("a2a-cancel");
+    let dir = scratch.path();
+    let proj = dir.join("cancel-project");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let mock = start_mock(vec![
+        MockTurn::Drip {
+            text: "SLOW-STREAM-".repeat(8),
+            delay_ms: 25,
+        },
+        MockTurn::Text("AFTER-CANCEL".to_string()),
+    ]);
+    write_creds(&creds, &mock.base_url);
+    let serve = start_serve(dir, &proj, &creds, &state, false);
+
+    let started = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m-1","role":"ROLE_USER","parts":[{"text":"slow prompt"}]},"configuration":{"returnImmediately":true}}}"#,
+    );
+    assert_eq!(started.status, 200, "send body: {:?}", started.body);
+    let started = started.json();
+    let task = a2a_task(&started);
+    let task_id = str_field(task, "id").expect("task id").to_string();
+    assert_eq!(task_id, "chat:t1");
+    assert!(
+        matches!(
+            a2a_state(task),
+            "TASK_STATE_SUBMITTED" | "TASK_STATE_WORKING"
+        ),
+        "a non-blocking send returns an in-progress task: {task:?}"
+    );
+    let _ = mock.wait_requests(1);
+
+    let busy = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"message":{"messageId":"m-2","role":"ROLE_USER","contextId":"chat","parts":[{"text":"parallel"}]}}}"#,
+    );
+    assert_eq!(a2a_error_code(&busy.json()), -32004);
+
+    let cancel_started = Instant::now();
+    let cancelled = a2a_rpc(
+        &serve,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"CancelTask","params":{{"id":"{task_id}"}}}}"#
+        ),
+    );
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(10),
+        "cancel waits for the child, bounded"
+    );
+    assert_eq!(cancelled.status, 200, "cancel body: {:?}", cancelled.body);
+    let cancelled = cancelled.json();
+    assert_eq!(
+        a2a_state(&cancelled),
+        "TASK_STATE_CANCELED",
+        "cancel body: {cancelled:?}"
+    );
+
+    let got = a2a_rpc(
+        &serve,
+        &format!(r#"{{"jsonrpc":"2.0","id":4,"method":"GetTask","params":{{"id":"{task_id}"}}}}"#),
+    );
+    assert_eq!(a2a_state(&got.json()), "TASK_STATE_CANCELED");
+
+    let again = a2a_rpc(
+        &serve,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"CancelTask","params":{{"id":"{task_id}"}}}}"#
+        ),
+    );
+    assert_eq!(a2a_error_code(&again.json()), -32002);
+
+    let sent = a2a_rpc(
+        &serve,
+        r#"{"jsonrpc":"2.0","id":6,"method":"SendMessage","params":{"message":{"messageId":"m-6","role":"ROLE_USER","contextId":"chat","parts":[{"text":"after cancel"}]}}}"#,
+    );
+    let sent = sent.json();
+    let task = a2a_task(&sent);
+    assert_eq!(str_field(task, "id"), Some("chat:t2"));
+    assert_eq!(a2a_state(task), "TASK_STATE_COMPLETED");
+    assert_eq!(a2a_artifact_text(task), "AFTER-CANCEL");
+}

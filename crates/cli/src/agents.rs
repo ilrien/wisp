@@ -517,12 +517,10 @@ pub fn parse_specialist(
         ));
     };
     let mut seen = BTreeSet::new();
-    let (mut description, mut model, mut tools, mut skills): (
-        Option<String>,
-        Option<String>,
-        Option<BTreeSet<String>>,
-        Option<BTreeSet<String>>,
-    ) = (None, None, None, None);
+    let mut description: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut tools: Option<BTreeSet<String>> = None;
+    let mut skills: Option<BTreeSet<String>> = None;
     for (key, value) in pairs {
         if !seen.insert(key.clone()) {
             return Err(format!(

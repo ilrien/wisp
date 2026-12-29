@@ -241,13 +241,14 @@ fn initialize(params: &JVal) -> Result<String, RpcError> {
     }
     Ok(format!(
         concat!(
-            r#"{{"protocolVersion":{PROTOCOL_VERSION},"#,
+            r#"{{"protocolVersion":{},"#,
             r#""agentCapabilities":{{"loadSession":false,"#,
             r#""promptCapabilities":{{"image":false,"audio":false,"embeddedContext":false}},"#,
             r#""mcpCapabilities":{{"http":false,"sse":false}}}},"#,
             r#""agentInfo":{{"name":"wisp","title":"wisp acp","version":{}}},"#,
             r#""authMethods":[]}}"#
         ),
+        PROTOCOL_VERSION,
         json_string(env!("CARGO_PKG_VERSION"))
     ))
 }

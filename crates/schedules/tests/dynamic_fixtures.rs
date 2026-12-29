@@ -97,13 +97,6 @@ struct Script {
 }
 
 impl Script {
-    fn new() -> Self {
-        Self {
-            log: Log::default(),
-            advance_on_first: None,
-        }
-    }
-
     fn with_log(log: &Log) -> Self {
         Self {
             log: log.clone(),
@@ -165,11 +158,6 @@ impl ToggleAccess {
 
     fn deny(&self, reason: &str) {
         self.allowed.set(false);
-        *self.reason.borrow_mut() = reason.to_string();
-    }
-
-    fn allow(&self, reason: &str) {
-        self.allowed.set(true);
         *self.reason.borrow_mut() = reason.to_string();
     }
 }

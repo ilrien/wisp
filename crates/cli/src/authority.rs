@@ -902,7 +902,7 @@ mod tests {
             Some(Trust::Never)
         );
         std::fs::write(&store, "not a trust line\n").expect("store writes");
-        assert!(creator_trust_standing_with(&project, Ok(store)).is_err());
+        assert!(creator_trust_standing_with(&project, Ok(store.clone())).is_err());
         assert!(creator_trust_standing_with(
             &project,
             Err(config::trust::TrustError::Io {

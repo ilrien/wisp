@@ -1735,3 +1735,87 @@ fn optional_web_search_shapes_provider_results_for_the_model() {
         "the provider receives the query and limit JSON body: {post}"
     );
 }
+
+#[test]
+fn optional_schedule_tool_is_opt_in_and_manages_dynamic_schedules() {
+    ensure_loadout_binaries();
+    let fixture = Fixture::new("schedule");
+    write_real_project(&fixture.project);
+
+    fixture.set_user_config("# no optional builtins\n");
+    let probe_server = MockServer::start(|body| {
+        if body.contains("SCHED-OPTIN") {
+            text_response("SCHED-OPTIN-OK")
+        } else {
+            text_response("UNRELATED")
+        }
+    });
+    let probe_root = fixture.temp.path().join("sess-sched-optin");
+    let probe = fixture.exec_with_provider(&probe_root, "SCHED-OPTIN", probe_server.base_url());
+    assert_success("schedule opt-in probe", &probe);
+    let probe_requests = probe_server.requests();
+    assert_eq!(probe_requests.len(), 1, "{probe_requests:?}");
+    assert!(
+        !probe_requests[0].contains("\"name\":\"tool/schedule\""),
+        "tool/schedule is absent unless opted in: {}",
+        probe_requests[0]
+    );
+
+    fixture.set_user_config("tools.builtins = schedule\n");
+    let server = MockServer::start(|body| {
+        if !body.contains("SCHED-FLOW") {
+            return text_response("UNRELATED");
+        }
+        match tool_rounds(body) {
+            0 => tool_call_response(
+                "sched-1",
+                "tool/schedule",
+                r#"{"action":"create","name":"digest","cron":"*/5 * * * *","payload":{"task":"Summarize open issues.","context":"daily"}}"#,
+            ),
+            1 => tool_call_response("sched-2", "tool/schedule", r#"{"action":"list"}"#),
+            2 => text_response("SCHED-FLOW-DONE"),
+            _ => text_response("UNEXPECTED"),
+        }
+    });
+    let root = fixture.temp.path().join("sess-sched-flow");
+    let output = fixture.exec_with_provider(&root, "SCHED-FLOW", server.base_url());
+    assert_success("schedule tool workflow", &output);
+    assert!(stdout_text(&output).contains("SCHED-FLOW-DONE"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(
+        requests[0].contains("\"name\":\"tool/schedule\""),
+        "tool/schedule schema is offered when enabled: {}",
+        requests[0]
+    );
+    let create_result = requests[1]
+        .rsplit("\"role\":\"tool\"")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        create_result.contains("digest")
+            && create_result.contains("cron")
+            && create_result.contains("project-owner")
+            && create_result.contains("active"),
+        "create returns metadata with the recorded creator: {}",
+        requests[1]
+    );
+    let list_result = requests[2]
+        .rsplit("\"role\":\"tool\"")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        list_result.contains("schedules")
+            && list_result.contains("digest")
+            && !list_result.contains("Summarize open issues."),
+        "list returns metadata without payload: {}",
+        requests[2]
+    );
+    assert!(
+        fixture
+            .project
+            .join(".wisp-chat/schedules/dynamic")
+            .is_dir(),
+        "the tool wrote the project's dynamic journal"
+    );
+}

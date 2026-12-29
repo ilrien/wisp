@@ -18,6 +18,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub(crate) const USAGE_LINE: &str = "wisp eval behavior <cases-dir> --url <url> [--token <token>] [--repeat <n>] [--max-concurrency <n>] [--json] [--junit <path>]";
+pub(crate) const DIFF_USAGE_LINE: &str =
+    "wisp eval diff <segments-dir> <session-id> [--turn n] [--json]";
 
 const MAX_CASE_BYTES: usize = 64 * 1024;
 const MAX_CASES: usize = 256;
@@ -190,6 +192,104 @@ pub(crate) fn run(args: Vec<String>) -> ! {
         .flat_map(|result| result.attempts.iter())
         .any(|attempt| !attempt.passed);
     std::process::exit(if failed { 1 } else { 0 });
+}
+
+/// Entry point for `wisp eval diff <segments-dir> <session-id>`:
+/// replay a recorded session through the current loop and diff the
+/// normalized projections (`docs/design/replay-diff-evals-v0.md`).
+/// Exit 0 identical, 1 divergence, 2 usage or error.
+pub(crate) fn run_diff(args: Vec<String>) -> ! {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("usage: {DIFF_USAGE_LINE}");
+        std::process::exit(0);
+    }
+    let plan = match parse_diff_plan(&args) {
+        Ok(plan) => plan,
+        Err(error) => {
+            eprintln!("wisp eval diff: {error}");
+            eprintln!("usage: {DIFF_USAGE_LINE}");
+            std::process::exit(2);
+        }
+    };
+    let scratch = std::env::temp_dir().join(format!(
+        "wisp-eval-diff-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|nanos| nanos.as_nanos())
+            .unwrap_or(0)
+    ));
+    let report = eval::replay_diff(&scratch, &plan.segments, &plan.session, plan.turn);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let report = match report {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("wisp eval diff: {error}");
+            std::process::exit(2);
+        }
+    };
+    let output = if plan.json {
+        eval::render_diff_json(&report)
+    } else {
+        eval::render_diff_text(&report)
+    };
+    println!("{output}");
+    std::process::exit(if report.identical() { 0 } else { 1 });
+}
+
+struct DiffPlan {
+    segments: PathBuf,
+    session: String,
+    turn: Option<u32>,
+    json: bool,
+}
+
+fn parse_diff_plan(args: &[String]) -> Result<DiffPlan, String> {
+    let mut segments: Option<PathBuf> = None;
+    let mut session: Option<String> = None;
+    let mut turn: Option<u32> = None;
+    let mut json = false;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--json" => json = true,
+            "--turn" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| "--turn requires a value".to_string())?;
+                let parsed = value
+                    .parse::<u32>()
+                    .map_err(|_| format!("--turn must be a turn number, got {value:?}"))?;
+                if parsed == 0 {
+                    return Err("--turn must be at least 1".to_string());
+                }
+                turn = Some(parsed);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown flag {other:?}"));
+            }
+            other => {
+                if segments.is_none() {
+                    segments = Some(PathBuf::from(other));
+                } else if session.is_none() {
+                    session = Some(other.to_string());
+                } else {
+                    return Err("takes a segments directory and a session id".to_string());
+                }
+            }
+        }
+        index += 1;
+    }
+    let segments = segments.ok_or_else(|| "missing <segments-dir>".to_string())?;
+    let session = session.ok_or_else(|| "missing <session-id>".to_string())?;
+    Ok(DiffPlan {
+        segments,
+        session,
+        turn,
+        json,
+    })
 }
 
 fn parse_plan(args: &[String]) -> Result<Plan, String> {

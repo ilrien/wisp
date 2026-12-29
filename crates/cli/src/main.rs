@@ -174,6 +174,7 @@ fn usage() -> ! {
     eprintln!("       wisp resume --headless <session-root> <session-id>");
     eprintln!("       wisp eval run <fixtures-dir>");
     eprintln!("       {}", eval_cli::USAGE_LINE);
+    eprintln!("       {}", eval_cli::DIFF_USAGE_LINE);
     eprintln!("       wisp mcp probe [--call <tool> [--args <json>]] -- <binary> [args...]");
     eprintln!(
         "       wisp share keygen|export|verify|import|trust-add|trust-list|trust-remove ..."
@@ -858,6 +859,7 @@ fn main() {
                     run_eval(&argv_path(dir, "eval", "wisp eval run <fixtures-dir>"));
                 }
                 Some("behavior") => eval_cli::run(args.collect()),
+                Some("diff") => eval_cli::run_diff(args.collect()),
                 _ => usage(),
             }
         }

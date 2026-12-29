@@ -243,6 +243,12 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
                 positionals: &[],
                 values: &[],
             },
+            ArgvVerb {
+                name: "diff",
+                flags: &["--json", "--turn"],
+                positionals: &[],
+                values: &[],
+            },
         ],
         flags: &[],
         positionals: &[],

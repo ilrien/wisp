@@ -1459,8 +1459,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
             &[],
             CommandCategory::Session,
             CommandSurface::Argv,
-            "replay recorded eval fixtures, or run behavioral cases against a loopback server",
-            "wisp eval run <fixtures-dir> | wisp eval behavior <cases-dir> --url <url> [--token <token>] [--repeat <n>] [--max-concurrency <n>] [--json] [--junit <path>]",
+            "replay recorded eval fixtures, run behavioral cases against a loopback server, or diff a recorded session through the current loop",
+            "wisp eval run <fixtures-dir> | wisp eval behavior <cases-dir> --url <url> [--token <token>] [--repeat <n>] [--max-concurrency <n>] [--json] [--junit <path>] | wisp eval diff <segments-dir> <session-id> [--turn n] [--json]",
         ),
         spec(
             CommandId::Goals,
@@ -1793,7 +1793,11 @@ fn spec(
             CommandTrust::Builtin,
             false,
         ),
-        CommandId::Eval => ("run <fixtures-dir>", CommandTrust::Builtin, false),
+        CommandId::Eval => (
+            "run <fixtures-dir> | behavior <cases-dir> ... | diff <segments-dir> <session-id>",
+            CommandTrust::Builtin,
+            false,
+        ),
         // Builtin, and not destructive: the probe only talks to a
         // server the operator named on the command line, and without
         // `--call` it invokes nothing at all.

@@ -314,3 +314,12 @@ approval gate, and HTTP client against loopback fixtures:
 
 The regression gates (`bash scripts/verify.sh` and
 `bash scripts/test-gates.sh`) stay the acceptance proof.
+
+## Extension agents
+
+Extension bundles (`docs/design/extensions-v0.md`) contribute agent
+briefs and `> @remote:` declarations from
+`.wisp-chat/extensions/<name>/agents/`, named `<name>__<agent>`; they
+join `/agents` and the remote-agent runtime under the same trust,
+approval, and validation rules, and a collision with a project agent
+name refuses the mount.

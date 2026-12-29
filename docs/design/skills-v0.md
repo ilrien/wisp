@@ -151,3 +151,12 @@ tools, local install/replacement, deterministic collision handling, malformed
 boundary isolation, ancestor and direct symlink refusal, and catalog ownership.
 No network is used. A skill's `run:` target is executed as a local
 subprocess under a deadline (see `docs/design/skills-scripts-v0.md`).
+
+## Extension skills
+
+Extension bundles (`docs/design/extensions-v0.md`) contribute skill
+directories from `.wisp-chat/extensions/<name>/skills/`, mounted as
+`<name>-<skill>` (the skill name grammar allows single hyphens only).
+Mounted skills join the session catalog and keep the normal discovery,
+approval, and ambient-authority bounds; a collision with a project skill
+name refuses the mount.

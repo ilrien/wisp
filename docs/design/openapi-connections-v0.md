@@ -394,3 +394,11 @@ parameter.
   (and absent from errors), `deny_tools` hard-deny blocking a
   connection tool, destructive-class gating, namespace collisions, and
   the session catalog/executor path.
+
+## Extension mounts
+
+Extension bundles (`docs/design/extensions-v0.md`) contribute OpenAPI
+connection declarations from `.wisp-chat/extensions/<name>/connections/`,
+mounted as `<name>__<connection>` (tools `<name>__<connection>__<op>`)
+by the same runtime, catalog, and approval gate; a prefixed name
+colliding with a project connection refuses the mount.

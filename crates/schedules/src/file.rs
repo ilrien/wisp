@@ -110,7 +110,7 @@ pub fn discover_dir(dir: &Path) -> Discovery {
     let mut schedules = Vec::new();
     let mut invalid = Vec::new();
     let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();
-    let entries = match std::fs::read_dir(&dir) {
+    let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => return Discovery { schedules, invalid },
     };

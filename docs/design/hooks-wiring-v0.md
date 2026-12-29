@@ -156,3 +156,11 @@ list` and refuses session open in the running surfaces.
   fail-open, per v1), an invalid declaration refuses at open with no
   provider request, an untrusted project skips declarations with the
   notice, and a config+declaration duplicate refuses.
+
+## Extension mounts
+
+Extension bundles (`docs/design/extensions-v0.md`) contribute hook
+declarations from `.wisp-chat/extensions/<name>/hooks/*.md`, named
+`<name>__<hook>`. They compose after the project's declared hooks; a
+prefixed name colliding with a project hook is a duplicate declaration
+and refuses open, and `wisp hooks list` inventories the prefixed set.

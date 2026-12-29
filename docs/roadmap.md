@@ -432,6 +432,20 @@ under "The adjustment: scale first, not ergonomics".
   only; ambient operator authority; no delivery queue or backoff, outbound
   streaming, approval-card posting, slash commands, attachments, or
   multi-tenant hosting yet.
+- Extensions mount v0 (`docs/design/extensions-v0.md`, Phase 3 parity
+  slice): a project-local bundle `.wisp-chat/extensions/<name>/` with a
+  required `extension.md` manifest mounts its `hooks/`, `skills/`,
+  `agents/`, `schedules/`, `connections/`, and `instructions.md` into the
+  session asset set under a namespace prefix (`<name>__<asset>`; skills
+  use `<name>-<skill>` because skill names allow only single hyphens).
+  Mounting is refusal-first: a prefixed name colliding with a project
+  asset, an invalid manifest, or an invalid mounted asset is a named open
+  error; the project trust gate skips every extension with one notice
+  when `never`. `wisp extension list|init` is the read-only inventory and
+  scaffold surface. Not shipped: npm/monorepo install, registry or
+  marketplace, executable tools/channels in bundles, or bundled stock
+  extensions (no eve-code/eve-git equivalent is installed); extension
+  assets retain ambient authority and normal approval paths.
 - Publish-side A2A server v0 (`docs/design/a2a-server-v0.md`, Phase 3
   parity slice): `wisp serve` publishes the project agent as an A2A v1.0
   server — the public Agent Card at the spec-fixed

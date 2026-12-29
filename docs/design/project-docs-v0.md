@@ -80,3 +80,10 @@ is first-party content.
 - Recursive discovery (`AGENTS.md` per subdirectory), glob
   includes, and watcher-based instant reload: the single-dir poll
   covers v0; deeper trees arrive with sandbox scoping.
+
+## Extension instructions
+
+Extension bundles (`docs/design/extensions-v0.md`) may carry an
+`instructions.md` fragment; it loads as a foreign project doc named
+`<extension>__instructions` in the same `<project-docs>` prefix and obeys
+the same project trust gate and caps as the project's own docs.

@@ -130,6 +130,23 @@ facts, and journals its cause under `eve/hook-retire-v0`. The contracts
 are in [`docs/design/hooks-v1.md`](docs/design/hooks-v1.md) and
 [`docs/design/hooks-wiring-v0.md`](docs/design/hooks-wiring-v0.md).
 
+Project extensions mount declarative asset bundles from
+`.wisp-chat/extensions/<name>/` (required `extension.md` manifest with
+`name` and `description`). The recognized asset subdirectories are
+`hooks/`, `skills/`, `agents/`, `schedules/`, `connections/`, plus an
+`instructions.md` fragment; every mounted asset is namespaced
+(`<ext>__<name>` for hooks, agents, schedules, connections, and the
+instruction doc; `<ext>-<skill>` for skills, whose own name grammar allows
+only single hyphens). A prefixed name that collides with a project asset
+is refused with a named error instead of shadowing it; the project trust
+gate applies exactly as to other project assets (`never` skips every
+extension with one notice); extension assets keep their normal approval
+paths and ambient authority. `wisp extension list [project-dir] [--json]`
+is the read-only inventory and `wisp extension init <name> [project-dir]`
+scaffolds a bundle. Not shipped: npm/monorepo install, a registry or
+marketplace, executable extension payloads, and bundled stock extensions.
+The contract is [`docs/design/extensions-v0.md`](docs/design/extensions-v0.md).
+
 `wisp eval run <fixtures-dir>` replays recorded provider fixtures through
 the loop; `wisp eval behavior <cases-dir> --url <url>` runs behavioral
 cases against a running loopback `wisp serve` session API. Cases are

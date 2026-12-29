@@ -366,3 +366,11 @@ journal is the history, and neither derives from the other.
 - `crates/cli/tests/` — the argv surface: `list`/`check`/`status`
   create nothing, `check` prints the documented next times, and a refused
   file exits 2.
+
+## Extension mounts
+
+Extension bundles (`docs/design/extensions-v0.md`) contribute static
+schedules from `.wisp-chat/extensions/<name>/schedules/*.md`, named
+`<name>__<schedule>`. `wisp schedules list` and the session schedule
+tool read the prefixed set; a prefixed name colliding with a project
+schedule refuses the mount.

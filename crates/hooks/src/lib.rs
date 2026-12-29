@@ -25,6 +25,7 @@ use crate::wire::{PreVerdict, SessionReply};
 
 pub mod declaration;
 pub mod fact;
+pub mod receipt;
 pub mod retire;
 pub mod wire;
 
@@ -34,6 +35,11 @@ pub use declaration::{
     MAX_NAME_BYTES,
 };
 pub use fact::{ChannelScope, ChannelScopeKind, EventMap, FactName, HookFact};
+pub use receipt::{
+    read_receipts, validate_receipt, HookReceipt, ReceiptJournal, ReceiptKind, ReceiptOutcome,
+    ReceiptRecord, ReceiptSink, HOOK_RECEIPTS_DIR, MAX_RECEIPT_BYTES, MAX_SESSION_RECEIPTS,
+    RECEIPT_PLUGIN, RECEIPT_SCHEMA, RECEIPT_VERSION,
+};
 pub use retire::{read_retirements, RetireJournal, Retirement, RETIRE_PLUGIN, RETIRE_SCHEMA};
 
 /// First error records kept; overflow is counted, never grown.
@@ -85,6 +91,19 @@ pub enum ErrorKind {
     Plugin,
     /// Unparseable hook reply (strict-shape violation).
     Malformed,
+}
+
+impl ErrorKind {
+    /// The bounded word a receipt carries for a failed invocation.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Denied => "denied",
+            Self::Timeout => "timeout",
+            Self::Transport => "transport",
+            Self::Plugin => "plugin",
+            Self::Malformed => "malformed",
+        }
+    }
 }
 
 /// One recorded hook failure (bounded text, no payloads).
@@ -314,6 +333,9 @@ pub struct HookChain<'a> {
     retirement: Option<Retirement>,
     errors: Vec<HookError>,
     dropped_errors: u64,
+    receipts: Option<&'a mut dyn ReceiptSink>,
+    receipt_failures: Vec<String>,
+    dropped_receipt_failures: u64,
 }
 
 impl<'a> HookChain<'a> {
@@ -346,6 +368,9 @@ impl<'a> HookChain<'a> {
             retirement: None,
             errors: Vec::new(),
             dropped_errors: 0,
+            receipts: None,
+            receipt_failures: Vec::new(),
+            dropped_receipt_failures: 0,
         })
     }
 
@@ -390,7 +415,18 @@ impl<'a> HookChain<'a> {
             retirement: None,
             errors: Vec::new(),
             dropped_errors: 0,
+            receipts: None,
+            receipt_failures: Vec::new(),
+            dropped_receipt_failures: 0,
         })
+    }
+
+    /// Attaches a receipt sink: every hook invocation writes one
+    /// `eve/hook-receipt-v0` record through it. Without a sink the chain
+    /// behaves exactly as hooks v1.
+    pub fn with_receipts(mut self, sink: &'a mut dyn ReceiptSink) -> Self {
+        self.receipts = Some(sink);
+        self
     }
 
     /// Binds lifecycle projections to one session identity. Tool and turn
@@ -431,11 +467,47 @@ impl<'a> HookChain<'a> {
         self.dropped_errors
     }
 
+    /// Receipt write failures (at most [`MAX_HOOK_ERRORS`]).
+    pub fn receipt_failures(&self) -> &[String] {
+        &self.receipt_failures
+    }
+
+    /// Receipt write failures dropped past [`MAX_HOOK_ERRORS`].
+    pub fn dropped_receipt_failures(&self) -> u64 {
+        self.dropped_receipt_failures
+    }
+
     fn record(&mut self, error: HookError) {
         if self.errors.len() < MAX_HOOK_ERRORS {
             self.errors.push(error);
         } else {
             self.dropped_errors += 1;
+        }
+    }
+
+    fn scope_of(&self, index: usize) -> String {
+        self.entries[index].channel.describe()
+    }
+
+    /// Appends one receipt, recording a bounded failure when the sink
+    /// refuses. Returns the failure so a permission path can fail closed.
+    fn emit_receipt(&mut self, receipt: HookReceipt) -> Result<(), String> {
+        let hook = receipt.hook.clone();
+        let result = match self.receipts.as_mut() {
+            Some(sink) => sink.append_receipt(&receipt),
+            None => return Ok(()),
+        };
+        match result {
+            Ok(_) => Ok(()),
+            Err(reason) => {
+                let line = format!("{hook}: {}", head(&reason));
+                if self.receipt_failures.len() < MAX_HOOK_ERRORS {
+                    self.receipt_failures.push(line);
+                } else {
+                    self.dropped_receipt_failures += 1;
+                }
+                Err(reason)
+            }
         }
     }
 
@@ -513,39 +585,96 @@ impl<'a> HookChain<'a> {
     /// called), then advisory hooks in order (each fail-open).
     pub fn pre_tool(&mut self, tool: &str, args: &[u8]) -> PreDecision {
         let mut notes = Vec::new();
+        let mut order: u32 = 0;
         for index in 0..self.entries.len() {
             if self.entries[index].class != HookClass::Permission {
                 continue;
             }
+            let hook = self.entries[index].name.clone();
+            let scope = self.scope_of(index);
             let params = wire::pre_tool_params(tool, args);
+            let invocation_order = order;
+            order = order.saturating_add(1);
             let bytes = match self.call_hook(index, HookPoint::PreTool, "hook/pre_tool", &params) {
                 Ok(bytes) => bytes,
                 // Fail-closed: any hook failure denies.
-                Err(_) => {
+                Err(kind) => {
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        kind.word(),
+                    );
+                    if self.emit_receipt(receipt).is_err() {
+                        return PreDecision::Deny {
+                            reason: format!("hook {hook} receipt failed closed"),
+                        };
+                    }
                     return PreDecision::Deny {
-                        reason: format!("hook {} failed closed", self.entries[index].name),
+                        reason: format!("hook {hook} failed closed"),
                     };
                 }
             };
             match wire::parse_pre_reply(&bytes) {
                 Ok(PreVerdict::Allow { note }) => {
+                    let text = note.clone().unwrap_or_default();
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Allow,
+                        invocation_order,
+                        &text,
+                    );
+                    if self.emit_receipt(receipt).is_err() {
+                        return PreDecision::Deny {
+                            reason: format!("hook {hook} receipt failed closed"),
+                        };
+                    }
                     if let Some(note) = note {
                         notes.push(self.note(index, note));
                     }
                 }
                 Ok(PreVerdict::Deny { reason, note }) => {
                     self.denied(index, HookPoint::PreTool);
+                    let bounded = head(&reason);
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Deny,
+                        invocation_order,
+                        &bounded,
+                    );
+                    let _ = self.emit_receipt(receipt);
                     if let Some(note) = note {
                         notes.push(self.note(index, note));
                     }
-                    return PreDecision::Deny {
-                        reason: head(&reason),
-                    };
+                    return PreDecision::Deny { reason: bounded };
                 }
                 Err(_) => {
                     self.malformed(index, HookPoint::PreTool);
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        "malformed",
+                    );
+                    if self.emit_receipt(receipt).is_err() {
+                        return PreDecision::Deny {
+                            reason: format!("hook {hook} receipt failed closed"),
+                        };
+                    }
                     return PreDecision::Deny {
-                        reason: format!("hook {} failed closed", self.entries[index].name),
+                        reason: format!("hook {hook} failed closed"),
                     };
                 }
             }
@@ -554,19 +683,46 @@ impl<'a> HookChain<'a> {
             if self.entries[index].class != HookClass::Advisory {
                 continue;
             }
+            let hook = self.entries[index].name.clone();
+            let scope = self.scope_of(index);
             let params = wire::pre_tool_params(tool, args);
+            let invocation_order = order;
+            order = order.saturating_add(1);
             let bytes = match self.call_hook(index, HookPoint::PreTool, "hook/pre_tool", &params) {
                 // Fail-open: skip, error already recorded.
                 Ok(bytes) => bytes,
-                Err(_) => continue,
+                Err(kind) => {
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        kind.word(),
+                    );
+                    let _ = self.emit_receipt(receipt);
+                    continue;
+                }
             };
             match wire::parse_pre_reply(&bytes) {
                 Ok(PreVerdict::Allow { note }) => {
+                    let text = note.clone().unwrap_or_default();
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Allow,
+                        invocation_order,
+                        &text,
+                    );
+                    let _ = self.emit_receipt(receipt);
                     if let Some(note) = note {
                         notes.push(self.note(index, note));
                     }
                 }
-                Ok(PreVerdict::Deny { note, .. }) => {
+                Ok(PreVerdict::Deny { reason, note }) => {
                     // An advisory hook cannot veto — the documented
                     // semantics are "ignored except for the error
                     // log" — but folding its deny into the allow arm
@@ -577,12 +733,32 @@ impl<'a> HookChain<'a> {
                     // disagrees with the run), and it was vanishing
                     // with no journal entry and no error line.
                     self.denied(index, HookPoint::PreTool);
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Deny,
+                        invocation_order,
+                        &reason,
+                    );
+                    let _ = self.emit_receipt(receipt);
                     if let Some(note) = note {
                         notes.push(self.note(index, note));
                     }
                 }
                 Err(_) => {
                     self.malformed(index, HookPoint::PreTool);
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PreTool,
+                        "pre_tool",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        "malformed",
+                    );
+                    let _ = self.emit_receipt(receipt);
                 }
             }
         }
@@ -595,26 +771,67 @@ impl<'a> HookChain<'a> {
     /// chain order.
     pub fn post_tool(&mut self, tool: &str, ok: bool, output: &[u8]) -> Vec<HookNote> {
         let mut notes = Vec::new();
+        let mut order: u32 = 0;
         for index in 0..self.entries.len() {
             if self.entries[index].class != HookClass::Advisory {
                 continue;
             }
+            let hook = self.entries[index].name.clone();
+            let scope = self.scope_of(index);
             let params = wire::post_tool_params(tool, ok, output);
+            let invocation_order = order;
+            order = order.saturating_add(1);
             let bytes = match self.call_hook(index, HookPoint::PostTool, "hook/post_tool", &params)
             {
                 Ok(bytes) => bytes,
-                Err(_) => continue,
+                Err(kind) => {
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PostTool,
+                        "post_tool",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        kind.word(),
+                    );
+                    let _ = self.emit_receipt(receipt);
+                    continue;
+                }
             };
             match wire::parse_post_reply(&bytes) {
-                Ok(Some(note)) => notes.push(self.note(index, note)),
-                Ok(None) => {}
+                Ok(note) => {
+                    let text = note.clone().unwrap_or_default();
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PostTool,
+                        "post_tool",
+                        scope,
+                        ReceiptOutcome::Allow,
+                        invocation_order,
+                        &text,
+                    );
+                    let _ = self.emit_receipt(receipt);
+                    if let Some(note) = note {
+                        notes.push(self.note(index, note));
+                    }
+                }
                 Err(_) => {
                     self.malformed(index, HookPoint::PostTool);
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::PostTool,
+                        "post_tool",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        "malformed",
+                    );
+                    let _ = self.emit_receipt(receipt);
                 }
             }
         }
         let body = wire::observe_event("post_tool", Some(tool), None, None);
-        self.notify_observers(HookPoint::PostTool, &body);
+        self.notify_observers(HookPoint::PostTool, &body, "post_tool", &mut order);
         notes
     }
 
@@ -624,33 +841,82 @@ impl<'a> HookChain<'a> {
     /// notified of every boundary.
     pub fn turn(&mut self, turn_no: u32, outcome: &str) -> Steer {
         let mut notes = Vec::new();
+        let mut order: u32 = 0;
         for index in 0..self.entries.len() {
             if self.entries[index].class != HookClass::Advisory {
                 continue;
             }
+            let hook = self.entries[index].name.clone();
+            let scope = self.scope_of(index);
             let params = wire::turn_params(turn_no, outcome);
+            let invocation_order = order;
+            order = order.saturating_add(1);
             let bytes = match self.call_hook(index, HookPoint::Turn, "hook/turn", &params) {
                 Ok(bytes) => bytes,
-                Err(_) => continue,
+                Err(kind) => {
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Turn,
+                        "turn",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        kind.word(),
+                    );
+                    let _ = self.emit_receipt(receipt);
+                    continue;
+                }
             };
             match wire::parse_turn_reply(&bytes) {
                 Ok(wire::TurnReply::Continue { note }) => {
+                    let text = note.clone().unwrap_or_default();
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Turn,
+                        "turn",
+                        scope,
+                        ReceiptOutcome::Allow,
+                        invocation_order,
+                        &text,
+                    );
+                    let _ = self.emit_receipt(receipt);
                     if let Some(note) = note {
                         notes.push(self.note(index, note));
                     }
                 }
-                Ok(wire::TurnReply::Stop { .. }) => {
+                Ok(wire::TurnReply::Stop { note }) => {
+                    let text = note.unwrap_or_else(|| "stop".to_string());
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Turn,
+                        "turn",
+                        scope,
+                        ReceiptOutcome::Deny,
+                        invocation_order,
+                        &text,
+                    );
+                    let _ = self.emit_receipt(receipt);
                     let body = wire::observe_event("turn", None, Some(turn_no), None);
-                    self.notify_observers(HookPoint::Turn, &body);
+                    self.notify_observers(HookPoint::Turn, &body, "turn", &mut order);
                     return Steer::Stop;
                 }
                 Err(_) => {
                     self.malformed(index, HookPoint::Turn);
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Turn,
+                        "turn",
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        "malformed",
+                    );
+                    let _ = self.emit_receipt(receipt);
                 }
             }
         }
         let body = wire::observe_event("turn", None, Some(turn_no), None);
-        self.notify_observers(HookPoint::Turn, &body);
+        self.notify_observers(HookPoint::Turn, &body, "turn", &mut order);
         Steer::Continue { notes }
     }
 
@@ -724,6 +990,8 @@ impl<'a> HookChain<'a> {
     ) -> FactOutcome {
         let mut notes = Vec::new();
         let mut retirement: Option<Retirement> = None;
+        let mut order: u32 = 0;
+        let fact_word = event.as_str();
         for index in 0..self.entries.len() {
             if self.entries[index].class != HookClass::Advisory {
                 continue;
@@ -735,18 +1003,54 @@ impl<'a> HookChain<'a> {
                 continue;
             }
             let hook = self.entries[index].name.clone();
+            let scope = self.scope_of(index);
+            let invocation_order = order;
+            order = order.saturating_add(1);
             let bytes = match self.call_hook(index, HookPoint::Session, "hook/session", body) {
                 Ok(bytes) => bytes,
-                Err(_) => continue,
+                Err(kind) => {
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Session,
+                        fact_word,
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        kind.word(),
+                    );
+                    let _ = self.emit_receipt(receipt);
+                    continue;
+                }
             };
             match wire::parse_session_reply(&bytes) {
                 Ok(SessionReply::Continue { note }) => {
+                    let text = note.clone().unwrap_or_default();
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Session,
+                        fact_word,
+                        scope,
+                        ReceiptOutcome::Allow,
+                        invocation_order,
+                        &text,
+                    );
+                    let _ = self.emit_receipt(receipt);
                     if let Some(note) = note {
                         notes.push(self.note(index, note));
                     }
                 }
                 Ok(SessionReply::Retire { reason, note }) => {
                     let retirement_note = note.clone();
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Session,
+                        fact_word,
+                        scope,
+                        ReceiptOutcome::Retire,
+                        invocation_order,
+                        reason.as_deref().unwrap_or(""),
+                    );
+                    let _ = self.emit_receipt(receipt);
                     if let Some(note) = note {
                         notes.push(self.note(index, note));
                     }
@@ -755,6 +1059,16 @@ impl<'a> HookChain<'a> {
                 }
                 Err(_) => {
                     self.malformed(index, HookPoint::Session);
+                    let receipt = HookReceipt::new(
+                        hook.clone(),
+                        ReceiptKind::Session,
+                        fact_word,
+                        scope,
+                        ReceiptOutcome::Error,
+                        invocation_order,
+                        "malformed",
+                    );
+                    let _ = self.emit_receipt(receipt);
                 }
             }
         }
@@ -769,12 +1083,29 @@ impl<'a> HookChain<'a> {
                 continue;
             }
             let name = self.entries[index].name.clone();
+            let scope = self.scope_of(index);
             let plugin = self.entries[index].plugin.clone();
+            let invocation_order = order;
+            order = order.saturating_add(1);
             let sent = self
                 .supervisor
                 .control_for(&plugin)
                 .map(|control| control.try_notify("hook/observe", body))
                 .unwrap_or(false);
+            let receipt = HookReceipt::new(
+                name.clone(),
+                ReceiptKind::Observe,
+                fact_word,
+                scope,
+                if sent {
+                    ReceiptOutcome::ObserveNoop
+                } else {
+                    ReceiptOutcome::Error
+                },
+                invocation_order,
+                if sent { "" } else { "transport" },
+            );
+            let _ = self.emit_receipt(receipt);
             if !sent {
                 self.record(HookError {
                     hook: name,
@@ -807,20 +1138,44 @@ impl<'a> HookChain<'a> {
     /// Fire-and-forget observer fan-out: `try_notify` never
     /// blocks (lock contention or a dead pipe just reports
     /// `false`). Only an enqueue failure is recorded.
-    fn notify_observers(&mut self, point: HookPoint, body: &[u8]) {
+    fn notify_observers(
+        &mut self,
+        point: HookPoint,
+        body: &[u8],
+        fact: &str,
+        order: &mut u32,
+    ) {
         for index in 0..self.entries.len() {
             if self.entries[index].class != HookClass::Observer {
                 continue;
             }
-            let entry = &self.entries[index];
+            let name = self.entries[index].name.clone();
+            let scope = self.scope_of(index);
+            let plugin = self.entries[index].plugin.clone();
+            let invocation_order = *order;
+            *order = order.saturating_add(1);
             let sent = self
                 .supervisor
-                .control_for(&entry.plugin)
+                .control_for(&plugin)
                 .map(|control| control.try_notify("hook/observe", body))
                 .unwrap_or(false);
+            let receipt = HookReceipt::new(
+                name.clone(),
+                ReceiptKind::Observe,
+                fact,
+                scope,
+                if sent {
+                    ReceiptOutcome::ObserveNoop
+                } else {
+                    ReceiptOutcome::Error
+                },
+                invocation_order,
+                if sent { "" } else { "transport" },
+            );
+            let _ = self.emit_receipt(receipt);
             if !sent {
                 self.record(HookError {
-                    hook: entry.name.clone(),
+                    hook: name,
                     point,
                     kind: ErrorKind::Transport,
                 });
@@ -838,6 +1193,8 @@ impl fmt::Debug for HookChain<'_> {
             .field("retirement", &self.retirement)
             .field("errors", &self.errors)
             .field("dropped_errors", &self.dropped_errors)
+            .field("receipt_failures", &self.receipt_failures)
+            .field("dropped_receipt_failures", &self.dropped_receipt_failures)
             .finish()
     }
 }

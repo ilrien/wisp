@@ -543,6 +543,10 @@ pub(crate) struct ChatExecutor {
     /// Empty is the off state: admission falls through to the
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
+    /// Per-session hook receipt journal (`eve/hook-receipt-v0`); opened
+    /// only when hooks are configured. A chain without it behaves
+    /// exactly as hooks v1 did.
+    receipt_journal: Option<hooks::ReceiptJournal>,
     builtins: BuiltinFlags,
     /// Project root for host tools that read or write project state
     /// outside the session root (`tool/schedule`'s dynamic store).
@@ -694,10 +698,19 @@ impl ChatExecutor {
         .map_err(|error| {
             looplib::ToolError::Failed(format!("hook chain refused: {error}").into_bytes())
         })?;
+        if let Some(journal) = self.receipt_journal.as_mut() {
+            chain = chain.with_receipts(journal);
+        }
         // The lock drops with the chain, before the dispatch arms
         // run: a plugin tool call takes the same lock, and holding
         // it across the effect would deadlock.
-        match chain.pre_tool(name, args) {
+        let decision = chain.pre_tool(name, args);
+        let failures: Vec<String> = chain.receipt_failures().to_vec();
+        drop(chain);
+        for failure in failures {
+            eprintln!("hook receipt failure: {failure}");
+        }
+        match decision {
             hooks::PreDecision::Allow { notes } => {
                 // Advisory notes are operator text: surface them as
                 // one-line stderr notices (bounded to the hook text
@@ -734,8 +747,17 @@ impl ChatExecutor {
         ) else {
             return;
         };
+        if let Some(journal) = self.receipt_journal.as_mut() {
+            chain = chain.with_receipts(journal);
+        }
         let output = outcome.as_ref().map(Vec::as_slice).unwrap_or(&[]);
-        for note in chain.post_tool(name, outcome.is_ok(), output) {
+        let notes = chain.post_tool(name, outcome.is_ok(), output);
+        let failures: Vec<String> = chain.receipt_failures().to_vec();
+        drop(chain);
+        for failure in failures {
+            eprintln!("hook receipt failure: {failure}");
+        }
+        for note in notes {
             eprintln!("hook note from {}: {}", note.hook, note.note);
         }
     }
@@ -8362,6 +8384,21 @@ impl ChatSession {
             state.catalog = merged_catalog.clone();
             state.denied = hard_deny_tools.clone();
         }
+        let receipt_journal = if hooks.is_empty() {
+            None
+        } else {
+            match hooks::ReceiptJournal::open(
+                &root.join(hooks::HOOK_RECEIPTS_DIR),
+                session_id.clone(),
+                corelib::BranchId::new("b").expect("static branch"),
+            ) {
+                Ok(journal) => Some(journal),
+                Err(error) => {
+                    eprintln!("hook receipts: {error}");
+                    None
+                }
+            }
+        };
         let mut loop_ = AgentLoop::open(
             &root.join("segments"),
             session_id,
@@ -8405,6 +8442,7 @@ impl ChatSession {
                 connections: Rc::clone(connections),
                 remote_agents: Rc::clone(remote_agents),
                 hooks: hooks.to_vec(),
+                receipt_journal,
                 builtins,
                 project_dir: sandbox.borrow().root.clone(),
                 web,
@@ -35737,6 +35775,7 @@ pub(crate) mod tests {
             )),
             remote_agents: Rc::new(RefCell::new(crate::remote_agents::RemoteAgents::default())),
             hooks: Vec::new(),
+            receipt_journal: None,
             builtins: BuiltinFlags::default(),
             project_dir: dir.to_path_buf(),
             web: crate::web_tools::inert_for_tests(&dir),

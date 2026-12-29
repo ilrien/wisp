@@ -917,8 +917,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
             &[],
             CommandCategory::Session,
             CommandSurface::Argv,
-            "list the project's declared hooks and their event maps",
-            "wisp hooks list [project-dir] [--json]",
+            "list the project's declared hooks and their event maps, and replay a session's hook receipts",
+            "wisp hooks list [project-dir] [--json]; wisp hooks receipts <session-root> --session <id> [--json]",
         ),
         spec(
             CommandId::Tui,
@@ -1659,7 +1659,7 @@ fn spec(
             false,
         ),
         CommandId::Hooks => (
-            "list [project-dir] [--json]",
+            "<list [project-dir] [--json] | receipts <session-root> --session <id> [--json]>",
             CommandTrust::Builtin,
             false,
         ),

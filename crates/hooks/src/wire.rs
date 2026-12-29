@@ -675,6 +675,61 @@ pub fn parse_retire_payload(input: &[u8]) -> Result<Retirement, String> {
     })
 }
 
+/// Encodes one hook receipt payload (flat JSON, exact keys).
+pub fn receipt_payload(receipt: &crate::receipt::HookReceipt) -> Vec<u8> {
+    format!(
+        "{{\"v\":{},\"hook\":{},\"kind\":{},\"fact\":{},\"scope\":{},\"outcome\":{},\"order\":{},\"text\":{}}}",
+        crate::receipt::RECEIPT_VERSION,
+        esc(&receipt.hook),
+        esc(receipt.kind.as_str()),
+        esc(&receipt.fact),
+        esc(&receipt.scope),
+        esc(receipt.outcome.as_str()),
+        receipt.order,
+        esc(&receipt.text),
+    )
+    .into_bytes()
+}
+
+/// Parses one receipt payload body (exact keys, version 1, closed
+/// kind/outcome vocabularies, every field within its contract bound).
+pub fn parse_receipt_payload(input: &[u8]) -> Result<crate::receipt::HookReceipt, String> {
+    let pairs = parse_flat(input)?;
+    exact_keys_opt(
+        &pairs,
+        &["v", "hook", "kind", "fact", "scope", "outcome", "order", "text"],
+        &[],
+    )?;
+    if take_int(&pairs, "v")? != crate::receipt::RECEIPT_VERSION {
+        return Err("malformed receipt record: version".to_string());
+    }
+    let hook = take_str(&pairs, "hook")?;
+    let kind_text = take_str(&pairs, "kind")?;
+    let Some(kind) = crate::receipt::ReceiptKind::parse(&kind_text) else {
+        return Err("malformed receipt record: kind".to_string());
+    };
+    let fact = take_str(&pairs, "fact")?;
+    let scope = take_str(&pairs, "scope")?;
+    let outcome_text = take_str(&pairs, "outcome")?;
+    let Some(outcome) = crate::receipt::ReceiptOutcome::parse(&outcome_text) else {
+        return Err("malformed receipt record: outcome".to_string());
+    };
+    let order = u32::try_from(take_int(&pairs, "order")?)
+        .map_err(|_| "malformed receipt record: order".to_string())?;
+    let text = take_str(&pairs, "text")?;
+    let receipt = crate::receipt::HookReceipt {
+        hook,
+        kind,
+        fact,
+        scope,
+        outcome,
+        order,
+        text,
+    };
+    crate::receipt::validate_receipt(&receipt)?;
+    Ok(receipt)
+}
+
 /// Parses a `hook/observed` reply (fixture test seam).
 pub fn parse_observed(input: &[u8]) -> Result<u64, String> {
     let pairs = parse_flat(input)?;

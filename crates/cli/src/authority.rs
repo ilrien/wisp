@@ -887,6 +887,7 @@ mod tests {
 
         // Dynamic schedule creator check: never denies; always and
         // undecided allow; an unreadable store is an error (fail closed).
+        std::fs::remove_file(&store).expect("remove store");
         assert_eq!(
             creator_trust_standing_with(&project, Ok(store.clone())).expect("missing store"),
             None

@@ -158,19 +158,111 @@ not applied twice:
 1. In-process, the host remembers each receipt's `DeliveryState` per
    session. A duplicate returns that state without touching the inbox or
    starting a turn.
-2. Journal-checkable: a **steered** turn's inbox token is the platform
+2. Journal-checkable: the host journals a durable **channel delivery
+   record** in the session's dedicated delivery journal (§ Durable
+   delivery journal) before the turn becomes visible. A started turn gets
+   one `started` record before `wisp exec` spawns; a steered turn gets one
+   `steered` record before its `steer.inbox` line. On the first delivery
+   for a session in a host process, the host replays that journal
+   lock-free and caches each receipt's recorded `DeliveryState`; a
+   duplicate returns the recorded state without spawning or appending
+   again, including after a host restart.
+3. Belt-and-braces for steered turns: a steer inbox token is the platform
    receipt, and the session journals its delivery as an
-   `eve/chat-steer-v0` note carrying that token. The host scans the
-   session's journal once per session (read-only replay, lock-free) and
-   keeps the set of delivered steer tokens; a receipt already in that
-   set returns `DeliveryState::Steered` without appending again. This
-   survives a host restart. If the journal cannot be read, the check is
-   skipped rather than blocking delivery.
-3. A **started** turn's prompt is passed to `wisp exec` directly and the
-   exec child journals a plain user note without the receipt; a duplicate
-   of a started turn is therefore deduplicated only within the host
-   process, not across restarts. This is a documented v0 gap, not a
-   hidden property.
+   `eve/chat-steer-v0` note carrying that token. The host also scans the
+   session's main journal once per session (read-only replay, lock-free)
+   and keeps the set of delivered steer tokens; a receipt already in that
+   set returns `DeliveryState::Steered` without appending again. This scan
+   covers a steer note journaled by a session whose delivery journal is
+   absent. If the main journal cannot be read, the scan is skipped rather
+   than blocking delivery.
+4. A **started** turn's prompt is passed to `wisp exec` directly and the
+   exec child journals a plain user note without the receipt; the durable
+   delivery record, not that note, is what makes a started turn's receipt
+   survive a restart. The bound is at-most-once within the recorded
+   journal window — see the honest limits below.
+
+### Durable delivery journal
+
+**Where it lives.** A dedicated locked segment journal at
+`<session-root>/channel-deliveries/` (the same `LockedSegmentWriter`
+discipline as the `hook-receipts/` and `goals/` side journals, with its
+sibling `<dir>.lock` lock). It is not the session's main `segments/`
+journal, so `wisp replay` does not show it, and the host writes it without
+racing the loop's own single writer.
+
+**Record.** One `EventKind::Custom` envelope per delivery:
+
+- schema tag `eve/channel-delivery-v0`, followed by `\n` and one flat JSON
+  object with exact keys `v`, `session`, `receipt`, `state`;
+- plugin provenance `channels`, schema version `V0`, the derived channel
+  session id, branch `channel`, and a dense per-journal sequence from the
+  segment writer;
+- `v` is `1`; `session` is the record's session id (matching the
+  journal's session); `receipt` is the platform receipt token; `state` is
+  the closed delivery state `started`, `steered`, or `queued`
+  (`DeliveryState::Queued` is part of the vocabulary for a future host
+  policy; the v0 host never writes it).
+
+**Key.** The journal is per session and the conversation key's
+`<adapter>:<scope>` is folded into the derived session id, while the
+platform receipt is already adapter-scoped (`discord:<message id>`,
+`slack:Ev123`, …). The lookup key is therefore the pair
+`(session, receipt)` — the `<adapter>-<scope>-receipt` identity — and a
+record states that pair plus its delivery state.
+
+**Bounds.**
+
+| bound | value | behaviour past the bound |
+| --- | --- | --- |
+| record payload (flat JSON) | `MAX_DELIVERY_BYTES` = 1024 bytes | append refuses; never writes a partial record |
+| receipt | 1..=128 bytes, no whitespace or NUL | append and parse refuse |
+| session | the journal's own `SessionId`, exact match | foreign-session records are malformed |
+| records per session | `MAX_SESSION_DELIVERIES` = 4096 | append refuses once the journal holds 4096 records |
+| segment size | 1 MiB | the segment writer rolls over (never splits a frame) |
+| journal budget | 8 MiB | measured against the journal directory itself (the rooted quota call), not the shared session root — the WISP-43 lesson: an unrooted quota scan would spend the budget on the turn journal beside it |
+
+A malformed or foreign-session record is an error on replay, never read
+as an empty record or silently skipped.
+
+**Write order (write-ahead).** The record is committed before the turn
+becomes visible:
+
+- an **idle** delivery validates the turn, checks the journal for a
+  recorded receipt, appends and commits the `started` record, and only
+  then spawns the `wisp exec` child;
+- a **busy** delivery appends and commits the `steered` record before the
+  `steer.inbox` line is appended.
+
+A journal open or append failure returns `Err` and starts nothing and
+writes no inbox line; the receipt is not recorded in memory either. The
+journal is append-only: if the child spawn or the inbox append fails after
+the record commits, that failure is still returned as `Err` but the record
+remains and the receipt stays consumed — a redelivery returns the recorded
+state instead of trying again. That is at-most-once, not at-least-once: a
+recorded receipt is never applied twice even when the visible step after
+it failed.
+
+**Reading on redelivery.** On the first `deliver` for a session in a host
+process the host replays `<root>/channel-deliveries/` lock-free through
+the same session-scoped replay as the hook receipts. A missing journal
+directory reads as empty. If the journal exists but cannot be read or
+holds a malformed record, delivery fails closed with `Err` (starts
+nothing) rather than guessing the receipt is new.
+
+**Honest limits.**
+
+- **At-most-once only within the recorded journal window.** Once the
+  4096-record cap or 8 MiB budget refuses a new record, further deliveries
+  fail rather than dedupe; there is no compaction or retention policy.
+- **No outbound queue or spool.** This journal records inbound delivery
+  receipts; replies still have no durable queue, retry, or spool.
+- **No cross-host coordination.** Two host processes on the same session
+  directory conflict on the segment writer's sibling lock; the loser's
+  append fails closed. There is no distributed lock, no shared clock, and
+  no coordination across machines.
+- **No tenant or tamper evidence.** The journal is a local file under the
+  operator's own session root, not a tamper-evident or replicated ledger.
 
 **Delivery state table.** The host returns one of the seam's
 `DeliveryState` values:
@@ -345,10 +437,12 @@ queues.
 - **Not a sandbox or multi-tenant service.** See the honesty bounds: the
   owner gate admits a turn, and the turn runs with the operator's full
   authority.
-- **Not a durable delivery log.** There is no outbound queue, spool,
-  retry, or backoff; there is no inbound event journal beyond the
-  session's own journal and the steer-receipt check above. A reply that
-  fails to send is logged and gone.
+- **Not a durable outbound delivery log.** There is no outbound queue,
+  spool, retry, or backoff; a reply that fails to send is logged and gone.
+  Inbound receipts are journaled in `<session-root>/channel-deliveries/`
+  (§ Durable delivery journal) for at-most-once dedupe only — the record
+  stores the session, receipt, and delivery state, not the prompt or a
+  replayable event.
 - **Not streaming.** No partial tokens, progress edits, or typing
   indicators go out; one settled reply per turn is all the host sends.
 - **Not a button poster.** The adapters parse approval components and
@@ -357,9 +451,11 @@ queues.
   `wisp-approve:<qid>` / `wisp-deny:<qid>` components or Telegram inline
   keyboards; the turn output is text only. Posting approval prompts to
   the platform is not shipped.
-- **Not cross-restart exactly-once for started turns.** Only steered
-  receipts are journal-checkable; a duplicate of a turn that started a
-  fresh child is deduplicated in process only.
+- **At-most-once, not exactly-once.** Started and steered receipts both
+  survive a host restart through the delivery journal, but a journal
+  record committed before a failed spawn or inbox append consumes the
+  receipt without delivering the turn, and the journal is capped by its
+  record cap and budget rather than compacted.
 - **Not a hosted daemon.** Foreground only, no restart, no lock file;
   stopping `serve` does not cancel an in-flight `wisp exec` child, which
   may finish its turn and journal its events with its reply going

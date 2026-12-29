@@ -215,15 +215,12 @@ impl AgentIndex {
             if specialist_header.is_some() || specialist_error.is_some() {
                 let parsed = match (&specialist_header, &specialist_error) {
                     (_, Some(error)) => Err(format!("specialist `{mounted}`: {error}")),
-                    (Some(header), None) => {
-                        parse_specialist(&mounted, header, &asset.body)
-                    }
+                    (Some(header), None) => parse_specialist(&mounted, header, &asset.body),
                     (None, None) => unreachable!("guarded by the branch"),
                 };
                 if !matches!(&tools, Ok(None)) {
-                    let error = format!(
-                        "specialist `{mounted}`: declare tools in @specialist, not @tools"
-                    );
+                    let error =
+                        format!("specialist `{mounted}`: declare tools in @specialist, not @tools");
                     specialist = Some(Err(match parsed {
                         Ok(_) => error,
                         Err(existing) => format!("{existing}; {error}"),
@@ -432,9 +429,9 @@ fn tool_allowlist_from_entries(
 fn valid_short_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn validate_specialist_model(name: &str, raw: &str) -> Result<String, String> {
@@ -474,9 +471,7 @@ fn validate_specialist_fields(name: &str, specialist: &SpecialistDef) -> Result<
         ));
     }
     if description.contains('\n') || description.contains('\r') {
-        return Err(format!(
-            "specialist `{name}`: description must be one line"
-        ));
+        return Err(format!("specialist `{name}`: description must be one line"));
     }
     if let Some(model) = &specialist.model {
         validate_specialist_model(name, model)?;
@@ -484,9 +479,7 @@ fn validate_specialist_fields(name: &str, specialist: &SpecialistDef) -> Result<
     if let Some(tools) = &specialist.tools {
         for tool in tools {
             if !corelib::ids::is_valid_id_syntax(tool) {
-                return Err(format!(
-                    "specialist `{name}`: invalid tool name {tool:?}"
-                ));
+                return Err(format!("specialist `{name}`: invalid tool name {tool:?}"));
             }
         }
     }
@@ -610,8 +603,8 @@ pub fn parse_specialist(
             }
         }
     }
-    let description = description
-        .ok_or_else(|| format!("specialist `{name}`: description is required"))?;
+    let description =
+        description.ok_or_else(|| format!("specialist `{name}`: description is required"))?;
     let specialist = SpecialistDef {
         description,
         model,
@@ -740,10 +733,7 @@ mod tests {
         )
         .expect("a full declaration parses");
         assert_eq!(good.description, "Investigate ambiguous questions.");
-        assert_eq!(
-            good.model.as_deref(),
-            Some("anthropic/claude-sonnet-4-5")
-        );
+        assert_eq!(good.model.as_deref(), Some("anthropic/claude-sonnet-4-5"));
         assert!(good
             .tools
             .as_ref()
@@ -755,26 +745,52 @@ mod tests {
         assert_eq!(good.instructions, "Be careful.");
 
         for (header, reason) in [
-            (r#"{"model":"anthropic/claude-sonnet-4-5"}"#, "description is required"),
+            (
+                r#"{"model":"anthropic/claude-sonnet-4-5"}"#,
+                "description is required",
+            ),
             (r#"{"description":"   "}"#, "description is required"),
             (r#"{"description":"ok","model":"no-slash"}"#, "provider"),
             (r#"{"description":"ok","model":"/model"}"#, "provider"),
-            (r#"{"description":"ok","model":"anthropic/"}"#, "<provider>/<model>"),
-            (r#"{"description":"ok","model":"bad provider/m"}"#, "unknown provider"),
-            (r#"{"description":"ok","model":"anthropic/has space"}"#, "invalid model id"),
+            (
+                r#"{"description":"ok","model":"anthropic/"}"#,
+                "<provider>/<model>",
+            ),
+            (
+                r#"{"description":"ok","model":"bad provider/m"}"#,
+                "unknown provider",
+            ),
+            (
+                r#"{"description":"ok","model":"anthropic/has space"}"#,
+                "invalid model id",
+            ),
             (r#"{"description":"ok","model":5}"#, "model must be"),
             (r#"{"description":"ok","extra":true}"#, "unknown field"),
-            (r#"{"description":"ok","description":"twice"}"#, "duplicate field"),
-            (r#"{"description":"ok","tools":"tool/search"}"#, "tools must be"),
-            (r#"{"description":"ok","tools":["tool/search","tool/search"]}"#, "duplicate tool"),
-            (r#"{"description":"ok","skills":["Has Caps"]}"#, "skill names"),
+            (
+                r#"{"description":"ok","description":"twice"}"#,
+                "duplicate field",
+            ),
+            (
+                r#"{"description":"ok","tools":"tool/search"}"#,
+                "tools must be",
+            ),
+            (
+                r#"{"description":"ok","tools":["tool/search","tool/search"]}"#,
+                "duplicate tool",
+            ),
+            (
+                r#"{"description":"ok","skills":["Has Caps"]}"#,
+                "skill names",
+            ),
             (r#"{"description":"ok","skills":[1]}"#, "skills entries"),
-            (r#"{"description":"ok","skills":["pdf","pdf"]}"#, "duplicate skill"),
+            (
+                r#"{"description":"ok","skills":["pdf","pdf"]}"#,
+                "duplicate skill",
+            ),
             ("[]", "JSON object"),
             ("not json", "JSON object"),
         ] {
-            let error = parse_specialist("researcher", header, "Body.")
-                .expect_err("refused");
+            let error = parse_specialist("researcher", header, "Body.").expect_err("refused");
             assert!(error.contains(reason), "{header} names {reason}: {error}");
         }
         let oversize = "x".repeat(MAX_AGENT_BRIEF_BYTES + 1);

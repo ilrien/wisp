@@ -1073,7 +1073,10 @@ mod tests {
         assert!(catalog.get("eve__subscription_stop").is_none());
         let enabled = chat_catalog_with_builtins(true, true, true, true, true, true);
         assert!(enabled.get(crate::schedule_tool::TOOL).is_some());
-        assert!(catalog.get(crate::agent_tool::TOOL).is_none(), "tool/agent is opt-in");
+        assert!(
+            catalog.get(crate::agent_tool::TOOL).is_none(),
+            "tool/agent is opt-in"
+        );
         assert!(enabled.get(crate::agent_tool::TOOL).is_some());
         for name in crate::catalog_tools::CATALOG_TOOL_NAMES {
             assert!(

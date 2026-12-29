@@ -1424,11 +1424,7 @@ fn delegated_specialist_runs_in_its_own_session_and_returns_its_result() {
                 "{{\"agent\":\"researcher\",\"task\":{}}}",
                 json_string("SPECIALIST-TASK-MARKER investigate the handoff journal")
             );
-            return Reply::Text(tool_call_response(
-                "call-agent-1",
-                "tool/agent",
-                &arguments,
-            ));
+            return Reply::Text(tool_call_response("call-agent-1", "tool/agent", &arguments));
         }
         Reply::Text(text_response("UNROUTED-REQUEST"))
     });

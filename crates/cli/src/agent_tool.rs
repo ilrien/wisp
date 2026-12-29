@@ -58,9 +58,7 @@ pub(crate) fn parse_request(args: &[u8]) -> Result<DelegationRequest, String> {
     }
     for (key, _) in &fields {
         if key.as_str() != "agent" && key.as_str() != "task" {
-            return Err(format!(
-                "unknown field {key:?}; agent takes agent and task"
-            ));
+            return Err(format!("unknown field {key:?}; agent takes agent and task"));
         }
     }
     let agent = field(&fields, "agent")
@@ -270,9 +268,18 @@ mod tests {
             (r#"{"agent":"researcher"}"#, "task must be a string"),
             (r#"{"task":"Find the gap."}"#, "agent must be a string"),
             (r#"{"agent":"researcher","task":"  "}"#, "non-empty"),
-            (r#"{"agent":"researcher","task":"x","extra":1}"#, "unknown field"),
-            (r#"{"agent":"researcher","agent":"other","task":"x"}"#, "duplicate field"),
-            (r#"{"agent":"researcher","task":"x","task":"y"}"#, "duplicate field"),
+            (
+                r#"{"agent":"researcher","task":"x","extra":1}"#,
+                "unknown field",
+            ),
+            (
+                r#"{"agent":"researcher","agent":"other","task":"x"}"#,
+                "duplicate field",
+            ),
+            (
+                r#"{"agent":"researcher","task":"x","task":"y"}"#,
+                "duplicate field",
+            ),
             (r#"{"agent":1,"task":"x"}"#, "agent must be a string"),
             ("[]", "JSON object"),
         ] {
@@ -296,7 +303,10 @@ mod tests {
         let error = slots
             .try_acquire()
             .expect_err("second concurrent child refused");
-        assert!(error.contains("too many concurrent delegated children"), "{error}");
+        assert!(
+            error.contains("too many concurrent delegated children"),
+            "{error}"
+        );
         drop(guard);
         assert_eq!(slots.active(), 0);
         slots.try_acquire().expect("slot released on drop");
@@ -320,7 +330,8 @@ mod tests {
         let specialist =
             specialist_for(root.as_path(), "researcher").expect("declared specialist resolves");
         assert_eq!(specialist.description, "Investigates.");
-        let error = specialist_for(root.as_path(), "reviewer").expect_err("brief is not a delegate");
+        let error =
+            specialist_for(root.as_path(), "reviewer").expect_err("brief is not a delegate");
         assert!(error.contains("not a declared specialist"), "{error}");
         let error = specialist_for(root.as_path(), "stranger").expect_err("unknown refused");
         assert!(error.contains("unknown specialist"), "{error}");

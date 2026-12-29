@@ -1048,16 +1048,13 @@ impl ChatExecutor {
             let mut stop_live = || {
                 if live() {
                     ctx.cancel();
+                    true
+                } else {
+                    false
                 }
             };
-            crate::agent_tool::run(
-                &project_dir,
-                &session_root,
-                &slots,
-                &mut stop_live,
-                args,
-            )
-            .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+            crate::agent_tool::run(&project_dir, &session_root, &slots, &mut stop_live, args)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
         } else if name == crate::catalog_tools::EVE_TOOL_TOOL {
             return Err(looplib::ToolError::Failed(
                 b"eve__tool must be resolved by the session before admission; direct dispatch is refused"
@@ -6553,10 +6550,7 @@ impl ChatSession {
         }
         let provider = config::credentials::normalize_provider(provider)
             .ok_or_else(|| format!("specialist model {model:?}: unknown provider"))?;
-        let switch_provider = self
-            .live
-            .as_ref()
-            .is_some_and(|live| live.name != provider);
+        let switch_provider = self.live.as_ref().is_some_and(|live| live.name != provider);
         if switch_provider {
             let source = Self::source_for(&self.providers, &provider)
                 .map_err(|error| format!("specialist model {model:?}: {error}"))?;

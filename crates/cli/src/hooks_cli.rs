@@ -167,7 +167,7 @@ fn plan_receipts(rest: &[String]) -> Result<ReceiptsPlan, String> {
 fn receipt_json(record: &ReceiptRecord) -> String {
     format!(
         "{{\"sequence\":{},\"hook\":\"{}\",\"kind\":\"{}\",\"fact\":\"{}\",\"scope\":\"{}\",\"outcome\":\"{}\",\"order\":{},\"text\":\"{}\"}}",
-        record.sequence,
+        record.sequence.get(),
         json_escape(&record.receipt.hook),
         record.receipt.kind.as_str(),
         json_escape(&record.receipt.fact),
@@ -192,7 +192,7 @@ pub(crate) fn render_receipts(records: &[ReceiptRecord], session: &str, json: bo
     for record in records {
         lines.push(format!(
             "{} {} kind={} fact={} scope={} outcome={} order={} text={}",
-            record.sequence,
+            record.sequence.get(),
             record.receipt.hook,
             record.receipt.kind.as_str(),
             record.receipt.fact,

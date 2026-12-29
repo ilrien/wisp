@@ -140,6 +140,23 @@ live paid calls in the gates. The guards cover only these tools' requests
 and are not a sandbox: shell, plugins, and MCP servers keep ambient user
 authority.
 
+OpenAPI connections are declared per project under
+`.wisp-chat/connections/<name>.json` (strict JSON: `description`, exactly
+one of `spec_path` or `spec_url`, optional `base_url`, env-named `auth`,
+static non-secret `headers`, `timeout_ms`, and `operations` allow/block
+filters) and load at session open unless project trust is `never`. Each
+OpenAPI 3.0.x/3.1.x JSON operation becomes a cataloged
+`<connection>__<operation>` tool that goes through the ordinary approval
+gate, catalog tools, and executor dispatch; calls use the shared bounded
+std+rustls HTTP client with no redirects, retries, or streaming, and
+`auth.env` is read at call time and never logged. Operator-configured
+`base_url`/`spec_url` endpoints are not passed through the public-only
+web-tool SSRF address guard, connection tools run with the session's
+ambient user authority, and a connection holds whatever its environment
+variable holds. YAML specs, Swagger 2.0, cookie parameters, OAuth, and
+response type mapping are not shipped. The contract is in
+[`docs/design/openapi-connections-v0.md`](docs/design/openapi-connections-v0.md).
+
 This repository contains the shipped workspace and the approved
 research/design documents. The implementation follows the gated
 milestones in [`docs/design/implementation-plan.md`](docs/design/implementation-plan.md)

@@ -434,6 +434,17 @@ under "The adjustment: scale first, not ergonomics".
   answer every tool call pre-dispatch (deny fails the call with the
   hook's verdict text in the settle); `tasks` stays library-only.
   The MCP client now ships (`mcps`, `wisp mcp probe`).
+- OpenAPI connections v0 (`docs/design/openapi-connections-v0.md`, Phase 2
+  parity slice): project declarations under
+  `.wisp-chat/connections/<name>.json` load local or
+  HTTPS/loopback-HTTP-fetched OpenAPI 3.0.x/3.1.x JSON specs and expose
+  `<connection>__<operation>` tools through the catalog, approval gate
+  (including destructive-action Ask), and executor over the shared bounded
+  std+rustls client. `auth.env` is read at call time and never logged, and
+  config never holds a credential value. Not shipped: YAML/Swagger 2.0,
+  OAuth or per-caller auth, redirects, streaming, cookie parameters, and
+  response type mapping; operator-configured endpoints skip the public-only
+  SSRF guard and keep the session's ambient user authority.
 - Hooks v1 (`docs/design/hooks-v1.md`): declarative event-map hooks
   under `.wisp-chat/hooks/*.md` with `*` wildcard over the closed
   hookable-fact vocabulary, channel-scoped binding, and an

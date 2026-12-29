@@ -91,10 +91,17 @@ declared in `.wisp-chat/hooks/*.md` (frontmatter holds `name`, `class`,
 operator notes and never runs). A hook is bound to its plugin handler by
 name and `class` (`advisory` or `observer`; `permission` is refused),
 subscribes to the closed hookable-fact vocabulary with `*` matching all,
-and may be scoped to one channel conversation. An advisory retirement
-verdict cancels the session's tasks, refuses further facts, and journals
-its cause under `eve/hook-retire-v0`. The contract is in
-[`docs/design/hooks-v1.md`](docs/design/hooks-v1.md).
+and may be scoped to one channel conversation. The running session
+surfaces (`wisp exec`, `wisp chat`, `wisp serve`, and `wisp channels
+serve` through its exec children) load the enabled declarations beside
+user-config `hooks.<name>` subscriptions in one composed chain: project
+trust `never` skips declared hooks with a notice, an invalid declaration
+or a config+declaration duplicate refuses at open before any turn, and
+declared invocations write the same `eve/hook-receipt-v0` receipts. An
+advisory retirement verdict cancels the session's tasks, refuses further
+facts, and journals its cause under `eve/hook-retire-v0`. The contracts
+are in [`docs/design/hooks-v1.md`](docs/design/hooks-v1.md) and
+[`docs/design/hooks-wiring-v0.md`](docs/design/hooks-wiring-v0.md).
 
 `wisp eval run <fixtures-dir>` replays recorded provider fixtures through
 the loop; `wisp eval behavior <cases-dir> --url <url>` runs behavioral

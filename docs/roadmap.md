@@ -474,10 +474,15 @@ under "The adjustment: scale first, not ergonomics".
   advisory-only retirement verdict with a journaled cause
   (`eve/hook-retire-v0`) plus in-flight task cancellation;
   `wisp hooks list [project-dir] [--json]` discovers and validates the
-  files. Hosts opt in through `HookChain::build_declared` /
-  `SessionRuntime::new_declared`; no hook receipts, no authored-code
-  context inspection, and no isolation claim (subprocess hooks keep
-  the operator's ambient authority).
+  files. Declarative wiring v0 (`docs/design/hooks-wiring-v0.md`) loads
+  the enabled declarations into the running session path (`wisp exec`,
+  `wisp chat`, `wisp serve`, `wisp channels serve`) beside user-config
+  `hooks.<name>` subscriptions through `HookChain::build_composed`:
+  project trust `never` skips declared hooks with a notice, an invalid
+  declaration or a config+declaration duplicate refuses at open, and
+  declared invocations write hook receipts. No authored-code context
+  inspection, and no isolation claim (subprocess hooks keep the
+  operator's ambient authority).
 - Session persistence + resume across restarts (EVE-67 transcript
   rebuild on reopen), session-owned goal ledger with journal import
   (R3 in `goals`: open/report/complete/block over

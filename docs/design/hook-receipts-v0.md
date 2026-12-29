@@ -226,4 +226,5 @@ wisp hooks receipts <session-root> --session <session-id> [--json]
   command-count claims gating the unchanged command count (new verb on
   the existing `hooks` command).
 - `crates/cli/src/session.rs` — the loop's hook path opens the receipt
-  journal for configured subscriptions and surfaces write failures.
+  journal for configured subscriptions and enabled declared hook files
+  (`docs/design/hooks-wiring-v0.md`) and surfaces write failures.

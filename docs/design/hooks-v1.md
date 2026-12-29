@@ -442,11 +442,13 @@ effect that already settled.
 - A host that composes both sources runs user-config `hooks.<name>`
   subscriptions in config file order, then discovered hook files in
   sorted path order, refusing a name declared by both before any call.
-  The shipped builders take one source each: `HookChain::build`
-  preserves config order, and `HookChain::build_declared` preserves
-  declaration order, refuses duplicates inside one set with
+  `HookChain::build` preserves config order, `HookChain::build_declared`
+  preserves declaration order, refuses duplicates inside one set with
   `BuildError::DuplicateHook`, refuses a permission declaration, and
-  skips disabled declarations.
+  skips disabled declarations, and `HookChain::build_composed` combines
+  both sources in that order and refuses a name declared by both with
+  `BuildError::DuplicateHook`. The shipped session surfaces use the
+  composed builder (`docs/design/hooks-wiring-v0.md`).
 - Within a fact dispatch, advisory hooks run in chain order and the
   first retire short-circuits the rest; observers are notified after
   the advisory loop in chain order. `pre_tool` keeps permission hooks
@@ -479,11 +481,13 @@ wisp hooks list [project-dir] [--json]
   in the registry.
 - The declaration path is also available to Rust hosts through
   `hooks::declaration` (`HookSet::discover`, `discover_all`,
-  `read_declaration`, `parse_declaration`) and `HookChain::build_declared`.
-  `wisp exec`/`wisp chat` still subscribe `hooks.<name>` from user
-  config for pre-dispatch admission and post-tool dispatch; wiring
-  declarative files and the journal/queue/schedule/channel fact streams
-  into the interactive CLI loop is not part of this slice.
+  `read_declaration`, `parse_declaration`), `HookChain::build_declared`,
+  and `HookChain::build_composed`. `wisp exec`, `wisp chat`, `wisp
+  serve`, and `wisp channels serve` compose declared hook files with
+  user-config `hooks.<name>` subscriptions at session open
+  (`docs/design/hooks-wiring-v0.md`); wiring the journal/queue/schedule/
+  channel fact streams into the interactive CLI loop is still not part
+  of this slice.
 
 ## What is not shipped (explicitly)
 
@@ -504,10 +508,11 @@ wisp hooks list [project-dir] [--json]
   and session-journal facts are in the vocabulary and dispatchable
   through `HookChain::fact`; a host projects them. The crate does not
   tail journals on its own.
-- **No combined config+declaration builder.** `HookChain::build`
-  takes user-config subscriptions and `HookChain::build_declared`
-  takes declaration files; a host composing both across sources
-  refuses a name declared by both before any call.
+- **No combined config+declaration builder beyond `build_composed`.**
+  `HookChain::build` takes user-config subscriptions,
+  `HookChain::build_declared` takes declaration files, and
+  `HookChain::build_composed` takes both in config-then-declaration
+  order, refusing a name declared by both before any call.
 - **No hook emission from the channel host.** `wisp channels serve` and
   the host `SessionSink` ship in `docs/design/channels-host-v0.md`, but
   the v0 host does not yet build channel facts into a `HookChain`; the

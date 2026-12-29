@@ -38,10 +38,14 @@ existing steer inbox (`docs/design/steer-inbox-v0.md`).
   carry `"schema":"eve/session-events-v0"` (the existing frontend event
   projection, byte for byte). The stream version header is wisp's own
   `x-wisp-stream-version: 1`; it is deliberately not eve's `27`.
-- **No approval/answer routes in v0.** Sends and controls carry prompts and
-  session commands; answering a parked approval stays a CLI concern
-  (`wisp answer`), and without an answer a headless turn under an `ask` policy
-  fails closed, as `wisp exec` already does.
+- **Approvals park on the session's outbox and are answered over HTTP or the
+  CLI.** A turn child under an `ask` approval policy or calling the opt-in
+  `tool/ask_question` publishes its parked request to the session's
+  `ui.outbox` and waits on `ui.inbox` (bounded by `WISP_UI_ANSWER_WAIT_SECS`,
+  300 seconds by default). `POST /eve/v1/session/:sessionId/answer` writes the
+  same answer file the `wisp answer` CLI and the channel host write; with no
+  answer the turn fails closed at the deadline, as `wisp exec` does. There is
+  no questions listing route: `wisp ui` reads the outbox.
 - **No registry, no remote, no publish.** Everything is a local listener over
   local files.
 
@@ -141,6 +145,7 @@ sessions from disk on every request (there is no registry file):
 | `POST` | `/eve/v1/session/:sessionId/clear` | bearer | run `/clear` |
 | `POST` | `/eve/v1/session/:sessionId/end` | bearer | retire the session |
 | `POST` | `/eve/v1/session/:sessionId/reset` | bearer | alias for `end` |
+| `POST` | `/eve/v1/session/:sessionId/answer` | bearer | answer a parked `confirm` or `ask_question` |
 | `GET` | `/eve/v1/session/:sessionId/stubs` | bearer | read installed tool stubs |
 | `POST` | `/eve/v1/session/:sessionId/stubs` | bearer | install or replace the session's tool stubs |
 | `GET` | `/eve/v1/session/:sessionId/stream` | bearer | NDJSON journal projection, resumable |
@@ -162,7 +167,8 @@ A known path with the wrong method is `405 method_not_allowed`; an unknown
 path is `404 unknown_route` (after auth). Errors are always
 `{"ok":false,"code":"<code>","error":"<text>"}` with a stable code:
 `invalid_request` (400), `unauthorized` (401), `forbidden` (403),
-`session_not_found` / `unknown_route` (404), `method_not_allowed` (405),
+`session_not_found` / `question_not_found` / `unknown_route` (404),
+`method_not_allowed` (405),
 `session_not_active` / `session_ambiguous` / `session_create_unsupported` /
 `session_busy` / `queue_full` (409), `payload_too_large` (413),
 `internal_error` / `inbox_error` / `stream_unavailable` / `control_failed`
@@ -210,8 +216,9 @@ accepted-field list. The only accepted field is `message` (optional).
 
 Body: `{"message":"...","turnPolicy":"steer"|"queue"}`. `message` is required;
 `turnPolicy` is optional and defaults to `"steer"`. Unknown fields (including
-`answers` in v0) are refused `400 invalid_request` naming the unknown fields
-and the accepted fields `message, turnPolicy`.
+`answers`, which is refused here) are refused `400 invalid_request` naming
+the unknown fields and the accepted fields `message, turnPolicy`; a parked
+question is settled on the answer route below.
 
 `message` is a trimmed, non-empty string of at most 8192 bytes with no NUL
 byte. A message whose trimmed form starts with `/` or `!` is refused
@@ -347,6 +354,48 @@ is reserved for stub-failure rules, which v0 does not ship, and is always an
 empty array. The behavioral eval runner in `docs/design/behavioral-evals-v0.md`
 is the first client of this route.
 
+### `POST /eve/v1/session/:sessionId/answer`
+
+Body: `{"qid":"<park id>","answer":"<word or text>"}`; both fields are required
+strings, and unknown fields are refused `400 invalid_request` naming the
+accepted fields `qid, answer`.
+
+`qid` is the parked request id the session published to `<root>/ui.outbox`:
+1..=64 bytes of printable ASCII with no whitespace or colon. An ill-formed id
+is `400 invalid_request`. The answer is written to `<root>/ui.inbox` — the
+same file and `eve/ui-answer-v0` line `wisp answer` writes, never a second
+path — addressed to this session and this qid.
+
+- The session must have a parked request for the qid in its own outbox
+  (`confirm` or `question`): an unknown qid, a qid another session owns, a
+  `notify` notice, or a qid whose turn has already settled (no running turn in
+  this server process) is `404 question_not_found` and writes nothing.
+- The answer must fit the park. A `confirm` prompt takes a consent word
+  (`y`, `yes`, `n`, or `no`, case-insensitive; written as `y` or `n`); an
+  `ask_question` prompt takes non-empty text, at most 4096 bytes, without
+  control characters other than newline and tab (written trimmed). A wrong
+  shape or word is `400 invalid_request`.
+- First answer wins. If an answer for the same session and qid is already in
+  `ui.inbox`, the call writes nothing and still answers `200` with
+  `"recorded":false`; a repeat after the turn settled is the same idempotent
+  no-op. Otherwise the call appends one line and answers `200`:
+
+```json
+{"ok":true,"sessionId":"<id>","qid":"<qid>","recorded":true}
+```
+
+- A retired session is `409 session_not_active`, a control in progress is
+  `409 session_busy`, an unknown session id is `404 session_not_found`, and
+  an inbox write failure is `500 inbox_error`.
+
+`recorded` is the queue's receipt, not the grant: the parked turn child reads
+the line on its next poll; the journal and stream show the settled tool call.
+
+Not shipped: a questions listing route (read `<root>/ui.outbox` with
+`wisp ui`; the stream carries journal events, not outbox lines), answering
+through A2A, MCP, or ACP, dismissing a park, and any approval beyond the
+session's own policy.
+
 ## Event stream
 
 `GET /eve/v1/session/:sessionId/stream?after=<sequence>&follow=<true|false>`
@@ -407,7 +456,11 @@ no lock, writes no segment, creates no directory.
 A turn runs as a child process: `wisp exec --format final-json --session-root
 <root> -- <prompt>` with the server's working directory as the child's
 working directory, `--demo` when the server was started with it, and
-`WISP_SESSION_ID=<sessionId>` in the environment. The `compact` and `clear`
+`WISP_SESSION_ID=<sessionId>` in the environment, plus
+`WISP_WEB_UI_APPROVAL=1` and `WISP_UI_ANSWER_WAIT_SECS` (the server's own value
+when set, 300 by default) so an `ask` approval or `tool/ask_question` call
+parks on the session's `ui.outbox` and waits to be settled by the answer
+route or `wisp answer`. The `compact` and `clear`
 controls run their slash line in the same child shape without `--demo`
 (`wisp exec --demo` accepts prompts only); with no provider available the
 control child writes a coverage ledger or the clear marker without a model
@@ -473,6 +526,18 @@ it adds no new authority.
 - `compact_and_clear_change_the_next_provider_request` — a real loopback
   provider sees prior turns, then a compaction summary standing in for them,
   then no earlier history at all after `clear`; the journal keeps every frame.
+- `answer_route_settles_a_parked_confirm_and_the_turn_completes` — a turn
+  under `policy.approval.tool/shell = always` parks on `ui.outbox`; the answer
+  route writes `ui.inbox`, the turn completes, the provider sees the tool
+  result, and a repeat answer is an idempotent `recorded:false`.
+- `answer_route_settles_a_parked_ask_question_with_answer_text` — an enabled
+  `tool/ask_question` park is answered with free text over HTTP; the model
+  reads the answer and the turn completes.
+- `answer_route_refuses_unknown_stale_foreign_and_malformed_requests` —
+  unauthenticated `401`, `GET` `405 method_not_allowed`, malformed bodies
+  `400 invalid_request` naming the missing or unknown fields, unknown/foreign
+  qids and idle stale qids `404 question_not_found`, and a refused answer
+  writes nothing.
 - `wisp_serve_help_and_usage_advertise_the_local_session_api` — `wisp serve
   --help` prints its usage line and creates nothing; the full usage lists it.
 

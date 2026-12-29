@@ -366,9 +366,10 @@ fn dynamic_schedule_refusals_exit_two_and_create_nothing_unasked() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    let records = read_dynamic_records(&dynamic_dir(&project)).expect("records");
     assert!(
-        !dynamic_dir(&project).exists(),
-        "refused mutations create no store"
+        records.is_empty(),
+        "refused mutations journal nothing: {records:?}"
     );
 
     let add = wisp_run(

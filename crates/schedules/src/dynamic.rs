@@ -14,6 +14,7 @@ use crate::journal::FireOutcome;
 use crate::payload;
 use crate::runner::{parse_minute, UtcMinute};
 use corelib::journal::ReplayItem;
+use corelib::quota::QuotaConfig;
 use corelib::segments::{LockedSegmentWriter, SegmentConfig};
 use corelib::writer::{WriteMode, WriterError};
 use corelib::{
@@ -780,13 +781,17 @@ fn dynamic_plugin_id() -> PluginId {
 fn open_writer(dir: &Path) -> Result<LockedSegmentWriter, DynamicError> {
     std::fs::create_dir_all(dir)
         .map_err(|error| DynamicError::Store(format!("create {}: {error}", dir.display())))?;
-    let (writer, _) = LockedSegmentWriter::create_or_recover(
+    let (writer, _) = LockedSegmentWriter::create_or_recover_with_quota_rooted(
         dir,
         dynamic_session_id(),
         WriteMode::Strict,
         SegmentConfig {
             max_segment_bytes: MAX_SEGMENT_BYTES,
         },
+        QuotaConfig {
+            budget_bytes: u64::MAX,
+        },
+        dir,
     )?;
     Ok(writer)
 }

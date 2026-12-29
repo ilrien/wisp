@@ -53,6 +53,19 @@ journaled session turns. Loopback, bearer token, stateless (no
 `Mcp-Session-Id`, no SSE stream, no resources/prompts); the contract is in
 [`docs/design/mcp-server-v0.md`](docs/design/mcp-server-v0.md).
 
+`wisp acp [project-root] [--demo]` serves the project agent to an Agent
+Client Protocol (ACP) client over stdio: newline-delimited JSON-RPC 2.0 on
+stdin and stdout with `initialize`, `session/new`, `session/prompt`,
+`session/cancel`, and `session/update` `agent_message_chunk` notifications
+projected from the separate session journal. Each ACP session is a durable
+wisp session root created by the same allocator `wisp serve` uses, and each
+prompt is one ordinary exec turn. Stdout carries ACP messages only;
+diagnostics go to stderr. Text prompts only; client filesystem/terminal
+capabilities, client-provided MCP servers, session load/resume, and
+`session/request_permission` are not shipped; `cwd` must be the project
+root and turns run with ambient user authority. The contract is in
+[`docs/design/acp-server-v0.md`](docs/design/acp-server-v0.md).
+
 `wisp channels list` prints the messaging adapters (Discord gateway, Slack
 webhook, Telegram webhook, GitHub mention webhook, Linear comment webhook,
 Twilio SMS webhook), the env-var names each reads marked set or unset

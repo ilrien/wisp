@@ -461,6 +461,23 @@ under "The adjustment: scale first, not ergonomics".
   RFC 9728 metadata, forwarded principals, W3C `traceparent`, `resources` /
   `prompts` publishing (skills stay unpublished over MCP), SSE streaming
   notifications, `Mcp-Session-Id` sessions, or multi-tenant principals.
+- Publish-side ACP stdio server v0 (`docs/design/acp-server-v0.md`, Phase 3
+  parity slice): `wisp acp [project-root] [--demo]` serves the project agent
+  to an Agent Client Protocol client (editors such as Zed) over stdio as
+  newline-delimited JSON-RPC 2.0. Implemented: `initialize` (protocol version
+  1 negotiation, baseline capabilities), `session/new` (the serve session
+  allocator; foreign `cwd` and client MCP servers refused), `session/prompt`
+  (one ordinary exec turn, text blocks only, journaled assistant message
+  events projected as `session/update` `agent_message_chunk` notifications,
+  `end_turn` / `cancelled` / `refusal` stop reasons), `session/cancel`
+  (SIGINT to the turn child, prompt settles cancelled), and request-line
+  bounds; unknown methods answer `-32601`. Not shipped: `--url` remote
+  bridge/OIDC, ACP auth, ACP v2, client filesystem/terminal/elicitation
+  methods, client-provided MCP servers, non-text prompt content, session
+  load/listing/resumption across process restarts, `session/request_permission`
+  (approvals stay under the wisp policy and parked-question path), tool-call/
+  plan/thought/usage updates, and hosted transports; turns run with ambient
+  user authority.
 - Skills system (EVE-64 implemented in `skills`: directory-scoped
   capabilities, bounded frontmatter manifests, local atomic install,
   and approval-catalog projection).

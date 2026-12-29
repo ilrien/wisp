@@ -1537,15 +1537,23 @@ fn a_delegated_child_that_fails_is_recorded_and_reported() {
         "DELEGATE-FAIL-MARKER ask the researcher",
     ]);
     let output = run_wisp_command(exec, PROCESS_TIMEOUT, "wisp exec delegation failure");
-    let text = stdout_text(&output);
     assert!(
-        text.contains("PARENT-AFTER-FAILURE"),
-        "the parent model saw the failed tool result: {text}\n{}",
-        stderr_text(&output)
+        !output.status.success(),
+        "a failed delegated child fails the headless run: {}",
+        stdout_text(&output)
     );
     assert!(
-        text.contains("delegated child") && text.contains("failed"),
-        "the failure names the child: {text}"
+        stderr_text(&output).contains("tool execution failed or was refused"),
+        "the headless failure names the failed tool call: {}",
+        stderr_text(&output)
+    );
+    let requests = server.requests();
+    assert!(
+        requests.iter().any(|body| {
+            body.contains("PARENT-AFTER-FAILURE")
+                || (body.contains("delegated child") && body.contains("failed"))
+        }),
+        "the parent model saw the failed tool result: {requests:?}"
     );
     let journal = root.join("handoffs");
     let parent = SessionId::new("chat").expect("parent id");

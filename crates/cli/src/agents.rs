@@ -254,6 +254,20 @@ impl AgentIndex {
                 },
             );
         }
+        for collision in &report.collisions {
+            let key = format!("{prefix}{}", collision.name.to_lowercase());
+            duplicates.insert(key.clone());
+            if let Some(entry) = defs.get_mut(&key) {
+                entry.duplicate = true;
+            }
+        }
+        for (name, _) in &report.identical_shadows {
+            let key = format!("{prefix}{}", name.to_lowercase());
+            duplicates.insert(key.clone());
+            if let Some(entry) = defs.get_mut(&key) {
+                entry.duplicate = true;
+            }
+        }
         for (lower, (stem, result)) in remotes {
             let (description, remote) = match result {
                 Ok(remote) => (remote.description.clone(), Some(Ok(remote))),

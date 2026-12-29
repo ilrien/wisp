@@ -90,9 +90,11 @@ an owner SMS whose body is the approval keyword, not a button. Teams
 verifies the outgoing-webhook `Authorization: HMAC <base64>` HMAC-SHA256
 header over the raw body and sends Bot Framework connector activities; Bot
 Framework JWT validation and Adaptive Cards are not shipped. It is
-foreground-only with the operator's ambient authority, no delivery queue
-or outbound streaming, no approval-card posting, and no multi-tenant
-hosting. The contracts are
+foreground-only with the operator's ambient authority; inbound delivery
+receipts are journaled durably (`eve/channel-delivery-v0`) so a redelivered
+event is at-most-once across a host restart, while there is still no
+outbound delivery queue or spool, no outbound streaming, no approval-card
+posting, and no multi-tenant hosting. The contracts are
 [`docs/design/channels-v0.md`](docs/design/channels-v0.md),
 [`docs/design/channels-v1.md`](docs/design/channels-v1.md),
 [`docs/design/channels-v2.md`](docs/design/channels-v2.md),

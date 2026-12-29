@@ -305,10 +305,10 @@ is carried by the host's real transport without a new crate.
   entries, FIFO eviction): the first valid mapped event for a receipt is
   delivered, and a replay of the same signed request with the same
   `MessageSid` is acknowledged `200` and dropped before the sink. The host
-  also deduplicates receipts in process (and steered receipts in the
-  journal), as in v0/v1. There is no cross-restart replay journal for a
-  started turn; a captured signed SMS replayed after a restart can run
-  again (recorded in the gaps).
+  also deduplicates receipts in process and across restarts through its
+  `eve/channel-delivery-v0` receipt journal (`channels-host-v0.md`),
+  covering started and steered turns; a captured signed SMS with a new
+  `MessageSid` replayed after a restart can still run again.
 - **Size bounds.** Same loopback reader: 16 KiB head cap, 256 KiB body
   cap, `413 payload_too_large` for an oversized declared length, 5 second
   read/write timeout.
@@ -518,11 +518,16 @@ Adapters are configured by environment variable name, never by value:
   number. WhatsApp/channel addresses, alphanumeric senders, short codes,
   and non-E.164 identities are refused by the E.164 gate.
 - **No time-based Twilio replay window.** The SMS webhook has no
-  timestamp; replay suppression is the bounded in-process `MessageSid`
-  cache plus the host's receipt dedupe, not a cross-restart journal.
+  timestamp; the receiver's replay suppression is the bounded in-process
+  `MessageSid` cache, not a cross-restart journal. Receipts the host has
+  admitted are deduplicated across host restarts by its
+  `eve/channel-delivery-v0` delivery journal (`channels-host-v0.md`).
 - **No delivery queue, retry, backoff, or stream.** One reply per settled
-  turn; a send failure is logged and gone. No cross-restart exactly-once
-  for started turns (the receipt dedupe is in-process, as in v0/v1).
+  turn; a send failure is logged and gone. Inbound receipts survive a host
+  restart in the host's `eve/channel-delivery-v0` journal
+  (`channels-host-v0.md`), at-most-once within its cap and budget window;
+  there is no outbound queue or spool and no cross-restart replay journal
+  in the receiver.
 - **No ingress TLS, source-IP allowlist, rate limiting, or multi-tenant
   hosting.** The listeners bind `127.0.0.1`; exposing them is the
   operator's tunnel/proxy, and the one owner gate is the whole trust

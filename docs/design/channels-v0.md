@@ -436,10 +436,11 @@ a missing environment).
   `wisp-approve:<qid>` / `wisp-deny:<qid>` and the host settles a qid present
   in the session's outbox, but the host posts no message carrying those
   components in v0; turn output is text only.
-- No host delivery queue, retry, or backoff: a settled reply is queued only
-  in process and delivered once; a send failure is logged, not retried. No
-  cross-restart receipt dedupe for a turn that started a fresh exec child
-  (steered receipts are journal-checkable, started ones are in-process only).
+- No host outbound delivery queue, retry, or backoff: a settled reply is
+  queued only in process and delivered once; a send failure is logged, not
+  retried. Started and steered receipts survive a host restart in the
+  host's `eve/channel-delivery-v0` delivery journal
+  (`channels-host-v0.md`), at-most-once within its cap and budget window.
 - `wisp channels serve` is foreground-only with no daemon, supervisor, lock
   file, or auto-restart; stopping it does not cancel an in-flight turn child.
 - No multi-tenant hosting, no receiver TLS, and no hosted deployment

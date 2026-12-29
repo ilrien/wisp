@@ -344,9 +344,11 @@ Adapters are configured by environment variable name, never by value:
   messages with an empty `text` are dropped.
 - **No streaming, typing, or progress updates.** One reply per settled
   turn; a send failure is logged and gone.
-- **No cross-restart replay journal.** Replay protection is the 300 s
-  activity `timestamp` window plus the host's in-process receipt dedupe,
-  as in v0/v1/v2.
+- **No cross-restart receiver replay journal.** Replay protection is the
+  300 s activity `timestamp` window plus the host's in-process receipt
+  dedupe; admitted receipts also survive a host restart in the host's
+  `eve/channel-delivery-v0` delivery journal (`channels-host-v0.md`), as in
+  v0/v1/v2.
 - **No ingress TLS, source-IP allowlist, rate limiting, or multi-tenant
   hosting.** The listener binds `127.0.0.1`; exposing it is the operator's
   tunnel/proxy, and the one owner gate is the whole trust model. No

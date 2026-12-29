@@ -433,10 +433,14 @@ under "The adjustment: scale first, not ergonomics".
   keyword, and Teams uses the outgoing-webhook `Authorization: HMAC
   <base64>` HMAC-SHA256 header over the raw body plus an `<at>…</at>`
   mention and reply-keyword approval, posting Bot Framework connector
-  activities. Foreground only; ambient operator authority; no delivery
-  queue or backoff, outbound streaming, approval-card posting, slash
-  commands, attachments, Bot Framework JWT validation, or multi-tenant
-  hosting yet.
+  activities. Inbound delivery receipts are journaled durably
+  (`eve/channel-delivery-v0` in `<session-root>/channel-deliveries/`,
+  write-ahead before the turn is visible) so started and steered receipts
+  are at-most-once across a host restart within the journal's record cap
+  and budget. Foreground only; ambient operator authority; no outbound
+  delivery queue, spool, or backoff, no outbound streaming,
+  approval-card posting, slash commands, attachments, Bot Framework JWT
+  validation, or multi-tenant hosting yet.
 - Extensions mount v0 (`docs/design/extensions-v0.md`, Phase 3 parity
   slice): a project-local bundle `.wisp-chat/extensions/<name>/` with a
   required `extension.md` manifest mounts its `hooks/`, `skills/`,

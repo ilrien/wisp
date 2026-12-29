@@ -271,9 +271,10 @@ comment sender behind the same injected `HttpTransport`.
   the receiver's injected clock. Outside the window is `401`
   (`stale_event`). A handled event without a parseable `created_at` is
   acknowledged `200` and dropped (no delivery). There is no cross-restart
-  delivery journal; a redelivery with a new GUID and a fresh timestamp can
-  run again, and a redelivery of a started turn is deduplicated only in
-  process by receipt.
+  receiver delivery journal; a redelivery with a new GUID and a fresh
+  timestamp can run again. A delivery with the same receipt is
+  deduplicated across host restarts by the host's durable receipt journal
+  (`channels-host-v0.md`, § Durable delivery journal).
 - **Size bounds.** Same loopback reader as Telegram/Slack: 16 KiB head
   cap, 256 KiB body cap, `413 payload_too_large` for an oversized
   declared length, read/write timeout 5 seconds.
@@ -473,8 +474,11 @@ Adapters are configured by environment variable name, never by value:
   `message` and `callback_query` updates are mapped; edits, deletes,
   reactions, polls, and channel posts are ignored.
 - **No delivery queue, retry, backoff, or stream.** One reply per settled
-  turn; a send failure is logged and gone. No cross-restart exactly-once
-  for started turns (the receipt dedupe is in-process, as in v0).
+  turn; a send failure is logged and gone. Inbound receipts are durable in
+  the host's `eve/channel-delivery-v0` journal across restarts
+  (`channels-host-v0.md`), at-most-once within its cap and budget window;
+  there is no outbound queue or spool and no cross-restart exactly-once
+  past that window.
 - **No ingress TLS, source-IP allowlist, rate limiting, or multi-tenant
   hosting.** The listeners bind `127.0.0.1`; exposing them is the
   operator's tunnel/proxy, and the one owner gate is the whole trust

@@ -471,7 +471,13 @@ queues.
   the inbox round-trips through the existing `read_from` reader; a
   duplicate receipt returns the recorded state without a second append
   or spawn; a journaled `eve/chat-steer-v0` receipt is recognized after
-  a restart-like new host without touching the inbox; prompt, session
+  a restart-like new host without touching the inbox; a started turn's
+  `eve/channel-delivery-v0` record is already journaled when the turn
+  child spawns; a fresh host over the same session root returns the
+  recorded `Started` or `Steered` state for a redelivered receipt
+  without a second turn or inbox line; a journal write failure and an
+  unreadable journal fail closed without starting anything, and an
+  inbox failure returns `Err` without a second turn; prompt, session
   id, receipt, and conversation refusals write nothing; `decide` writes
   the exact `ui.inbox` answer line and round-trips through
   `read_ui_answers_from`; unknown, foreign-session, and `notify` qids
@@ -481,6 +487,12 @@ queues.
   GitHub repository-issue routes, Linear issue keys, Twilio from/to
   keys, and Teams conversation ids; Telegram, GitHub, Linear, Twilio, and
   Teams turns start sessions and queue their routes.
+- `crates/cli/src/channel_delivery.rs` (module tests) — record encode /
+  decode round-trips `started`/`steered`/`queued`, malformed records
+  (bad version, unknown or missing keys, bad state, foreign session,
+  bad receipt) are refused, the per-session record cap and oversized
+  receipt/foreign-session appends write nothing, and a missing journal
+  reads as empty.
 - `crates/cli/src/channel_http.rs` (module tests) — loopback std
   `TcpListener` checks for 2xx, non-2xx, `{"ok":false}`, malformed and
   oversized responses, a short injected deadline, a body over the

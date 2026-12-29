@@ -23,10 +23,10 @@ use corelib::ids::PluginId;
 use corelib::journal::ReplayItem;
 use corelib::quota::QuotaConfig;
 use corelib::segments::{replay_session_dir, AdmissionConfig, SegmentConfig};
-use corelib::{BranchId, EventKind, SessionId};
+use corelib::{BranchId, EventEnvelope, EventKind, SchemaVersion, SessionId};
 use looplib::{
     AgentLoop, ExecutorCtx, LoopConfig, Provider, ProviderEvent, RunOutcome, RunReport, ToolError,
-    ToolExecutor,
+    ToolExecutor, TurnMarker, TurnOutcome,
 };
 use pluginapi::approval::{ApprovalPolicy, ParamSchema, PolicyRule, ToolCatalog, ToolDescriptor};
 use pluginapi::registry::{Activator, Contribution, ContributionKind, Disposable, Registry};
@@ -95,6 +95,32 @@ pub enum ExpectEvent {
         failed: u32,
         denied: u32,
     },
+}
+
+impl core::fmt::Display for ExpectEvent {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TextHash(hash) => write!(f, "text_hash:{hash:016x}"),
+            Self::Admit(name) => write!(f, "admit:{name}"),
+            Self::Output { call, hash } => {
+                write!(f, "output:call={call}:hash={hash:016x}")
+            }
+            Self::Settled { call, discriminant } => {
+                write!(f, "settled:call={call}:discriminant={discriminant}")
+            }
+            Self::Turn => write!(f, "turn"),
+            Self::Outcome(tag) => write!(f, "outcome:{tag}"),
+            Self::Counts {
+                turns,
+                settled,
+                failed,
+                denied,
+            } => write!(
+                f,
+                "counts:turns={turns}:settled={settled}:failed={failed}:denied={denied}"
+            ),
+        }
+    }
 }
 
 /// A recorded fixture: who produced it, what they sent, what the
@@ -485,6 +511,134 @@ fn outcome_tag(outcome: Option<RunOutcome>) -> u8 {
     }
 }
 
+/// One normalized observable plus where it came from: the journal
+/// sequence of the source frame (`None` for the derived tail) and the
+/// frame tag (`message`, `call_admitted`, `call_settled`, `turn`, or
+/// the derived `outcome`/`counts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracedEvent {
+    pub event: ExpectEvent,
+    pub sequence: Option<u64>,
+    pub frame: &'static str,
+}
+
+/// Builds the traced projection of a journal's frames in journal order,
+/// with call ids normalized by first appearance. Both the fixture
+/// observation and the replay-diff recorded side call this one
+/// normalization — there is no second one.
+fn project_session(dir: &Path, session: &SessionId) -> Result<Vec<TracedEvent>, EvalError> {
+    let mut out = Vec::new();
+    let mut calls: HashMap<String, u32> = HashMap::new();
+    let visit_result = replay_session_dir(dir, session, |item| {
+        let ReplayItem::Record(record) = item else {
+            return true;
+        };
+        project_record(record.event(), &mut calls, &mut out);
+        true
+    });
+    if let Err(e) = visit_result {
+        return Err(EvalError::Harness(format!("replay: {e}")));
+    }
+    Ok(out)
+}
+
+fn project_record(
+    event: &corelib::EventEnvelope,
+    calls: &mut HashMap<String, u32>,
+    out: &mut Vec<TracedEvent>,
+) {
+    let intern = |raw: &str, calls: &mut HashMap<String, u32>| -> u32 {
+        let next = calls.len() as u32;
+        *calls.entry(raw.to_string()).or_insert(next)
+    };
+    let sequence = Some(event.sequence.get());
+    match event.kind {
+        EventKind::Message if event.call.is_none() => out.push(TracedEvent {
+            event: ExpectEvent::TextHash(fnv(&event.payload)),
+            sequence,
+            frame: "message",
+        }),
+        EventKind::CallAdmitted => {
+            let payload = String::from_utf8_lossy(&event.payload);
+            // The first line is the tool name; the arguments ride
+            // after it, and the verdict is about the name.
+            let name = payload.lines().next().unwrap_or("");
+            let name = name.strip_prefix("tool=").unwrap_or(name).to_string();
+            out.push(TracedEvent {
+                event: ExpectEvent::Admit(name),
+                sequence,
+                frame: "call_admitted",
+            });
+        }
+        EventKind::Message => {
+            if let Some(call) = &event.call {
+                let index = intern(call.as_str(), calls);
+                out.push(TracedEvent {
+                    event: ExpectEvent::Output {
+                        call: index,
+                        hash: fnv(&event.payload),
+                    },
+                    sequence,
+                    frame: "message(call)",
+                });
+            }
+        }
+        EventKind::CallSettled => {
+            if let Some(call) = &event.call {
+                let index = intern(call.as_str(), calls);
+                let discriminant = event.payload.get(1).copied().unwrap_or(0xff);
+                out.push(TracedEvent {
+                    event: ExpectEvent::Settled {
+                        call: index,
+                        discriminant,
+                    },
+                    sequence,
+                    frame: "call_settled",
+                });
+            }
+        }
+        EventKind::Custom => {
+            if event
+                .payload
+                .starts_with(looplib::TURN_MARKER_SCHEMA.as_bytes())
+            {
+                out.push(TracedEvent {
+                    event: ExpectEvent::Turn,
+                    sequence,
+                    frame: "turn",
+                });
+            }
+        }
+        EventKind::Usage => {}
+    }
+}
+
+/// Builds the observed traced sequence: journal frames in order, then
+/// the terminal outcome + counts tail.
+fn observe_traced(
+    dir: &Path,
+    session: &SessionId,
+    report: &RunReport,
+) -> Result<Vec<TracedEvent>, EvalError> {
+    let mut observed = project_session(dir, session)?;
+    observed.push(TracedEvent {
+        event: ExpectEvent::Outcome(outcome_tag(report.outcome)),
+        sequence: None,
+        frame: "outcome",
+    });
+    observed.push(TracedEvent {
+        event: ExpectEvent::Counts {
+            turns: report.turns_completed,
+            settled: report.calls_settled,
+            failed: report.calls_failed,
+            denied: report.calls_denied,
+        },
+        sequence: None,
+        frame: "counts",
+    });
+    Ok(observed)
+}
+
 /// Builds the observed sequence: journal frames in order (call ids
 /// normalized by first appearance), then terminal outcome + counts.
 fn observe(
@@ -492,75 +646,10 @@ fn observe(
     session: &SessionId,
     report: &RunReport,
 ) -> Result<Vec<ExpectEvent>, EvalError> {
-    let mut observed = Vec::new();
-    let mut calls: HashMap<String, u32> = HashMap::new();
-    let intern = |raw: &str, calls: &mut HashMap<String, u32>| -> u32 {
-        let next = calls.len() as u32;
-        *calls.entry(raw.to_string()).or_insert(next)
-    };
-    let mut failure: Option<EvalError> = None;
-    let visit_result = replay_session_dir(dir, session, |item| {
-        let ReplayItem::Record(record) = item else {
-            return true;
-        };
-        let event = record.event();
-        match event.kind {
-            EventKind::Message if event.call.is_none() => {
-                observed.push(ExpectEvent::TextHash(fnv(&event.payload)));
-            }
-            EventKind::CallAdmitted => {
-                let payload = String::from_utf8_lossy(&event.payload);
-                // The first line is the tool name; the arguments ride
-                // after it, and the verdict is about the name.
-                let name = payload.lines().next().unwrap_or("");
-                let name = name.strip_prefix("tool=").unwrap_or(name).to_string();
-                observed.push(ExpectEvent::Admit(name));
-            }
-            EventKind::Message => {
-                if let Some(call) = &event.call {
-                    let index = intern(call.as_str(), &mut calls);
-                    observed.push(ExpectEvent::Output {
-                        call: index,
-                        hash: fnv(&event.payload),
-                    });
-                }
-            }
-            EventKind::CallSettled => {
-                if let Some(call) = &event.call {
-                    let index = intern(call.as_str(), &mut calls);
-                    let discriminant = event.payload.get(1).copied().unwrap_or(0xff);
-                    observed.push(ExpectEvent::Settled {
-                        call: index,
-                        discriminant,
-                    });
-                }
-            }
-            EventKind::Custom => {
-                if event
-                    .payload
-                    .starts_with(looplib::TURN_MARKER_SCHEMA.as_bytes())
-                {
-                    observed.push(ExpectEvent::Turn);
-                }
-            }
-            EventKind::Usage => {}
-        }
-        true
-    });
-    if let Err(e) = visit_result {
-        failure = Some(EvalError::Harness(format!("replay: {e}")));
-    }
-    if let Some(e) = failure {
-        return Err(e);
-    }
-    observed.push(ExpectEvent::Outcome(outcome_tag(report.outcome)));
-    observed.push(ExpectEvent::Counts {
-        turns: report.turns_completed,
-        settled: report.calls_settled,
-        failed: report.calls_failed,
-        denied: report.calls_denied,
-    });
-    Ok(observed)
+    Ok(observe_traced(dir, session, report)?
+        .into_iter()
+        .map(|traced| traced.event)
+        .collect())
 }
 
 /// Per-fixture verdict: match, first divergence, or harness failure.
@@ -620,16 +709,20 @@ fn session_catalog(tools: &[String]) -> Result<ToolCatalog, String> {
     ToolCatalog::build(&registry, descriptors).map_err(|e| format!("catalog: {e}"))
 }
 
-/// Runs one script through a real loop in `dir` and returns the
-/// observed sequence plus the run report. Shared core of record
-/// and replay; failures are harness errors, never verdicts.
-fn execute(
-    dir: &Path,
-    catalog_tools: &[String],
-    script: &[ScriptEvent],
-) -> Result<(Vec<ExpectEvent>, RunReport), String> {
-    let catalog = session_catalog(catalog_tools)?;
-    let events: VecDeque<ProviderEvent> = script
+/// Loop bounds the fixture layer has always used.
+const FIXTURE_MAX_TURNS: u32 = 16;
+const FIXTURE_MAX_TURN_BYTES: u32 = 1 << 20;
+const FIXTURE_MAX_OUTPUT_BYTES: u64 = 1 << 16;
+const FIXTURE_BUDGET_BYTES: u64 = 1 << 20;
+
+/// Loop bounds the replay-diff layer uses: the session-host admission
+/// bound and a budget that fits a recorded session's journal.
+const DIFF_MAX_TURN_BYTES: u32 = 16 << 20;
+const DIFF_MAX_OUTPUT_BYTES: u64 = 256 * 1024;
+const DIFF_BUDGET_BYTES: u64 = 1 << 26;
+
+fn script_to_events(script: &[ScriptEvent]) -> VecDeque<ProviderEvent> {
+    script
         .iter()
         .map(|event| match event {
             ScriptEvent::Text(bytes) => ProviderEvent::TextChunk(bytes.clone()),
@@ -641,7 +734,24 @@ fn execute(
             ScriptEvent::TurnEnd => ProviderEvent::TurnEnd,
             ScriptEvent::RunEnd => ProviderEvent::RunEnd,
         })
-        .collect();
+        .collect()
+}
+
+/// Runs one provider stream through a real loop in `dir` and returns
+/// the traced observed sequence plus the run report. Shared core of
+/// fixture record/replay and replay-diff; failures are harness
+/// errors, never verdicts.
+fn execute_events<E: ToolExecutor>(
+    dir: &Path,
+    catalog_tools: &[String],
+    events: VecDeque<ProviderEvent>,
+    executor: E,
+    max_turns: u32,
+    max_turn_bytes: u32,
+    max_output_bytes: u64,
+    budget_bytes: u64,
+) -> Result<(Vec<TracedEvent>, RunReport), String> {
+    let catalog = session_catalog(catalog_tools)?;
     let root = dir.join("session");
     std::fs::create_dir_all(&root).map_err(|e| format!("root: {e}"))?;
     let session = SessionId::new("eval").map_err(|e| format!("session id: {e:?}"))?;
@@ -653,26 +763,46 @@ fn execute(
         SegmentConfig {
             max_segment_bytes: 1 << 20,
         },
-        QuotaConfig {
-            budget_bytes: 1 << 20,
-        },
+        QuotaConfig { budget_bytes },
         catalog,
         ApprovalPolicy::new(PolicyRule::Allow),
         LoopConfig {
-            max_turns: 16,
-            max_turn_bytes: 1 << 20,
-            admission: AdmissionConfig {
-                max_output_bytes: 1 << 16,
-            },
+            max_turns,
+            max_turn_bytes,
+            admission: AdmissionConfig { max_output_bytes },
         },
-        EchoExecutor,
+        executor,
         ScriptedProvider { events },
     )
     .map_err(|e| format!("open: {e}"))?;
     let report = agent_loop.run(0).map_err(|e| format!("run: {e}"))?;
-    let observed =
-        observe(&root.join("segments"), &session, &report).map_err(|e| format!("observe: {e}"))?;
+    let observed = observe_traced(&root.join("segments"), &session, &report)
+        .map_err(|e| format!("observe: {e}"))?;
     Ok((observed, report))
+}
+
+/// Runs one script through a real loop in `dir` and returns the
+/// observed sequence plus the run report. Shared core of record
+/// and replay; failures are harness errors, never verdicts.
+fn execute(
+    dir: &Path,
+    catalog_tools: &[String],
+    script: &[ScriptEvent],
+) -> Result<(Vec<ExpectEvent>, RunReport), String> {
+    let (traced, report) = execute_events(
+        dir,
+        catalog_tools,
+        script_to_events(script),
+        EchoExecutor,
+        FIXTURE_MAX_TURNS,
+        FIXTURE_MAX_TURN_BYTES,
+        FIXTURE_MAX_OUTPUT_BYTES,
+        FIXTURE_BUDGET_BYTES,
+    )?;
+    Ok((
+        traced.into_iter().map(|traced| traced.event).collect(),
+        report,
+    ))
 }
 
 /// Records a fixture: runs `script` once and captures the observed
@@ -753,4 +883,493 @@ pub fn run_suite(dir: &Path, fixtures: &[Fixture]) -> Result<EvalReport, EvalErr
         results.push((name, verdict));
     }
     Ok(EvalReport { results })
+}
+
+/// Replay-diff normalization version: bumped whenever the meaning of a
+/// normalized element changes (`docs/design/replay-diff-evals-v0.md`).
+pub const REPLAY_DIFF_NORMALIZATION: u16 = 1;
+/// Schema tag of the replay-diff JSON report.
+pub const REPLAY_DIFF_SCHEMA: &str = "eve/replay-diff-v0";
+/// Most divergences listed in one report; all are counted.
+pub const MAX_LISTED_DIVERGENCES: usize = 16;
+
+/// Why a replay-diff could not complete. Every variant exits 2 at the
+/// CLI, never a divergence verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffError {
+    BadSession(String),
+    Journal(String),
+    IncompatibleNormalization { got: String },
+    NoTurns,
+    MissingTurn { turn: u32 },
+    Harness(String),
+}
+
+impl core::fmt::Display for DiffError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BadSession(detail) => write!(f, "invalid session id: {detail}"),
+            Self::Journal(detail) => write!(f, "journal unreadable: {detail}"),
+            Self::IncompatibleNormalization { got } => write!(
+                f,
+                "recorded schema {got} is not comparable under normalization v{REPLAY_DIFF_NORMALIZATION}"
+            ),
+            Self::NoTurns => write!(f, "session has no turn markers to diff"),
+            Self::MissingTurn { turn } => write!(f, "session has no turn {turn}"),
+            Self::Harness(detail) => write!(f, "replay harness: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for DiffError {}
+
+/// One positional divergence between the recorded and replayed
+/// projections; a `None` side means that sequence ended early.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    pub at: usize,
+    pub expected: Option<TracedEvent>,
+    pub observed: Option<TracedEvent>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffVerdict {
+    Identical,
+    Diverged,
+}
+
+/// Outcome of one replay-diff eval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffReport {
+    pub session: String,
+    pub turn: Option<u32>,
+    pub normalization: u16,
+    pub recorded_schema: String,
+    pub expected_events: usize,
+    pub observed_events: usize,
+    pub divergence_count: usize,
+    pub divergences: Vec<Divergence>,
+    pub verdict: DiffVerdict,
+}
+
+impl DiffReport {
+    pub fn identical(&self) -> bool {
+        self.verdict == DiffVerdict::Identical
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct RecordedOutcome {
+    output: Option<Vec<u8>>,
+    discriminant: Option<u8>,
+}
+
+/// Answers a replayed call from the recorded session's own journal: the
+/// recorded output bytes and settlement outcome, never re-executing the
+/// tool.
+#[derive(Debug)]
+struct ReplayExecutor {
+    outcomes: HashMap<String, RecordedOutcome>,
+}
+
+impl ToolExecutor for ReplayExecutor {
+    fn execute(
+        &mut self,
+        ctx: &ExecutorCtx,
+        _name: &str,
+        _args: &[u8],
+    ) -> Result<Vec<u8>, ToolError> {
+        let Some(call) = ctx.call() else {
+            return Err(ToolError::Failed(b"replay: no call id".to_vec()));
+        };
+        let Some(outcome) = self.outcomes.get(call.as_str()).cloned() else {
+            return Err(ToolError::Failed(b"replay: no recorded outcome".to_vec()));
+        };
+        match outcome.discriminant {
+            Some(1) => match outcome.output {
+                Some(output) => Err(ToolError::FailedWithOutput {
+                    reason: b"recorded failure".to_vec(),
+                    output,
+                }),
+                None => Err(ToolError::Failed(b"recorded failure".to_vec())),
+            },
+            _ => Ok(outcome.output.unwrap_or_default()),
+        }
+    }
+}
+
+fn read_journal(dir: &Path, session: &SessionId) -> Result<Vec<EventEnvelope>, DiffError> {
+    let mut frames = Vec::new();
+    replay_session_dir(dir, session, |item| {
+        if let ReplayItem::Record(record) = item {
+            frames.push(record.event().clone());
+        }
+        true
+    })
+    .map_err(|error| DiffError::Journal(error.to_string()))?;
+    Ok(frames)
+}
+
+fn marker_of(frame: &EventEnvelope) -> Option<TurnMarker> {
+    if frame.kind != EventKind::Custom {
+        return None;
+    }
+    TurnMarker::parse(&frame.payload, frame.sequence)
+}
+
+fn recorded_outcome_tag(outcome: TurnOutcome) -> u8 {
+    match outcome {
+        TurnOutcome::Completed => 1,
+        TurnOutcome::Cancelled => 2,
+        TurnOutcome::OutputBound => 3,
+        TurnOutcome::QuotaHalted => 4,
+        TurnOutcome::Failed => 5,
+    }
+}
+
+/// Replays one recorded session (or one of its turns) through the
+/// current loop and diffs the normalized projection against the one the
+/// journal recorded. The loop runs in `scratch` (which must be fresh).
+pub fn replay_diff(
+    scratch: &Path,
+    segments_dir: &Path,
+    session: &str,
+    turn: Option<u32>,
+) -> Result<DiffReport, DiffError> {
+    let session_id =
+        SessionId::new(session).map_err(|error| DiffError::BadSession(format!("{error:?}")))?;
+    let frames = read_journal(segments_dir, &session_id)?;
+    let Some(first) = frames.first() else {
+        return Err(DiffError::NoTurns);
+    };
+    if let Some(bad) = frames
+        .iter()
+        .find(|frame| !SchemaVersion::V1.accepts(frame.schema))
+    {
+        return Err(DiffError::IncompatibleNormalization {
+            got: bad.schema.to_string(),
+        });
+    }
+    let recorded_schema = first.schema.to_string();
+    let markers: Vec<(usize, TurnMarker)> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(index, frame)| marker_of(frame).map(|marker| (index, marker)))
+        .collect();
+    let (start, end) = match turn {
+        None => {
+            if markers.is_empty() {
+                return Err(DiffError::NoTurns);
+            }
+            (0, frames.len())
+        }
+        Some(n) => {
+            let position = markers
+                .iter()
+                .position(|(_, marker)| marker.turn == n)
+                .ok_or(DiffError::MissingTurn { turn: n })?;
+            let start = if position == 0 {
+                0
+            } else {
+                markers[position - 1].0 + 1
+            };
+            (start, markers[position].0 + 1)
+        }
+    };
+    let slice = &frames[start..end];
+    let slice_markers: Vec<(usize, TurnMarker)> = slice
+        .iter()
+        .enumerate()
+        .filter_map(|(index, frame)| marker_of(frame).map(|marker| (index, marker)))
+        .collect();
+    let Some((last_marker_index, final_marker)) = slice_markers.last().cloned() else {
+        return Err(DiffError::NoTurns);
+    };
+
+    // Recorded projection: the shared record normalization plus the tail
+    // the live RunReport would have carried.
+    let mut expected = Vec::new();
+    let mut calls: HashMap<String, u32> = HashMap::new();
+    for frame in slice {
+        project_record(frame, &mut calls, &mut expected);
+    }
+    let mut settled_count = 0u32;
+    let mut failed_count = 0u32;
+    for frame in slice {
+        if frame.kind == EventKind::CallSettled {
+            match frame.payload.get(1).copied().unwrap_or(0xff) {
+                0 => settled_count += 1,
+                1 => failed_count += 1,
+                _ => {}
+            }
+        }
+    }
+    expected.push(TracedEvent {
+        event: ExpectEvent::Outcome(recorded_outcome_tag(final_marker.outcome)),
+        sequence: None,
+        frame: "outcome",
+    });
+    expected.push(TracedEvent {
+        event: ExpectEvent::Counts {
+            turns: slice_markers.len() as u32,
+            settled: settled_count,
+            failed: failed_count,
+            denied: 0,
+        },
+        sequence: None,
+        frame: "counts",
+    });
+
+    // Reconstructed provider stream, catalog, and recorded tool results.
+    let mut events: VecDeque<ProviderEvent> = VecDeque::new();
+    let mut catalog: Vec<String> = Vec::new();
+    let mut outcomes: HashMap<String, RecordedOutcome> = HashMap::new();
+    for (index, frame) in slice.iter().enumerate() {
+        match frame.kind {
+            EventKind::Message if frame.call.is_none() => {
+                events.push_back(ProviderEvent::TextChunk(frame.payload.clone()));
+            }
+            EventKind::CallAdmitted => {
+                let payload = String::from_utf8_lossy(&frame.payload);
+                let mut lines = payload.splitn(2, '\n');
+                let first_line = lines.next().unwrap_or("");
+                let name = first_line
+                    .strip_prefix("tool=")
+                    .unwrap_or(first_line)
+                    .to_string();
+                let args = lines.next().unwrap_or("").as_bytes().to_vec();
+                if !catalog.contains(&name) {
+                    catalog.push(name.clone());
+                }
+                if let Some(call) = &frame.call {
+                    outcomes.entry(call.as_str().to_string()).or_default();
+                }
+                let id = frame
+                    .call
+                    .as_ref()
+                    .map(|call| call.as_str().to_string())
+                    .unwrap_or_default();
+                events.push_back(ProviderEvent::ToolCall { id, name, args });
+            }
+            EventKind::Message => {
+                if let Some(call) = &frame.call {
+                    outcomes
+                        .entry(call.as_str().to_string())
+                        .or_default()
+                        .output = Some(frame.payload.clone());
+                }
+            }
+            EventKind::CallSettled => {
+                if let Some(call) = &frame.call {
+                    outcomes
+                        .entry(call.as_str().to_string())
+                        .or_default()
+                        .discriminant = Some(frame.payload.get(1).copied().unwrap_or(0xff));
+                }
+            }
+            EventKind::Custom => {
+                if let Some(marker) = marker_of(frame) {
+                    if index == last_marker_index && marker.outcome == TurnOutcome::Failed {
+                        events.push_back(ProviderEvent::TurnFailed(String::new()));
+                    } else {
+                        events.push_back(ProviderEvent::TurnEnd);
+                    }
+                }
+            }
+            EventKind::Usage => {}
+        }
+    }
+    if !matches!(events.back(), Some(ProviderEvent::TurnFailed(_))) {
+        events.push_back(ProviderEvent::RunEnd);
+    }
+
+    let max_turns = u32::try_from(slice_markers.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(1)
+        .max(1);
+    let (observed, _report) = execute_events(
+        scratch,
+        &catalog,
+        events,
+        ReplayExecutor { outcomes },
+        max_turns,
+        DIFF_MAX_TURN_BYTES,
+        DIFF_MAX_OUTPUT_BYTES,
+        DIFF_BUDGET_BYTES,
+    )
+    .map_err(DiffError::Harness)?;
+
+    let width = expected.len().max(observed.len());
+    let mut divergence_count = 0usize;
+    let mut divergences = Vec::new();
+    for at in 0..width {
+        let left = expected.get(at);
+        let right = observed.get(at);
+        let same = matches!((left, right), (Some(a), Some(b)) if a.event == b.event);
+        if !same {
+            divergence_count += 1;
+            if divergences.len() < MAX_LISTED_DIVERGENCES {
+                divergences.push(Divergence {
+                    at,
+                    expected: left.cloned(),
+                    observed: right.cloned(),
+                });
+            }
+        }
+    }
+    Ok(DiffReport {
+        session: session.to_string(),
+        turn,
+        normalization: REPLAY_DIFF_NORMALIZATION,
+        recorded_schema,
+        expected_events: expected.len(),
+        observed_events: observed.len(),
+        divergence_count,
+        divergences,
+        verdict: if divergence_count == 0 {
+            DiffVerdict::Identical
+        } else {
+            DiffVerdict::Diverged
+        },
+    })
+}
+
+fn describe_side(side: Option<&TracedEvent>) -> String {
+    match side {
+        None => "none".to_string(),
+        Some(traced) => match traced.sequence {
+            Some(sequence) => format!("{} ({} @ sequence {sequence})", traced.event, traced.frame),
+            None => format!("{} ({}, derived tail)", traced.event, traced.frame),
+        },
+    }
+}
+
+/// Text rendering for `wisp eval diff`.
+pub fn render_diff_text(report: &DiffReport) -> String {
+    let turn = report
+        .turn
+        .map_or_else(|| "-".to_string(), |n| n.to_string());
+    if report.identical() {
+        return format!(
+            "MATCH session={} turn={turn} normalization={} recorded_schema={} events={}",
+            report.session, report.normalization, report.recorded_schema, report.expected_events
+        );
+    }
+    let mut out = format!(
+        "MISMATCH session={} turn={turn} normalization={} recorded_schema={} \
+         expected_events={} observed_events={} divergences={}",
+        report.session,
+        report.normalization,
+        report.recorded_schema,
+        report.expected_events,
+        report.observed_events,
+        report.divergence_count
+    );
+    for divergence in &report.divergences {
+        out.push_str(&format!(
+            "\nat {}: expected {} observed {}",
+            divergence.at,
+            describe_side(divergence.expected.as_ref()),
+            describe_side(divergence.observed.as_ref())
+        ));
+    }
+    if report.divergence_count > report.divergences.len() {
+        out.push_str(&format!(
+            "\n…{} more divergences not listed",
+            report.divergence_count - report.divergences.len()
+        ));
+    }
+    out
+}
+
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn traced_json(traced: &TracedEvent) -> String {
+    let fields = match &traced.event {
+        ExpectEvent::TextHash(hash) => format!("\"kind\":\"text_hash\",\"hash\":\"{hash}\""),
+        ExpectEvent::Admit(name) => {
+            format!("\"kind\":\"admit\",\"tool\":\"{}\"", json_escape(name))
+        }
+        ExpectEvent::Output { call, hash } => {
+            format!("\"kind\":\"output\",\"call\":{call},\"hash\":\"{hash}\"")
+        }
+        ExpectEvent::Settled { call, discriminant } => format!(
+            "\"kind\":\"settled\",\"call\":{call},\"discriminant\":{discriminant}"
+        ),
+        ExpectEvent::Turn => "\"kind\":\"turn\"".to_string(),
+        ExpectEvent::Outcome(tag) => format!("\"kind\":\"outcome\",\"tag\":{tag}"),
+        ExpectEvent::Counts {
+            turns,
+            settled,
+            failed,
+            denied,
+        } => format!(
+            "\"kind\":\"counts\",\"turns\":{turns},\"settled\":{settled},\"failed\":{failed},\"denied\":{denied}"
+        ),
+    };
+    let sequence = match traced.sequence {
+        Some(sequence) => sequence.to_string(),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{{fields},\"frame\":\"{}\",\"sequence\":{sequence}}}",
+        traced.frame
+    )
+}
+
+/// JSON rendering for `wisp eval diff --json`.
+pub fn render_diff_json(report: &DiffReport) -> String {
+    let turn = match report.turn {
+        Some(n) => n.to_string(),
+        None => "null".to_string(),
+    };
+    let verdict = match report.verdict {
+        DiffVerdict::Identical => "identical",
+        DiffVerdict::Diverged => "diverged",
+    };
+    let divergences: Vec<String> = report
+        .divergences
+        .iter()
+        .map(|divergence| {
+            let expected = divergence
+                .expected
+                .as_ref()
+                .map_or_else(|| "null".to_string(), traced_json);
+            let observed = divergence
+                .observed
+                .as_ref()
+                .map_or_else(|| "null".to_string(), traced_json);
+            format!(
+                "{{\"at\":{},\"expected\":{expected},\"observed\":{observed}}}",
+                divergence.at
+            )
+        })
+        .collect();
+    format!(
+        "{{\"schema\":\"{REPLAY_DIFF_SCHEMA}\",\"session\":\"{}\",\"turn\":{turn},\
+         \"normalization\":{},\"recorded_schema\":\"{}\",\"verdict\":\"{verdict}\",\
+         \"expected_events\":{},\"observed_events\":{},\"divergence_count\":{},\
+         \"divergences\":[{}]}}",
+        json_escape(&report.session),
+        report.normalization,
+        json_escape(&report.recorded_schema),
+        report.expected_events,
+        report.observed_events,
+        report.divergence_count,
+        divergences.join(",")
+    )
 }

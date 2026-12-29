@@ -1873,79 +1873,79 @@ fn stubs_route_installs_projects_and_refuses_invalid_sets() {
     let after_end = expect_status(&api(&serve, "GET", "/eve/v1/session/chat/stubs", None), 200);
     assert_eq!(str_field(&after_end, "sessionId"), Some("chat"));
     assert!(matches!(after_end.get("stubs"), Some(JVal::Arr(items)) if items.is_empty()));
+}
 
-    #[test]
-    fn remote_agent_calls_a_real_serve_demo_instance_end_to_end() {
-        let scratch = Scratch::new("remote-e2e");
-        let dir = scratch.path();
-        let remote_proj = dir.join("remote-proj");
-        std::fs::create_dir_all(&remote_proj).unwrap();
-        let remote = start_serve(
-            dir,
-            &remote_proj,
-            &dir.join("remote-creds.env"),
-            &dir.join("remote-state"),
-            true,
-        );
-        let mock = start_mock(vec![
-            MockTurn::ToolCall {
-                name: "weather__remote".to_string(),
-                args: "{\"message\":\"hello remote\"}".to_string(),
-            },
-            MockTurn::Text("REMOTE-ANSWER-ACCEPTED".to_string()),
-        ]);
-        let creds = dir.join("credentials.env");
-        write_creds(&creds, &mock.base_url);
-        let local_proj = dir.join("local-proj");
-        let agents_dir = local_proj.join(".wisp-chat").join("agents");
-        std::fs::create_dir_all(&agents_dir).unwrap();
-        std::fs::write(
-            agents_dir.join("weather.md"),
-            format!(
-                "# weather\n> @remote: {{\"url\":\"http://{}\",\"description\":\"Answers weather questions.\",\"auth_env\":\"WISP_TEST_REMOTE_E2E_TOKEN\",\"timeout_ms\":15000}}\n",
-                remote.addr
-            ),
-        )
-        .expect("remote agent declaration writes");
-        let state = dir.join("web-state");
-        let session_root = dir.join("local-session");
-        let mut cmd = isolated_cmd(dir, &creds, &state);
-        cmd.current_dir(&local_proj);
-        cmd.env("WISP_TEST_REMOTE_E2E_TOKEN", &remote.token);
-        cmd.args([
-            "exec",
-            "--format",
-            "final-json",
-            "--session-root",
-            session_root.to_str().expect("utf-8 session root"),
-            "--",
-            "ask the remote weather agent",
-        ]);
-        let output = cmd.output().expect("wisp exec runs");
-        assert!(
-            output.status.success(),
-            "exec failed: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let result = parse_json(stdout.trim().as_bytes()).expect("exec final-json");
-        assert_eq!(
-            str_field(&result, "outcome"),
-            Some("completed"),
-            "{result:?}"
-        );
-        assert_eq!(
-            str_field(&result, "reply"),
-            Some("REMOTE-ANSWER-ACCEPTED"),
-            "{result:?}"
-        );
-        let requests = mock.wait_requests(2);
-        assert!(
-            requests
-                .iter()
-                .any(|request| request.contains("demo: echo: hello remote")),
-            "the remote tool result reached the parent model: {requests:?}"
-        );
-    }
+#[test]
+fn remote_agent_calls_a_real_serve_demo_instance_end_to_end() {
+    let scratch = Scratch::new("remote-e2e");
+    let dir = scratch.path();
+    let remote_proj = dir.join("remote-proj");
+    std::fs::create_dir_all(&remote_proj).unwrap();
+    let remote = start_serve(
+        dir,
+        &remote_proj,
+        &dir.join("remote-creds.env"),
+        &dir.join("remote-state"),
+        true,
+    );
+    let mock = start_mock(vec![
+        MockTurn::ToolCall {
+            name: "weather__remote".to_string(),
+            args: "{\"message\":\"hello remote\"}".to_string(),
+        },
+        MockTurn::Text("REMOTE-ANSWER-ACCEPTED".to_string()),
+    ]);
+    let creds = dir.join("credentials.env");
+    write_creds(&creds, &mock.base_url);
+    let local_proj = dir.join("local-proj");
+    let agents_dir = local_proj.join(".wisp-chat").join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("weather.md"),
+        format!(
+            "# weather\n> @remote: {{\"url\":\"http://{}\",\"description\":\"Answers weather questions.\",\"auth_env\":\"WISP_TEST_REMOTE_E2E_TOKEN\",\"timeout_ms\":15000}}\n",
+            remote.addr
+        ),
+    )
+    .expect("remote agent declaration writes");
+    let state = dir.join("web-state");
+    let session_root = dir.join("local-session");
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.current_dir(&local_proj);
+    cmd.env("WISP_TEST_REMOTE_E2E_TOKEN", &remote.token);
+    cmd.args([
+        "exec",
+        "--format",
+        "final-json",
+        "--session-root",
+        session_root.to_str().expect("utf-8 session root"),
+        "--",
+        "ask the remote weather agent",
+    ]);
+    let output = cmd.output().expect("wisp exec runs");
+    assert!(
+        output.status.success(),
+        "exec failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let result = parse_json(stdout.trim().as_bytes()).expect("exec final-json");
+    assert_eq!(
+        str_field(&result, "outcome"),
+        Some("completed"),
+        "{result:?}"
+    );
+    assert_eq!(
+        str_field(&result, "reply"),
+        Some("REMOTE-ANSWER-ACCEPTED"),
+        "{result:?}"
+    );
+    let requests = mock.wait_requests(2);
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("demo: echo: hello remote")),
+        "the remote tool result reached the parent model: {requests:?}"
+    );
 }

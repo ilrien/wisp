@@ -44,6 +44,8 @@ pub const BUILTIN_WEB_FETCH: &str = "web_fetch";
 pub const BUILTIN_WEB_SEARCH: &str = "web_search";
 /// The opt-in `schedule` tool (dynamic creator-owned schedules).
 pub const BUILTIN_SCHEDULE: &str = "schedule";
+/// The opt-in `agent` tool (delegation to a declared subagent specialist).
+pub const BUILTIN_AGENT: &str = "agent";
 
 /// Resolves the project config file: explicit env override, else
 /// `<cwd>/.wisp/config`. The project layer is checked into repos
@@ -1212,18 +1214,20 @@ impl Config {
                 && name != crate::BUILTIN_WEB_FETCH
                 && name != crate::BUILTIN_WEB_SEARCH
                 && name != crate::BUILTIN_SCHEDULE
+                && name != crate::BUILTIN_AGENT
             {
                 return Err(ConfigError::InvalidValue {
                     path,
                     key: "tools.builtins".to_string(),
                     line: if *line == 0 { None } else { Some(*line) },
                     reason: format!(
-                        "unknown optional built-in `{name}` (available: {}, {}, {}, {}, {})",
+                        "unknown optional built-in `{name}` (available: {}, {}, {}, {}, {}, {})",
                         crate::BUILTIN_DIAGNOSTICS,
                         crate::BUILTIN_ASK_QUESTION,
                         crate::BUILTIN_WEB_FETCH,
                         crate::BUILTIN_WEB_SEARCH,
-                        crate::BUILTIN_SCHEDULE
+                        crate::BUILTIN_SCHEDULE,
+                        crate::BUILTIN_AGENT
                     ),
                 });
             }

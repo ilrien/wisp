@@ -533,6 +533,24 @@ under "The adjustment: scale first, not ergonomics".
   OAuth or per-caller auth, redirects, streaming, cookie parameters, and
   response type mapping; operator-configured endpoints skip the public-only
   SSRF guard and keep the session's ambient user authority.
+- Declared subagent specialists + delegation tool
+  (`docs/design/subagent-specialists-v0.md`, P2.12 parity slice): an
+  agent asset can declare `> @specialist: {...}` with a required
+  one-line `description`, optional `<provider>/<model>`, exact `tools`
+  allowlist, `skills` allowlist, and instructions body; duplicate
+  names, unknown fields, bad models, and conflicting headers stay
+  listed with a reason and are never callable. The optional built-in
+  `tools.builtins = agent` exposes `tool/agent` through the ordinary
+  catalog, approval, hook, and journal path; a call delegates one task
+  to a specialist through the existing journaled handoff coordinator
+  and supervised fan-out path (`wisp worker --agent <name>`), spawning
+  a fresh child session whose advertised tools are exactly its own
+  allowlist and whose parent journal has one spawn request and exactly
+  one terminal. Not shipped: per-specialist sandbox, connections,
+  hooks, extensions, channels, `taskId` resume, deferred/`tool: false`
+  visibility, or a root-copy `agent` tool. Delegation is not an
+  approval boundary: the child runs under the operator's ambient
+  authority and its own policy path.
 - Remote agents v0 (`docs/design/remote-agents-v0.md`, Phase 2 parity
   slice): header-only `.wisp-chat/agents/<name>.md` declarations carry one
   `> @remote: {...}` JSON object (`url` and `description` required, optional

@@ -91,6 +91,7 @@ pub(crate) struct BuiltinFlags {
     pub(crate) web_fetch: bool,
     pub(crate) web_search: bool,
     pub(crate) schedule: bool,
+    pub(crate) agent: bool,
     pub(crate) web: config::WebSettings,
 }
 
@@ -102,6 +103,7 @@ impl BuiltinFlags {
             web_fetch: setting.web_fetch,
             web_search: setting.web_search,
             schedule: setting.schedule,
+            agent: setting.agent,
             web: setting.web.clone(),
         }
     }
@@ -551,6 +553,11 @@ pub(crate) struct ChatExecutor {
     /// exactly as hooks v1 did.
     receipt_journal: Option<hooks::ReceiptJournal>,
     builtins: BuiltinFlags,
+    /// Session root the handoff journal and delegated child roots live
+    /// under (`tool/agent`).
+    session_root: PathBuf,
+    /// Concurrent delegated-child slots for `tool/agent`.
+    delegations: crate::agent_tool::DelegationSlots,
     /// Project root for host tools that read or write project state
     /// outside the session root (`tool/schedule`'s dynamic store).
     project_dir: PathBuf,
@@ -868,6 +875,7 @@ impl ChatExecutor {
                 | crate::web_fetch::WEB_FETCH_TOOL
                 | crate::web_search::WEB_SEARCH_TOOL
                 | crate::schedule_tool::TOOL
+                | crate::agent_tool::TOOL
                 | crate::catalog_tools::EVE_SEARCH_TOOL
                 | crate::catalog_tools::EVE_TOOL_TOOL
                 | crate::catalog_tools::EVE_SKILL_TOOL
@@ -1028,6 +1036,28 @@ impl ChatExecutor {
             }
             crate::schedule_tool::run(&self.project_dir, args)
                 .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
+        } else if name == crate::agent_tool::TOOL {
+            if !self.builtins.agent {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in agent is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            let project_dir = self.project_dir.clone();
+            let session_root = self.session_root.clone();
+            let slots = self.delegations.clone();
+            let mut stop_live = || {
+                if live() {
+                    ctx.cancel();
+                }
+            };
+            crate::agent_tool::run(
+                &project_dir,
+                &session_root,
+                &slots,
+                &mut stop_live,
+                args,
+            )
+            .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
         } else if name == crate::catalog_tools::EVE_TOOL_TOOL {
             return Err(looplib::ToolError::Failed(
                 b"eve__tool must be resolved by the session before admission; direct dispatch is refused"
@@ -5343,6 +5373,7 @@ impl ChatSession {
                 web_fetch: false,
                 web_search: false,
                 schedule: false,
+                agent: false,
                 web: config::WebSettings::default(),
                 notices: Vec::new(),
             }),
@@ -5476,6 +5507,7 @@ impl ChatSession {
             builtins.web_fetch,
             builtins.web_search,
             builtins.schedule,
+            builtins.agent,
         )
         .merge(
             &active_loadout
@@ -6245,20 +6277,7 @@ impl ChatSession {
     }
 
     fn build_agent_index(project_dir: &std::path::Path) -> crate::agents::AgentIndex {
-        let mut index = if let Ok(custom) = std::env::var("WISP_CHAT_AGENTS_DIR") {
-            crate::agents::AgentIndex::from_directory(std::path::Path::new(&custom))
-        } else {
-            let scope = project_dir.join(".wisp-chat").join("agents");
-            crate::agents::AgentIndex::from_directory(&scope)
-        };
-        for extension in crate::extensions::discover(project_dir).extensions {
-            let mounted = crate::agents::AgentIndex::from_directory_prefixed(
-                &extension.root.join("agents"),
-                &format!("{}__", extension.name),
-            );
-            index.merge_new(mounted);
-        }
-        index
+        crate::agents::project_agent_index(project_dir)
     }
 
     fn build_memory_store(
@@ -6447,6 +6466,113 @@ impl ChatSession {
     fn select_agent(&mut self, agent: Option<crate::agents::AgentDef>) {
         self.current_agent = agent;
         self.sync_agent_profile();
+    }
+
+    /// Applies a declared subagent specialist to this (child) session:
+    /// the declaration's own instructions, exact tool allowlist, skill
+    /// restriction, and model. Used by `wisp worker --agent <name>` so a
+    /// delegated child inherits nothing from the parent
+    /// (`docs/design/subagent-specialists-v0.md`).
+    pub(crate) fn apply_delegated_specialist(&mut self, name: &str) -> Result<String, String> {
+        let def = self
+            .agents
+            .get(name)
+            .ok_or_else(|| format!("delegation: unknown specialist `{name}`"))?
+            .clone();
+        crate::agents::AgentIndex::validate(&def)?;
+        let specialist = match &def.specialist {
+            Some(Ok(specialist)) => specialist.clone(),
+            Some(Err(error)) => return Err(error.clone()),
+            None => {
+                return Err(format!(
+                    "agent `{}` is not a declared specialist (@specialist header)",
+                    def.name
+                ))
+            }
+        };
+        if let Some(tools) = &specialist.tools {
+            if let Some(unknown) = tools
+                .iter()
+                .find(|tool| self.agent_loop.catalog().get(tool.as_str()).is_none())
+            {
+                return Err(format!(
+                    "specialist `{}`: unknown tool {unknown:?} in its tools allowlist",
+                    def.name
+                ));
+            }
+        }
+        if let Some(skills) = &specialist.skills {
+            let mut state = self.catalog_tools.borrow_mut();
+            for skill in skills {
+                if state.skills.get(skill).is_none() {
+                    return Err(format!(
+                        "specialist `{}`: skill {skill:?} is not available to the delegated child",
+                        def.name
+                    ));
+                }
+            }
+            state.allowed_skills = Some(skills.clone());
+        }
+        let model_note = match &specialist.model {
+            Some(model) => Some(self.apply_specialist_model(model)?),
+            None => None,
+        };
+        let def_name = def.name.clone();
+        self.select_agent(Some(def));
+        let tools_note = match &specialist.tools {
+            Some(tools) if tools.is_empty() => "tools disabled".to_string(),
+            Some(tools) => format!(
+                "tools limited to {}",
+                tools
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None => "default fresh-session tools".to_string(),
+        };
+        Ok(match model_note {
+            Some(model) => format!("specialist {def_name}: {tools_note}, {model}"),
+            None => format!("specialist {def_name}: {tools_note}"),
+        })
+    }
+
+    /// Switches the session's live model to a specialist's declared
+    /// `<provider>/<model>` pair. A delegated child with no live provider
+    /// refuses rather than silently running the wrong model.
+    fn apply_specialist_model(&mut self, model: &str) -> Result<String, String> {
+        let Some((provider, id)) = model.split_once('/') else {
+            return Err(format!(
+                "specialist model {model:?} must be <provider>/<model>"
+            ));
+        };
+        if self.live.is_none() {
+            return Err(format!(
+                "specialist model {model:?} needs a live provider in the delegated child"
+            ));
+        }
+        let provider = config::credentials::normalize_provider(provider)
+            .ok_or_else(|| format!("specialist model {model:?}: unknown provider"))?;
+        let switch_provider = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.name != provider);
+        if switch_provider {
+            let source = Self::source_for(&self.providers, &provider)
+                .map_err(|error| format!("specialist model {model:?}: {error}"))?;
+            if let Some(live) = self.live.as_mut() {
+                live.name = provider.clone();
+                live.source = source;
+            }
+        }
+        let some_live = self
+            .live
+            .as_mut()
+            .ok_or_else(|| format!("specialist model {model:?} needs a live provider"))?;
+        some_live.model = id.to_string();
+        self.live_failure = None;
+        self.refresh_context_window();
+        Ok(format!("model {provider}/{id}"))
     }
 
     /// Loop replacements and policy changes reapply the selected tool scope
@@ -8482,6 +8608,7 @@ impl ChatSession {
             builtins.web_fetch,
             builtins.web_search,
             builtins.schedule,
+            builtins.agent,
         )
         .merge(&loadout_catalog)
         .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
@@ -8562,6 +8689,10 @@ impl ChatSession {
                 declared_hooks: declared_hooks.to_vec(),
                 receipt_journal,
                 builtins,
+                session_root: root.to_path_buf(),
+                delegations: crate::agent_tool::DelegationSlots::new(
+                    crate::agent_tool::MAX_CONCURRENT_DELEGATIONS,
+                ),
                 project_dir: sandbox.borrow().root.clone(),
                 web,
                 question_answers: BTreeMap::new(),
@@ -12826,6 +12957,8 @@ impl ChatSession {
                     };
                     let kind = if def.remote.is_some() {
                         " [remote]"
+                    } else if def.specialist.is_some() {
+                        " [specialist]"
                     } else {
                         ""
                     };
@@ -12840,6 +12973,17 @@ impl ChatSession {
                         },
                         kind,
                         note
+                    ));
+                }
+                if !self.agents.duplicates().is_empty() {
+                    rows.push(format!(
+                        "  duplicate names refused: {}",
+                        self.agents
+                            .duplicates()
+                            .iter()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ));
                 }
                 for row in rows {
@@ -12865,6 +13009,13 @@ impl ChatSession {
                         "agent `{}` is a remote agent: its tool `{}` is model-callable, not a session brief",
                         def.name,
                         crate::remote_agents::mapped_tool_name(&def.name)
+                    ));
+                    return;
+                }
+                if def.specialist.is_some() {
+                    self.view.push_system(&format!(
+                        "agent `{}` is a declared specialist: it is a delegation target (tool/agent with tools.builtins = agent), not a session brief",
+                        def.name
                     ));
                     return;
                 }
@@ -25260,6 +25411,134 @@ pub(crate) mod tests {
         );
     }
 
+    /// A delegated specialist's advertised tools are exactly its own
+    /// allowlist, never the parent session's selected agent profile:
+    /// the child inherits nothing from the root.
+    #[test]
+    fn a_delegated_specialist_advertises_exactly_its_own_allowlist() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        let agents = project.join(".wisp-chat").join("agents");
+        std::fs::create_dir_all(&agents).expect("agents dir");
+        std::fs::write(
+            agents.join("reviewer.md"),
+            "# reviewer\n> Reviews.\n> @tools: [\"tool/edit\",\"tool/search\"]\n---\nRead.\n",
+        )
+        .expect("brief writes");
+        std::fs::write(
+            agents.join("researcher.md"),
+            "# researcher\n> @specialist: {\"description\":\"Investigates.\",\"tools\":[\"tool/search\"]}\n---\nBe careful.\n",
+        )
+        .expect("specialist writes");
+        let mut chat = session(&dir, None);
+        attach_project(&mut chat, &project, false);
+        let mut noop = |_: &ChatView| {};
+        chat.run_slash("/agents reviewer", &mut noop);
+        let root_tools: Vec<String> = chat
+            .tool_defs
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        assert_eq!(root_tools, vec!["tool/edit", "tool/search"]);
+
+        let note = chat
+            .apply_delegated_specialist("researcher")
+            .expect("specialist declaration applies to the child session");
+        assert!(note.contains("specialist researcher"), "{note}");
+        assert!(note.contains("tool/search"), "{note}");
+        let child_tools: Vec<String> = chat
+            .tool_defs
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        assert_eq!(
+            child_tools,
+            vec!["tool/search"],
+            "the child advertises exactly its own allowlist, nothing from the root"
+        );
+        assert_eq!(
+            chat.agent_loop.approval_rule("tool/edit"),
+            PolicyRule::Deny,
+            "the parent profile's tool is denied in the child"
+        );
+
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/agents");
+        let listed = system_lines(&chat)[mark..].join("\n");
+        assert!(listed.contains("[specialist]"), "{listed}");
+        let mark = system_lines(&chat).len();
+        type_line(&mut chat, "/agents researcher");
+        let refused = system_lines(&chat)[mark..].join("\n");
+        assert!(
+            refused.contains("declared specialist"),
+            "a specialist is a delegation target, not a turn brief: {refused}"
+        );
+    }
+
+    /// The delegation tool itself goes through the ordinary approval
+    /// gate: under Ask the call parks before any child or handoff
+    /// journal exists, and a denial leaves no delegation behind.
+    #[test]
+    fn the_delegation_tool_asks_for_approval_before_any_child_starts() {
+        let dir = scratch();
+        let project = scratch().into_path();
+        let agents = project.join(".wisp-chat").join("agents");
+        std::fs::create_dir_all(&agents).expect("agents dir");
+        std::fs::write(
+            agents.join("researcher.md"),
+            "# researcher\n> @specialist: {\"description\":\"Investigates.\"}\n---\nBe careful.\n",
+        )
+        .expect("specialist writes");
+        let mut builtins = crate::diagnostics::BuiltinSetting::default();
+        builtins.agent = true;
+        let mut chat = match ChatSession::open_with_policy_builtins(
+            &dir,
+            None,
+            BTreeSet::new(),
+            None,
+            config::ApprovalShapes::default(),
+            Some(builtins),
+        ) {
+            Ok(chat) => chat,
+            Err(error) => panic!("session opens: {error}"),
+        };
+        chat.project_dir = project.clone();
+        chat.refresh_project_docs();
+        chat.refresh_project_resources();
+        chat.apply_policy_rule(PolicyRule::Ask);
+        chat.pending_model_calls
+            .push_back(crate::turn::ToolCallPlan {
+                id: "provider-agent-1".to_string(),
+                name: crate::agent_tool::TOOL.to_string(),
+                args: br#"{"agent":"researcher","task":"investigate"}"#.to_vec(),
+            });
+        let mut noop = |_: &ChatView| {};
+        chat.process_next_model_call(&mut noop, &mut NullPump);
+        let prompt = chat
+            .view
+            .permission()
+            .expect("model Ask prompts for the delegation tool");
+        assert_eq!(prompt.tool, crate::agent_tool::TOOL);
+        assert!(
+            !dir.join("handoffs").exists(),
+            "no child or handoff journal exists before approval"
+        );
+        let mut noop = |_: &ChatView| {};
+        chat.answer_pending_with_pump(special(InputKey::Char('n')), &mut noop, &mut NullPump);
+        assert!(chat.view.permission().is_none());
+        assert!(
+            chat.agent_loop.approval_log().iter().any(|record| {
+                record.tool == crate::agent_tool::TOOL
+                    && format!("{:?}", record.decision) == "DeniedByAsk"
+            }),
+            "the denial is journaled against the tool"
+        );
+        assert!(
+            !dir.join("handoffs").exists(),
+            "a denied delegation leaves no handoff journal"
+        );
+    }
+
     /// After a restart, the next request carries a fresh capability
     /// state (policy, tools, active context sources) before the earlier
     /// history, plus the project instruction and memory context — and
@@ -35907,6 +36186,10 @@ pub(crate) mod tests {
             declared_hooks: Vec::new(),
             receipt_journal: None,
             builtins: BuiltinFlags::default(),
+            session_root: dir.to_path_buf(),
+            delegations: crate::agent_tool::DelegationSlots::new(
+                crate::agent_tool::MAX_CONCURRENT_DELEGATIONS,
+            ),
             project_dir: dir.to_path_buf(),
             web: crate::web_tools::inert_for_tests(&dir),
             question_answers: BTreeMap::new(),

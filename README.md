@@ -245,6 +245,23 @@ variable holds. YAML specs, Swagger 2.0, cookie parameters, OAuth, and
 response type mapping are not shipped. The contract is in
 [`docs/design/openapi-connections-v0.md`](docs/design/openapi-connections-v0.md).
 
+Declared subagent specialists extend `.wisp-chat/agents/<name>.md` with
+one `> @specialist: {...}` header (`description` required; optional
+`model` as `<provider>/<model>`, exact `tools` allowlist, `skills`
+allowlist, and instructions body). The optional built-in
+`tools.builtins = agent` exposes the model-facing `tool/agent`
+delegation tool, which runs one task through the journaled handoff
+coordinator and the supervised worker path (`wisp worker --agent
+<name>`): the child session gets the task as fresh context, its own
+instructions, tool allowlist, skills, model, and the handoff bounds,
+and the parent journal records the spawn request and exactly one
+terminal before the child result returns as the tool result. The child
+is a subprocess with the operator's ambient authority under its own
+approval path — "delegation isn't an approval boundary" — and there is
+no per-specialist sandbox, connections, hooks, extensions, channels,
+`taskId` resume, or root-copy `agent` tool. The contract is in
+[`docs/design/subagent-specialists-v0.md`](docs/design/subagent-specialists-v0.md).
+
 Remote agents extend `.wisp-chat/agents/<name>.md` with header-only
 declarations: a file named by its stem carries one `> @remote: {...}` JSON
 object (`url` and `description` required; optional env-named `auth_env`,

@@ -47,6 +47,7 @@ pub(crate) struct BuiltinSetting {
     pub(crate) web_fetch: bool,
     pub(crate) web_search: bool,
     pub(crate) schedule: bool,
+    pub(crate) agent: bool,
     pub(crate) web: config::WebSettings,
     pub(crate) notices: Vec<String>,
 }
@@ -124,6 +125,9 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
                 schedule: names
                     .iter()
                     .any(|name| name == crate::schedule_tool::BUILTIN_NAME),
+                agent: names
+                    .iter()
+                    .any(|name| name == crate::agent_tool::BUILTIN_NAME),
                 web,
                 notices,
             }

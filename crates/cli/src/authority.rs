@@ -181,21 +181,22 @@ pub(crate) fn chat_catalog() -> ToolCatalog {
 /// `tools.builtins = diagnostics` offers it.
 #[cfg(test)]
 pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
-    chat_catalog_with_builtins(diagnostics, false, false, false, false)
+    chat_catalog_with_builtins(diagnostics, false, false, false, false, false)
 }
 
 /// Builds the host tool catalog with any optional built-ins enabled:
 /// `diagnostics` (`tool/diagnostics`), `ask_question`
 /// (`tool/ask_question`), `web_fetch` (`tool/web_fetch`),
-/// `web_search` (`tool/web_search`), and `schedule` (`tool/schedule`).
-/// None is in the default catalog; each is user-config opt-in
-/// (`tools.builtins`).
+/// `web_search` (`tool/web_search`), `schedule` (`tool/schedule`), and
+/// `agent` (`tool/agent`). None is in the default catalog; each is
+/// user-config opt-in (`tools.builtins`).
 pub(crate) fn chat_catalog_with_builtins(
     diagnostics: bool,
     ask_question: bool,
     web_fetch: bool,
     web_search: bool,
     schedule: bool,
+    agent: bool,
 ) -> ToolCatalog {
     use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
     use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
@@ -225,6 +226,9 @@ pub(crate) fn chat_catalog_with_builtins(
     }
     if schedule {
         names.push(crate::schedule_tool::TOOL);
+    }
+    if agent {
+        names.push(crate::agent_tool::TOOL);
     }
     let activate = || -> Activator {
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
@@ -400,6 +404,26 @@ pub(crate) fn chat_catalog_with_builtins(
                         kind: ParamKind::Json,
                     },
                 ],
+            },
+            shaping: Default::default(),
+        });
+    }
+    if agent {
+        descriptors.push(ToolDescriptor {
+            name: crate::agent_tool::TOOL.to_string(),
+            description: crate::agent_tool::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![
+                    ParamField {
+                        name: "agent".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
+                        name: "task".to_string(),
+                        kind: ParamKind::String,
+                    },
+                ],
+                optional: Vec::new(),
             },
             shaping: Default::default(),
         });
@@ -1047,8 +1071,10 @@ mod tests {
         }
         assert!(catalog.get("eve__subscribe").is_none());
         assert!(catalog.get("eve__subscription_stop").is_none());
-        let enabled = chat_catalog_with_builtins(true, true, true, true, true);
+        let enabled = chat_catalog_with_builtins(true, true, true, true, true, true);
         assert!(enabled.get(crate::schedule_tool::TOOL).is_some());
+        assert!(catalog.get(crate::agent_tool::TOOL).is_none(), "tool/agent is opt-in");
+        assert!(enabled.get(crate::agent_tool::TOOL).is_some());
         for name in crate::catalog_tools::CATALOG_TOOL_NAMES {
             assert!(
                 enabled.get(name).is_some(),

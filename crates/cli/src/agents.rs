@@ -19,6 +19,30 @@ use std::collections::BTreeSet;
 /// (a cropped brief is different instructions).
 pub const MAX_AGENT_BRIEF_BYTES: usize = 8 << 10;
 
+/// Largest specialist declaration description: one line the parent
+/// reads to choose a delegate (`docs/design/subagent-specialists-v0.md`).
+pub const MAX_SPECIALIST_DESCRIPTION_BYTES: usize = 512;
+
+/// A declared subagent specialist: the `@specialist` header of an
+/// agent asset (`docs/design/subagent-specialists-v0.md`). The child
+/// is a fresh worker session that inherits nothing from the parent:
+/// its own description, optional model, optional exact tool allowlist,
+/// optional skill list, and optional instructions body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialistDef {
+    /// One line the parent model reads to pick this delegate.
+    pub description: String,
+    /// Optional `<provider>/<model>` the child runs under.
+    pub model: Option<String>,
+    /// Optional exact tool allowlist; `Some(empty)` disables tools.
+    pub tools: Option<BTreeSet<String>>,
+    /// Optional skill allowlist restricting the child's skill catalog.
+    pub skills: Option<BTreeSet<String>>,
+    /// Optional instructions body, prepended as the child's first
+    /// system message.
+    pub instructions: String,
+}
+
 /// One named worker: what `/agents` lists and turns run under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentDef {
@@ -34,6 +58,13 @@ pub struct AgentDef {
     /// file instead of a local brief. `Some(Err(_))` keeps an invalid
     /// declaration listed with its reason and never selectable or callable.
     pub remote: Option<Result<crate::remote_agents::RemoteAgent, String>>,
+    /// A subagent specialist declaration (`> @specialist: {...}`).
+    /// `Some(Err(_))` keeps an invalid declaration listed with its
+    /// reason and never callable.
+    pub specialist: Option<Result<SpecialistDef, String>>,
+    /// Set when two asset files map to the same case-insensitive name;
+    /// the declaration refuses until one is removed.
+    pub duplicate: bool,
 }
 
 fn discover_remote_assets(
@@ -103,10 +134,32 @@ fn discover_remote_assets(
     found
 }
 
+/// Discovers the project's agents: `.wisp-chat/agents/` (or an explicit
+/// `WISP_CHAT_AGENTS_DIR`) plus extension-mounted agents under their
+/// `<extension>__` prefixes. Shared by sessions and the delegation tool
+/// so both resolve the same declarations.
+pub fn project_agent_index(project_dir: &std::path::Path) -> AgentIndex {
+    let mut index = if let Ok(custom) = std::env::var("WISP_CHAT_AGENTS_DIR") {
+        AgentIndex::from_directory(std::path::Path::new(&custom))
+    } else {
+        let scope = project_dir.join(".wisp-chat").join("agents");
+        AgentIndex::from_directory(&scope)
+    };
+    for extension in crate::extensions::discover(project_dir).extensions {
+        let mounted = AgentIndex::from_directory_prefixed(
+            &extension.root.join("agents"),
+            &format!("{}__", extension.name),
+        );
+        index.merge_new(mounted);
+    }
+    index
+}
+
 /// Discovered agents by lowercase name.
 #[derive(Debug, Default)]
 pub struct AgentIndex {
     defs: std::collections::BTreeMap<String, AgentDef>,
+    duplicates: std::collections::BTreeSet<String>,
 }
 
 impl AgentIndex {
@@ -124,7 +177,9 @@ impl AgentIndex {
             Ok(report) => report,
             Err(_) => return Self::default(),
         };
-        let mut defs = std::collections::BTreeMap::new();
+        let mut defs: std::collections::BTreeMap<String, AgentDef> =
+            std::collections::BTreeMap::new();
+        let mut duplicates = std::collections::BTreeSet::new();
         let remotes = discover_remote_assets(scope, prefix);
         for name in report.index.names() {
             if remotes.contains_key(&name.to_lowercase()) {
@@ -134,6 +189,8 @@ impl AgentIndex {
                 continue;
             };
             let mut tools = Ok(None);
+            let mut specialist_header: Option<String> = None;
+            let mut specialist_error: Option<String> = None;
             let mut description = Vec::new();
             for line in asset.description.split('\n') {
                 if let Some(names) = line.strip_prefix("@tools:") {
@@ -142,18 +199,61 @@ impl AgentIndex {
                         continue;
                     }
                     tools = parse_tool_allowlist(names).map(Some);
+                } else if let Some(declaration) = line.strip_prefix("@specialist:") {
+                    if specialist_header.is_some() || specialist_error.is_some() {
+                        specialist_error = Some("repeat @specialist header".to_string());
+                        continue;
+                    }
+                    specialist_header = Some(declaration.to_string());
                 } else {
                     description.push(line);
                 }
             }
+            let key = format!("{prefix}{}", name.to_lowercase());
+            let mounted = format!("{prefix}{name}");
+            let mut specialist = None;
+            if specialist_header.is_some() || specialist_error.is_some() {
+                let parsed = match (&specialist_header, &specialist_error) {
+                    (_, Some(error)) => Err(format!("specialist `{mounted}`: {error}")),
+                    (Some(header), None) => {
+                        parse_specialist(&mounted, header, &asset.body)
+                    }
+                    (None, None) => unreachable!("guarded by the branch"),
+                };
+                if !matches!(&tools, Ok(None)) {
+                    let error = format!(
+                        "specialist `{mounted}`: declare tools in @specialist, not @tools"
+                    );
+                    specialist = Some(Err(match parsed {
+                        Ok(_) => error,
+                        Err(existing) => format!("{existing}; {error}"),
+                    }));
+                } else {
+                    specialist = Some(parsed);
+                }
+            }
+            let (description, tools, brief) = match &specialist {
+                Some(Ok(def)) => (
+                    def.description.clone(),
+                    Ok(def.tools.clone()),
+                    def.instructions.clone(),
+                ),
+                _ => (description.join("\n"), tools, asset.body.clone()),
+            };
+            let duplicate = defs.contains_key(&key);
+            if duplicate {
+                duplicates.insert(key.clone());
+            }
             defs.insert(
-                format!("{prefix}{}", name.to_lowercase()),
+                key,
                 AgentDef {
-                    name: format!("{prefix}{name}"),
-                    description: description.join("\n"),
-                    brief: asset.body.clone(),
+                    name: mounted,
+                    description,
+                    brief,
                     tools,
                     remote: None,
+                    specialist,
+                    duplicate,
                 },
             );
         }
@@ -162,18 +262,30 @@ impl AgentIndex {
                 Ok(remote) => (remote.description.clone(), Some(Ok(remote))),
                 Err(error) => (String::new(), Some(Err(error))),
             };
+            let key = format!("{prefix}{lower}");
+            let duplicate = defs.contains_key(&key);
+            if duplicate {
+                duplicates.insert(key.clone());
+            }
             defs.insert(
-                format!("{prefix}{lower}"),
+                key,
                 AgentDef {
                     name: stem,
                     description,
                     brief: String::new(),
                     tools: Ok(None),
                     remote,
+                    specialist: None,
+                    duplicate,
                 },
             );
         }
-        Self { defs }
+        Self { defs, duplicates }
+    }
+
+    /// Case-insensitive asset names declared more than once.
+    pub fn duplicates(&self) -> &std::collections::BTreeSet<String> {
+        &self.duplicates
     }
 
     /// Adds every agent from `other` whose name is not already present,
@@ -187,6 +299,9 @@ impl AgentIndex {
                     slot.insert(def);
                 }
             }
+        }
+        for duplicate in other.duplicates {
+            self.duplicates.insert(duplicate);
         }
         collisions
     }
@@ -205,6 +320,40 @@ impl AgentIndex {
     /// Whether the definition may run: the name must ride a turn
     /// marker, and the brief must be non-empty and within cap.
     pub fn validate(def: &AgentDef) -> Result<(), String> {
+        if def.duplicate {
+            return Err(format!(
+                "agent `{}`: duplicate declaration (names are case-insensitive)",
+                def.name
+            ));
+        }
+        if let Some(specialist) = &def.specialist {
+            let specialist = match specialist {
+                Ok(specialist) => specialist,
+                Err(error) => return Err(error.clone()),
+            };
+            let name = def.name.to_lowercase();
+            if name.is_empty()
+                || name.len() > 32
+                || !name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'-'
+                        || byte == b'_'
+                })
+            {
+                return Err(format!(
+                    "specialist `{}`: names use [a-z0-9-_]{{1,32}}",
+                    def.name
+                ));
+            }
+            if def.remote.is_some() {
+                return Err(format!(
+                    "specialist `{}`: a declaration cannot be both @specialist and @remote",
+                    def.name
+                ));
+            }
+            return validate_specialist_fields(&def.name, specialist);
+        }
         if let Some(remote) = &def.remote {
             let remote = match remote {
                 Ok(remote) => remote,
@@ -258,19 +407,220 @@ fn parse_tool_allowlist(text: &str) -> Result<BTreeSet<String>, String> {
     let Ok(provider::JVal::Arr(entries)) = provider::parse_json(text.as_bytes()) else {
         return Err("@tools takes a JSON array of exact tool names".to_string());
     };
+    tool_allowlist_from_entries(&entries, "@tools header")
+}
+
+fn tool_allowlist_from_entries(
+    entries: &[provider::JVal],
+    origin: &str,
+) -> Result<BTreeSet<String>, String> {
     let mut tools = BTreeSet::new();
     for entry in entries {
         let provider::JVal::Str(name) = entry else {
-            return Err("@tools entries must be strings".to_string());
+            return Err(format!("{origin} entries must be strings"));
         };
-        if !corelib::ids::is_valid_id_syntax(&name) {
-            return Err(format!("invalid tool name {name:?} in @tools header"));
+        if !corelib::ids::is_valid_id_syntax(name) {
+            return Err(format!("invalid tool name {name:?} in {origin}"));
         }
         if !tools.insert(name.clone()) {
-            return Err(format!("duplicate tool name {name:?} in @tools header"));
+            return Err(format!("duplicate tool name {name:?} in {origin}"));
         }
     }
     Ok(tools)
+}
+
+fn valid_short_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+}
+
+fn validate_specialist_model(name: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let Some((provider, model)) = trimmed.split_once('/') else {
+        return Err(format!(
+            "specialist `{name}`: model must be <provider>/<model>, got {raw:?}"
+        ));
+    };
+    let Some(provider) = config::credentials::normalize_provider(provider) else {
+        return Err(format!(
+            "specialist `{name}`: unknown provider {provider:?} in model {raw:?}"
+        ));
+    };
+    if provider.is_empty() || model.is_empty() || model.contains('/') {
+        return Err(format!(
+            "specialist `{name}`: model must be <provider>/<model>, got {raw:?}"
+        ));
+    }
+    let Some(model) = crate::web_state::validate_model_id(model) else {
+        return Err(format!(
+            "specialist `{name}`: invalid model id {model:?} in model {raw:?}"
+        ));
+    };
+    Ok(format!("{provider}/{model}"))
+}
+
+fn validate_specialist_fields(name: &str, specialist: &SpecialistDef) -> Result<(), String> {
+    let description = specialist.description.trim();
+    if description.is_empty() {
+        return Err(format!("specialist `{name}`: description is required"));
+    }
+    if description.len() > MAX_SPECIALIST_DESCRIPTION_BYTES {
+        return Err(format!(
+            "specialist `{name}`: description is {} bytes, over the {MAX_SPECIALIST_DESCRIPTION_BYTES}-byte cap",
+            description.len()
+        ));
+    }
+    if description.contains('\n') || description.contains('\r') {
+        return Err(format!(
+            "specialist `{name}`: description must be one line"
+        ));
+    }
+    if let Some(model) = &specialist.model {
+        validate_specialist_model(name, model)?;
+    }
+    if let Some(tools) = &specialist.tools {
+        for tool in tools {
+            if !corelib::ids::is_valid_id_syntax(tool) {
+                return Err(format!(
+                    "specialist `{name}`: invalid tool name {tool:?}"
+                ));
+            }
+        }
+    }
+    if let Some(skills) = &specialist.skills {
+        for skill in skills {
+            if !valid_short_name(skill) {
+                return Err(format!(
+                    "specialist `{name}`: skill names use [a-z0-9-_]{{1,32}}, got {skill:?}"
+                ));
+            }
+        }
+    }
+    if specialist.instructions.len() > MAX_AGENT_BRIEF_BYTES {
+        return Err(format!(
+            "specialist `{name}`: instructions are {} bytes, over the {MAX_AGENT_BRIEF_BYTES}-byte cap",
+            specialist.instructions.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Parses one `> @specialist: {...}` header against its instructions
+/// body. Every refusal names the field and the reason; nothing is
+/// silently dropped.
+pub fn parse_specialist(
+    name: &str,
+    header: &str,
+    instructions: &str,
+) -> Result<SpecialistDef, String> {
+    let value = provider::parse_json(header.as_bytes())
+        .map_err(|_| format!("specialist `{name}`: @specialist takes a JSON object"))?;
+    let provider::JVal::Obj(pairs) = value else {
+        return Err(format!(
+            "specialist `{name}`: @specialist takes a JSON object"
+        ));
+    };
+    let mut seen = BTreeSet::new();
+    let (mut description, mut model, mut tools, mut skills): (
+        Option<String>,
+        Option<String>,
+        Option<BTreeSet<String>>,
+        Option<BTreeSet<String>>,
+    ) = (None, None, None, None);
+    for (key, value) in pairs {
+        if !seen.insert(key.clone()) {
+            return Err(format!(
+                "specialist `{name}`: duplicate field `{key}` in @specialist"
+            ));
+        }
+        match key.as_str() {
+            "description" => match value {
+                provider::JVal::Str(text) => {
+                    if text.trim().is_empty() {
+                        return Err(format!(
+                            "specialist `{name}`: description is required"
+                        ));
+                    }
+                    description = Some(text);
+                }
+                _ => {
+                    return Err(format!(
+                        "specialist `{name}`: description must be a string"
+                    ))
+                }
+            },
+            "model" => match value {
+                provider::JVal::Str(text) => {
+                    model = Some(validate_specialist_model(name, &text)?);
+                }
+                _ => {
+                    return Err(format!(
+                        "specialist `{name}`: model must be a <provider>/<model> string"
+                    ))
+                }
+            },
+            "tools" => match value {
+                provider::JVal::Arr(entries) => {
+                    tools = Some(tool_allowlist_from_entries(
+                        &entries,
+                        &format!("specialist `{name}` tools"),
+                    )?);
+                }
+                _ => {
+                    return Err(format!(
+                        "specialist `{name}`: tools must be a JSON array of exact tool names"
+                    ))
+                }
+            },
+            "skills" => match value {
+                provider::JVal::Arr(entries) => {
+                    let mut set = BTreeSet::new();
+                    for entry in entries {
+                        let provider::JVal::Str(skill) = entry else {
+                            return Err(format!(
+                                "specialist `{name}`: skills entries must be strings"
+                            ));
+                        };
+                        if !valid_short_name(&skill) {
+                            return Err(format!(
+                                "specialist `{name}`: skill names use [a-z0-9-_]{{1,32}}, got {skill:?}"
+                            ));
+                        }
+                        if !set.insert(skill) {
+                            return Err(format!(
+                                "specialist `{name}`: duplicate skill name in skills"
+                            ));
+                        }
+                    }
+                    skills = Some(set);
+                }
+                _ => {
+                    return Err(format!(
+                        "specialist `{name}`: skills must be a JSON array of skill names"
+                    ))
+                }
+            },
+            other => {
+                return Err(format!(
+                    "specialist `{name}`: unknown field `{other}` in @specialist (allowed: description, model, tools, skills)"
+                ))
+            }
+        }
+    }
+    let description = description
+        .ok_or_else(|| format!("specialist `{name}`: description is required"))?;
+    let specialist = SpecialistDef {
+        description,
+        model,
+        tools,
+        skills,
+        instructions: instructions.to_string(),
+    };
+    validate_specialist_fields(name, &specialist)?;
+    Ok(specialist)
 }
 
 #[cfg(test)]
@@ -337,6 +687,8 @@ mod tests {
             brief: "Read.".to_string(),
             tools: Ok(None),
             remote: None,
+            specialist: None,
+            duplicate: false,
         };
         assert!(AgentIndex::validate(&good).is_ok());
         for (name, brief, reason) in [
@@ -351,6 +703,8 @@ mod tests {
                 brief: brief.to_string(),
                 tools: Ok(None),
                 remote: None,
+                specialist: None,
+                duplicate: false,
             };
             let error = AgentIndex::validate(&def).expect_err("refused");
             assert!(error.contains(reason), "{name:?} names {reason}: {error}");
@@ -361,8 +715,134 @@ mod tests {
             brief: "x".repeat(MAX_AGENT_BRIEF_BYTES + 1),
             tools: Ok(None),
             remote: None,
+            specialist: None,
+            duplicate: false,
         };
         let error = AgentIndex::validate(&big).expect_err("refused");
         assert!(error.contains("over the"), "the cap is named: {error}");
+    }
+
+    fn write_specialist(dir: &std::path::Path, file: &str, header: &str, instructions: &str) {
+        std::fs::create_dir_all(dir).expect("agents dir creates");
+        std::fs::write(
+            dir.join(format!("{file}.md")),
+            format!("# {file}\n> @specialist: {header}\n---\n{instructions}"),
+        )
+        .expect("specialist writes");
+    }
+
+    #[test]
+    fn specialists_require_a_description_and_validate_every_field() {
+        let good = parse_specialist(
+            "researcher",
+            r#"{"description":"Investigate ambiguous questions.","model":"anthropic/claude-sonnet-4-5","tools":["tool/search","tool/edit"],"skills":["pdf"]}"#,
+            "Be careful.",
+        )
+        .expect("a full declaration parses");
+        assert_eq!(good.description, "Investigate ambiguous questions.");
+        assert_eq!(
+            good.model.as_deref(),
+            Some("anthropic/claude-sonnet-4-5")
+        );
+        assert!(good
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.contains("tool/search") && tools.len() == 2));
+        assert!(good
+            .skills
+            .as_ref()
+            .is_some_and(|skills| skills.contains("pdf")));
+        assert_eq!(good.instructions, "Be careful.");
+
+        for (header, reason) in [
+            (r#"{"model":"anthropic/claude-sonnet-4-5"}"#, "description is required"),
+            (r#"{"description":"   "}"#, "description is required"),
+            (r#"{"description":"ok","model":"no-slash"}"#, "provider"),
+            (r#"{"description":"ok","model":"/model"}"#, "provider"),
+            (r#"{"description":"ok","model":"anthropic/"}"#, "<provider>/<model>"),
+            (r#"{"description":"ok","model":"bad provider/m"}"#, "unknown provider"),
+            (r#"{"description":"ok","model":"anthropic/has space"}"#, "invalid model id"),
+            (r#"{"description":"ok","model":5}"#, "model must be"),
+            (r#"{"description":"ok","extra":true}"#, "unknown field"),
+            (r#"{"description":"ok","description":"twice"}"#, "duplicate field"),
+            (r#"{"description":"ok","tools":"tool/search"}"#, "tools must be"),
+            (r#"{"description":"ok","tools":["tool/search","tool/search"]}"#, "duplicate tool"),
+            (r#"{"description":"ok","skills":["Has Caps"]}"#, "skill names"),
+            (r#"{"description":"ok","skills":[1]}"#, "skills entries"),
+            (r#"{"description":"ok","skills":["pdf","pdf"]}"#, "duplicate skill"),
+            ("[]", "JSON object"),
+            ("not json", "JSON object"),
+        ] {
+            let error = parse_specialist("researcher", header, "Body.")
+                .expect_err("refused");
+            assert!(error.contains(reason), "{header} names {reason}: {error}");
+        }
+        let oversize = "x".repeat(MAX_AGENT_BRIEF_BYTES + 1);
+        let error = parse_specialist("researcher", r#"{"description":"ok"}"#, &oversize)
+            .expect_err("over-cap instructions refused");
+        assert!(error.contains("over the"), "{error}");
+        let long_description = format!(
+            r#"{{"description":"{}"}}"#,
+            "y".repeat(MAX_SPECIALIST_DESCRIPTION_BYTES + 1)
+        );
+        assert!(parse_specialist("researcher", &long_description, "")
+            .expect_err("over-cap description refused")
+            .contains("over the"));
+    }
+
+    #[test]
+    fn specialist_discovery_keeps_invalid_declarations_listed_with_reasons() {
+        let dir = testsupport::scratch::scratch("wisp-specialists-discovery");
+        let scope = dir.as_path().join("agents");
+        write_specialist(
+            &scope,
+            "researcher",
+            r#"{"description":"Investigate ambiguous questions.","tools":["tool/search"]}"#,
+            "Read before you answer.",
+        );
+        write_specialist(&scope, "broken", r#"{"model":"openai/gpt-x"}"#, "Body.");
+        let index = AgentIndex::from_directory(&scope);
+        let good = index.get("researcher").expect("specialist discovered");
+        AgentIndex::validate(good).expect("valid declaration validates");
+        let specialist = good
+            .specialist
+            .as_ref()
+            .expect("declaration recorded")
+            .as_ref()
+            .expect("declaration parses");
+        assert_eq!(specialist.description, "Investigate ambiguous questions.");
+        assert_eq!(good.brief, "Read before you answer.");
+        let broken = index.get("broken").expect("invalid listed");
+        let error = AgentIndex::validate(broken).expect_err("invalid refused");
+        assert!(error.contains("description is required"), "{error}");
+
+        // `@tools:` and `@specialist` in one file refuse: tools live in the
+        // declaration, and a declaration has one description.
+        write_agent(
+            &scope,
+            "conflict",
+            "# conflict\n> @specialist: {\"description\":\"ok\"}\n> @tools: []\n---\nBody.\n",
+        );
+        let conflict = AgentIndex::from_directory(&scope);
+        let error = AgentIndex::validate(conflict.get("conflict").expect("listed"))
+            .expect_err("tools conflict refused");
+        assert!(error.contains("declare tools in @specialist"), "{error}");
+    }
+
+    #[test]
+    fn duplicate_specialist_names_are_refused() {
+        let dir = testsupport::scratch::scratch("wisp-specialists-duplicate");
+        let scope = dir.as_path().join("agents");
+        write_specialist(&scope, "Reviewer", r#"{"description":"first"}"#, "One.");
+        write_specialist(&scope, "reviewer", r#"{"description":"second"}"#, "Two.");
+        let index = AgentIndex::from_directory(&scope);
+        assert!(
+            index.duplicates().contains("reviewer"),
+            "the collision is recorded: {:?}",
+            index.duplicates()
+        );
+        let error = AgentIndex::validate(index.get("reviewer").expect("listed"))
+            .expect_err("duplicate refused");
+        assert!(error.contains("duplicate declaration"), "{error}");
     }
 }

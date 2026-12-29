@@ -1392,3 +1392,178 @@ fn cancelling_a_review_keeps_the_worker_result_and_journals_the_failed_review() 
         "{records:?}"
     );
 }
+
+/// Declared subagent specialists and the delegation tool end to end: the
+/// parent calls `tool/agent`, a supervised worker child opens its own
+/// session under `--agent <specialist>`, and the parent journal carries
+/// one spawn request and one completion terminal before the result
+/// reaches the parent model.
+#[test]
+fn delegated_specialist_runs_in_its_own_session_and_returns_its_result() {
+    let fixture = Fixture::new("delegation");
+    write_private(
+        &fixture.config,
+        b"policy.destructive_ask = false\ntools.builtins = agent\n",
+    );
+    let agents = fixture.project.join(".wisp-chat").join("agents");
+    fs::create_dir_all(&agents).expect("agents dir");
+    fs::write(
+        agents.join("researcher.md"),
+        "# researcher\n> @specialist: {\"description\":\"Investigates ambiguous questions.\",\"tools\":[\"tool/search\"]}\n---\nSPECIALIST-CHILD-BRIEF-MARKER: investigate with citations.\n",
+    )
+    .expect("specialist writes");
+    let server = RouteServer::start(|body| {
+        if body.contains("SPECIALIST-CHILD-BRIEF-MARKER") {
+            return Reply::Text(text_response("CHILD-RESULT-MARKER"));
+        }
+        if body.contains("DELEGATE-MARKER") && body.contains("\"role\":\"tool\"") {
+            return Reply::Text(text_response("PARENT-AFTER-DELEGATION"));
+        }
+        if body.contains("DELEGATE-MARKER") {
+            let arguments = format!(
+                "{{\"agent\":\"researcher\",\"task\":{}}}",
+                json_string("SPECIALIST-TASK-MARKER investigate the handoff journal")
+            );
+            return Reply::Text(tool_call_response(
+                "call-agent-1",
+                "tool/agent",
+                &arguments,
+            ));
+        }
+        Reply::Text(text_response("UNROUTED-REQUEST"))
+    });
+    let root = fixture.temp.path().join("session");
+    fs::create_dir_all(&root).expect("session root");
+    let mut exec = fixture.command();
+    with_mock_provider(&mut exec, server.base_url());
+    exec.args([
+        "exec",
+        "--session-root",
+        root.to_str().expect("utf-8 session root"),
+        "--",
+        "DELEGATE-MARKER ask the researcher",
+    ]);
+    let output = run_wisp_command(exec, PROCESS_TIMEOUT, "wisp exec delegation");
+    let text = stdout_text(&output);
+    let errors = stderr_text(&output);
+    assert!(
+        output.status.success(),
+        "delegation exec failed: {text}\n{errors}"
+    );
+    assert!(text.contains("PARENT-AFTER-DELEGATION"), "{text}\n{errors}");
+    let requests = server.requests();
+    let child_request = requests
+        .iter()
+        .find(|body| body.contains("SPECIALIST-CHILD-BRIEF-MARKER"))
+        .unwrap_or_else(|| panic!("the child session sent its own request: {requests:?}"));
+    assert!(
+        child_request.contains("SPECIALIST-TASK-MARKER"),
+        "the child receives the delegated task"
+    );
+    assert!(
+        !child_request.contains("DELEGATE-MARKER"),
+        "the child never sees the parent transcript: {child_request}"
+    );
+    let journal = root.join("handoffs");
+    let parent = SessionId::new("chat").expect("parent id");
+    let records = subagents::read_records(&journal, &parent).expect("parent journal reads");
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record, HandoffRecord::Spawned { .. })),
+        "the spawn request is journaled before the child runs: {records:?}"
+    );
+    let completed: Vec<&HandoffRecord> = records
+        .iter()
+        .filter(|record| matches!(record, HandoffRecord::ChildCompleted { .. }))
+        .collect();
+    assert_eq!(completed.len(), 1, "exactly one terminal: {records:?}");
+    match completed[0] {
+        HandoffRecord::ChildCompleted { output, .. } => {
+            assert!(
+                String::from_utf8_lossy(output).contains("CHILD-RESULT-MARKER"),
+                "the completion carries the child result"
+            );
+        }
+        _ => unreachable!("filtered to ChildCompleted"),
+    }
+    assert!(
+        root.join("workers").is_dir(),
+        "the child ran in its own session root"
+    );
+}
+
+/// A delegated child that cannot start is journaled as a failed terminal
+/// and reported back to the parent as a failed tool call, never as a
+/// silent success.
+#[test]
+fn a_delegated_child_that_fails_is_recorded_and_reported() {
+    let fixture = Fixture::new("delegation-fail");
+    write_private(
+        &fixture.config,
+        b"policy.destructive_ask = false\ntools.builtins = agent\n",
+    );
+    let agents = fixture.project.join(".wisp-chat").join("agents");
+    fs::create_dir_all(&agents).expect("agents dir");
+    fs::write(
+        agents.join("researcher.md"),
+        "# researcher\n> @specialist: {\"description\":\"Investigates.\"}\n---\nBe careful.\n",
+    )
+    .expect("specialist writes");
+    let server = RouteServer::start(|body| {
+        if body.contains("DELEGATE-FAIL-MARKER") && body.contains("\"role\":\"tool\"") {
+            return Reply::Text(text_response("PARENT-AFTER-FAILURE"));
+        }
+        if body.contains("DELEGATE-FAIL-MARKER") {
+            let arguments = format!(
+                "{{\"agent\":\"researcher\",\"task\":{}}}",
+                json_string("investigate despite the broken worker")
+            );
+            return Reply::Text(tool_call_response(
+                "call-agent-fail",
+                "tool/agent",
+                &arguments,
+            ));
+        }
+        Reply::Text(text_response("UNROUTED-REQUEST"))
+    });
+    let root = fixture.temp.path().join("session");
+    fs::create_dir_all(&root).expect("session root");
+    let missing_worker = fixture.temp.path().join("missing-worker");
+    let mut exec = fixture.command();
+    with_mock_provider(&mut exec, server.base_url());
+    exec.env("WISP_WORKER_PROGRAM", &missing_worker);
+    exec.args([
+        "exec",
+        "--session-root",
+        root.to_str().expect("utf-8 session root"),
+        "--",
+        "DELEGATE-FAIL-MARKER ask the researcher",
+    ]);
+    let output = run_wisp_command(exec, PROCESS_TIMEOUT, "wisp exec delegation failure");
+    let text = stdout_text(&output);
+    assert!(
+        text.contains("PARENT-AFTER-FAILURE"),
+        "the parent model saw the failed tool result: {text}\n{}",
+        stderr_text(&output)
+    );
+    assert!(
+        text.contains("delegated child") && text.contains("failed"),
+        "the failure names the child: {text}"
+    );
+    let journal = root.join("handoffs");
+    let parent = SessionId::new("chat").expect("parent id");
+    let records = subagents::read_records(&journal, &parent).expect("parent journal reads");
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record, HandoffRecord::Failed { .. })),
+        "the child failure is journaled as its terminal: {records:?}"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record, HandoffRecord::Spawned { .. })),
+        "the spawn request is still journaled: {records:?}"
+    );
+}

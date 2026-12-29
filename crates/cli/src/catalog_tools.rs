@@ -88,6 +88,9 @@ pub(crate) struct CatalogToolsState {
     pub(crate) skills: SkillCatalog,
     pub(crate) catalog: ToolCatalog,
     pub(crate) denied: BTreeSet<String>,
+    /// Set by a delegated specialist's own `skills` allowlist: when
+    /// present, only these skills are searchable or loadable.
+    pub(crate) allowed_skills: Option<BTreeSet<String>>,
     pub(crate) skills_root: PathBuf,
     pub(crate) tasks: TaskManager,
 }
@@ -105,6 +108,7 @@ impl CatalogToolsState {
             skills: SkillCatalog::default(),
             catalog: ToolCatalog::default(),
             denied: BTreeSet::new(),
+            allowed_skills: None,
             skills_root: skills_root(project_dir),
             tasks: TaskManager::new(owner, TaskLimits::default())
                 .expect("session id satisfies the task manager owner label"),
@@ -461,6 +465,7 @@ pub(crate) fn parse_search_args(args: &[u8]) -> Result<(String, usize), String> 
 pub(crate) fn search_catalog(
     catalog: &ToolCatalog,
     skills: &SkillCatalog,
+    allowed_skills: Option<&BTreeSet<String>>,
     denied: &BTreeSet<String>,
     query: &str,
     limit: usize,
@@ -496,6 +501,9 @@ pub(crate) fn search_catalog(
         }
     }
     for (name, skill) in skills.iter() {
+        if allowed_skills.is_some_and(|allowed| !allowed.contains(name)) {
+            continue;
+        }
         searched += 1;
         let description = skill.manifest.description.as_str();
         let path = skill.source.join(skills::SKILL_FILE);
@@ -561,6 +569,7 @@ pub(crate) fn execute_search(shared: &SharedCatalogTools, args: &[u8]) -> Result
     Ok(search_catalog(
         &state.catalog,
         &state.skills,
+        state.allowed_skills.as_ref(),
         &state.denied,
         &query,
         limit,
@@ -747,6 +756,15 @@ pub(crate) fn execute_skill(shared: &SharedCatalogTools, args: &[u8]) -> Result<
         ));
     }
     if let Some(skill) = state.skills.get(&name) {
+        if state
+            .allowed_skills
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&name))
+        {
+            return Err(format!(
+                "skill {name:?} is not in this specialist's skills allowlist"
+            ));
+        }
         return Ok(bound_skill_body(&skill.instructions));
     }
     if state.catalog.get(&name).is_some() {

@@ -69,6 +69,19 @@ impl WorkerLaunch {
             args: vec!["worker".to_string()],
         })
     }
+
+    /// The default launch for a delegated specialist: the same worker
+    /// mode, carrying `--agent <name>` so the child session selects that
+    /// declaration's instructions, tools, skills, and model.
+    pub fn default_launch_for_agent(agent: &str) -> Result<Self, String> {
+        if !corelib::ids::is_valid_id_syntax(agent) {
+            return Err(format!("specialist name {agent:?} is not a valid id"));
+        }
+        let mut launch = Self::default_launch()?;
+        launch.args.push("--agent".to_string());
+        launch.args.push(agent.to_string());
+        Ok(launch)
+    }
 }
 
 /// Bounds a session fan-out runs under. Defaults are the shipped ones.

@@ -13,6 +13,7 @@
 
 mod a2a;
 mod acp;
+mod agent_tool;
 mod agents;
 mod answer;
 mod argv_spec;
@@ -1181,9 +1182,22 @@ fn run_worker(args: &[String]) {
     let mut session_root: Option<String> = None;
     let mut session: Option<String> = None;
     let mut worktree: Option<String> = None;
+    let mut agent: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--agent" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("wisp worker: --agent needs a specialist name");
+                    std::process::exit(2);
+                };
+                if agent.is_some() {
+                    eprintln!("wisp worker: --agent given twice");
+                    std::process::exit(2);
+                }
+                agent = Some(value.clone());
+            }
             "--session-root" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
@@ -1254,6 +1268,16 @@ fn run_worker(args: &[String]) {
         eprintln!("wisp worker: {error}");
         std::process::exit(1);
     });
+    // A delegated specialist child is its own fresh session: the parent
+    // launches this worker with `--agent <name>` and the declaration's
+    // instructions, own tool allowlist, skills, and model apply before
+    // any turn runs (`docs/design/subagent-specialists-v0.md`).
+    if let Some(name) = agent.as_deref() {
+        if let Err(error) = chat.apply_delegated_specialist(name) {
+            eprintln!("wisp worker: {error}");
+            std::process::exit(2);
+        }
+    }
 
     let input = std::io::stdin();
     let mut input = std::io::BufReader::new(input.lock());

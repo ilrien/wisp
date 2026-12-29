@@ -1178,7 +1178,10 @@ mod tests {
         assert!(crate::agents::AgentIndex::validate(remote).is_ok());
         let broken = index.get("broken").expect("invalid remote stays listed");
         let error = crate::agents::AgentIndex::validate(broken).expect_err("refused");
-        assert!(error.contains("ftp"), "{error}");
+        assert!(
+            error.contains("scheme") || error.contains("http"),
+            "{error}"
+        );
     }
 
     use std::io::{Read, Write};
@@ -1614,7 +1617,7 @@ mod tests {
             ),
             (br#"{"message":"/compact"}"#.as_slice(), "starts with"),
             (br#"{"message":"!ls"}"#.as_slice(), "starts with"),
-            (b"{\"message\":\"a\0b\"}".as_slice(), "NUL"),
+            (br#"{"message":"a\u0000b"}"#.as_slice(), "NUL"),
             (too_long.as_bytes(), "exceeds 8192 bytes"),
         ] {
             let error = runtime

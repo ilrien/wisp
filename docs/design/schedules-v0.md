@@ -331,11 +331,14 @@ journal is the history, and neither derives from the other.
   two `wisp schedules run` processes against different session roots
   produces two independent journals and two independent fire streams;
   nothing coordinates them.
-- **No dynamic creator-owned schedules.** Schedules come from files an
-  operator wrote. A model cannot create, edit, or delete one, and no
-  schedule carries a creator identity checked per fire. That is Phase 2
-  (`defineDynamicSchedules` parity), and this crate's `FireHandler` seam
-  and journal identity are the extension point it will use.
+- **No dynamic creator-owned schedules in the static file format.** The
+  dynamic contract is [`dynamic-schedules-v0.md`](dynamic-schedules-v0.md):
+  runtime-created, creator-recorded schedules stored in a journal under
+  `.wisp-chat/schedules/dynamic/`, fired by the same `wisp schedules run`
+  runner beside files, with per-fire creator access checks against the
+  project's trust standing. A static schedule file still carries no
+  creator identity and is never edited by the model through the dynamic
+  surface.
 - **No timezone selection.** Cron evaluation is timezone-free (see above).
 - **No catch-up.** Starting the runner at `10:05` does not fire `10:00`,
   `10:01`, … unless a fire for those minutes is already in the journal

@@ -155,6 +155,10 @@ fn every_command_help_line_matches_the_full_usage() {
             "wisp eval behavior <cases-dir> --url <url>",
         ),
         (
+            &["eval", "diff", "--help"],
+            "wisp eval diff <segments-dir> <session-id> [--turn n] [--json]",
+        ),
+        (
             &["fanout", "--help", "1", "task"],
             "wisp fanout <session-root> <workers> <task words...>",
         ),

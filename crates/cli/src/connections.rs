@@ -1465,6 +1465,12 @@ mod tests {
         let config_path = project.root().join("config");
         std::fs::write(&config_path, "policy.deny_tools = petstore__getPet\n")
             .expect("config writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600))
+                .expect("config owner-only");
+        }
         let (denies, notice) = crate::authority::hard_deny_tools_from_files(
             &config_path,
             &project.root().join("missing-project-config"),

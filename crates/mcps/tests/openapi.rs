@@ -243,11 +243,11 @@ fn spec_refusals_keep_their_named_reason() {
             "missing \"paths\"",
         ),
         (
-            r#"{"openapi":"3.0.3","paths":{}}"#,
+            r#"{"openapi":"3.0.3","servers":[{"url":"https://a.example"}],"paths":{}}"#,
             "declares no operations",
         ),
         (
-            r#"{"openapi":"3.0.3","paths":{"/x":{"get":{"responses":{}}}}}"#,
+            r#"{"openapi":"3.0.3","servers":[{"url":"/relative"}],"paths":{"/x":{"get":{"responses":{}}}}}"#,
             "no usable absolute servers entry",
         ),
         (

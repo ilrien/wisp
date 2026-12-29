@@ -38,7 +38,7 @@ pub(crate) const MAX_SESSION_DELIVERIES: usize = 4096;
 /// Journal budget for the delivery segment writer.
 const DELIVERY_JOURNAL_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
 /// Segment size for the delivery journal.
-const DELIVERY_SEGMENT_BYTES: usize = 1 << 20;
+const DELIVERY_SEGMENT_BYTES: u64 = 1 << 20;
 /// Branch id carried by delivery envelopes.
 const DELIVERY_BRANCH_ID: &str = "channel";
 

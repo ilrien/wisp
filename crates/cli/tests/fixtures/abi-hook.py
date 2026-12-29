@@ -28,10 +28,14 @@ for line in sys.stdin:
         frame = json.loads(line)
     except ValueError:
         continue
-    if frame.get("method") != "hook/pre_tool":
+    method = frame.get("method")
+    if method == "hook/pre_tool":
+        verdict = json.dumps(
+            {"verdict": "deny", "reason": reason}, separators=(",", ":")
+        )
+        data = base64.b64encode(verdict.encode()).decode()
+    elif method == "hook/post_tool":
+        data = base64.b64encode(b"{}").decode()
+    else:
         continue
-    verdict = json.dumps(
-        {"verdict": "deny", "reason": reason}, separators=(",", ":")
-    )
-    data = base64.b64encode(verdict.encode()).decode()
     emit({"id": frame.get("id"), "jsonrpc": "2.0", "result": {"data": data}})

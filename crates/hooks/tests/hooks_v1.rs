@@ -384,6 +384,67 @@ impl ToolExecutor for RecordingExecutor {
 }
 
 #[test]
+fn composed_chain_orders_config_before_declarations_and_refuses_cross_source_duplicates() {
+    let mut supervisor = Supervisor::new(supervise_config());
+    spawn(
+        &mut supervisor,
+        "h-comp-config",
+        &["--pre=note:config-first"],
+    );
+    spawn(&mut supervisor, "h-comp-decl", &["--pre=note:decl-second"]);
+    let mut registry = Registry::new();
+    stage_hook(
+        &mut registry,
+        "h-comp-config",
+        "config-hook",
+        HookClass::Advisory,
+    );
+    stage_hook(
+        &mut registry,
+        "h-comp-decl",
+        "declared-hook",
+        HookClass::Advisory,
+    );
+
+    let declarations = vec![declaration("declared-hook", "advisory", "\"*\"", "")];
+    let mut chain = HookChain::build_composed(
+        &mut supervisor,
+        &registry,
+        &[("config-hook".to_string(), HookClass::Advisory)],
+        &declarations,
+        config(),
+    )
+    .expect("composed chain builds");
+    let decision = chain.pre_tool("fs_read", b"{}");
+    match decision {
+        hooks::PreDecision::Allow { notes } => {
+            assert_eq!(note_hooks(&notes), vec!["config-hook", "declared-hook"]);
+        }
+        other => panic!("advisory pre-tool must allow: {other:?}"),
+    }
+    drop(chain);
+
+    let duplicate = HookChain::build_composed(
+        &mut supervisor,
+        &registry,
+        &[("declared-hook".to_string(), HookClass::Advisory)],
+        &declarations,
+        config(),
+    )
+    .expect_err("a config and declaration share refuses");
+    assert!(matches!(duplicate, BuildError::DuplicateHook(name) if name == "declared-hook"));
+
+    let duplicate_decl = vec![
+        declaration("declared-hook", "advisory", "\"*\"", ""),
+        declaration("declared-hook", "advisory", "\"*\"", ""),
+    ];
+    let duplicate =
+        HookChain::build_composed(&mut supervisor, &registry, &[], &duplicate_decl, config())
+            .expect_err("duplicate declarations refuse in the composed builder");
+    assert!(matches!(duplicate, BuildError::DuplicateHook(name) if name == "declared-hook"));
+}
+
+#[test]
 fn permission_declarations_refuse_and_fail_closed_pre_dispatch_stays_intact() {
     // A declaration file cannot declare the permission class.
     let text = "---\nname: gate\nclass: permission\nevents: \"*\"\n---\n";

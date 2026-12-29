@@ -63,6 +63,17 @@ fn write_config(path: &Path, text: &str) {
 /// is the member binary, the manifest contributes one permission
 /// hook, and the member args drive the fixture's verdict.
 fn install_hook_plugin(store: &Path, source_root: &Path, name: &str, hook: &str, pre: &str) {
+    install_hook_plugin_kind(store, source_root, name, "hook:permission", hook, pre);
+}
+
+fn install_hook_plugin_kind(
+    store: &Path,
+    source_root: &Path,
+    name: &str,
+    kind: &str,
+    hook: &str,
+    pre: &str,
+) {
     let source = source_root.join(name);
     fs::create_dir_all(source.join("bin")).unwrap();
     fs::write(source.join("bin/plugin"), HOOK_FIXTURE).unwrap();
@@ -73,9 +84,10 @@ fn install_hook_plugin(store: &Path, source_root: &Path, name: &str, hook: &str,
     }
     let hash = install::sha256_hex(&source.join("bin/plugin")).unwrap();
     let manifest = format!(
-        "{{\"name\":{},\"version\":\"0.1.0\",\"entry\":\"bin/plugin\",\"files\":[{{\"path\":\"bin/plugin\",\"sha256\":\"{}\"}}],\"abi\":{{\"protocol\":\"v0\",\"contributions\":[{{\"kind\":\"hook:permission\",\"name\":{}}}],\"tools\":[],\"args\":[{}]}}}}",
+        "{{\"name\":{},\"version\":\"0.1.0\",\"entry\":\"bin/plugin\",\"files\":[{{\"path\":\"bin/plugin\",\"sha256\":\"{}\"}}],\"abi\":{{\"protocol\":\"v0\",\"contributions\":[{{\"kind\":{},\"name\":{}}}],\"tools\":[],\"args\":[{}]}}}}",
         json_string(name),
         hash,
+        json_string(kind),
         json_string(hook),
         json_string(pre),
     );
@@ -166,6 +178,29 @@ fn tool_response_with_args(method: &str, args: &str) -> String {
     )
 }
 
+fn text_response(text: &str) -> String {
+    let content = json_string(text);
+    format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":{content}}},\"finish_reason\":null}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+    )
+}
+
+fn write_hook_declaration(project: &Path, file: &str, body: &str) -> PathBuf {
+    let dir = project.join(".wisp-chat").join("hooks");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(file);
+    fs::write(&path, body).unwrap();
+    path
+}
+
+fn write_trust(home: &Path, project: &Path, decision: &str) {
+    let key = fs::canonicalize(project)
+        .expect("canonical project")
+        .display()
+        .to_string();
+    fs::write(home.join("trust"), format!("{key} = {decision}\n")).unwrap();
+}
+
 fn run_wisp(
     project: &Path,
     home: &Path,
@@ -197,6 +232,7 @@ fn run_wisp(
         )
         .env("WISP_CONFIG_FILE", config)
         .env("WISP_CREDENTIALS_FILE", credentials)
+        .env("WISP_TRUST_FILE", home.join("trust"))
         .env("WISP_PROVIDER_MOCK_API_KEY", "loopback-key")
         .env("WISP_PROVIDER_MOCK_BASE_URL", base_url)
         .stdin(Stdio::null())
@@ -355,4 +391,307 @@ fn a_configured_hook_answers_a_tool_call() {
         receipt_text.contains("gate/no kind=pre_tool fact=pre_tool scope=* outcome=deny order=0 text=veto-by-gate-hook"),
         "{receipt_text}"
     );
+}
+
+struct HookEnv {
+    temp: PathBuf,
+    project: PathBuf,
+    home: PathBuf,
+    store: PathBuf,
+    sources: PathBuf,
+    config: PathBuf,
+    credentials: PathBuf,
+}
+
+fn hook_env(tag: &str) -> HookEnv {
+    let temp = scratch(tag);
+    let project = temp.join("project");
+    let home = temp.join("home");
+    let store = temp.join("store");
+    let sources = temp.join("sources");
+    let config = temp.join("config");
+    let credentials = temp.join("credentials.json");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(&credentials, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&credentials, fs::Permissions::from_mode(0o600))
+            .expect("protect credentials file");
+    }
+    fs::write(
+        temp.join("catalog-mock.json"),
+        r#"{"ids":["mock-model"],"fetched_at":1,"source":"loopback"}"#,
+    )
+    .expect("write model catalog");
+    HookEnv {
+        temp,
+        project,
+        home,
+        store,
+        sources,
+        config,
+        credentials,
+    }
+}
+
+fn plugin_config(env: &HookEnv, allow: &str) -> String {
+    format!(
+        "plugins.dir = {}\nplugins.allow = {allow}\n",
+        env.store.display()
+    )
+}
+
+#[test]
+fn a_declared_hook_runs_and_receipts_through_exec() {
+    let env = hook_env("declared");
+    install_hook_plugin_kind(
+        &env.store,
+        &env.sources,
+        "auditor",
+        "hook",
+        "audit",
+        "audit-veto",
+    );
+    write_config(&env.config, &plugin_config(&env, "auditor"));
+    write_hook_declaration(
+        &env.project,
+        "audit.md",
+        "---\nname: audit\nclass: advisory\nevents: \"*\"\ndescription: Audit trail\n---\nOperator notes only.\n",
+    );
+    fs::write(env.project.join("hook-allowed.txt"), "hook content\n").unwrap();
+
+    let (base_url, _requests, server) = start_provider(vec![
+        tool_response_with_args("fs/read", r#"{"path":"hook-allowed.txt"}"#),
+        text_response("done"),
+    ]);
+    let session = env.temp.join("hook-session");
+    let policy = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &["exec", session.to_str().unwrap(), "--", "/policy allow"],
+    );
+    assert!(policy.status.success(), "{policy:?}");
+    let called = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &["exec", session.to_str().unwrap(), "--", "read a file"],
+    );
+    if let Err(error) = server.join().unwrap() {
+        panic!(
+            "provider fixture: {error}; wisp status={} stderr:\n{}",
+            called.status,
+            String::from_utf8_lossy(&called.stderr)
+        );
+    }
+    let stderr = String::from_utf8_lossy(&called.stderr);
+    assert!(
+        called.status.success(),
+        "advisory deny is fail-open: {called:?}"
+    );
+    assert!(
+        stderr.contains("hooks: declared hooks loaded: audit"),
+        "{stderr}"
+    );
+    assert!(
+        String::from_utf8_lossy(&called.stdout).contains("done"),
+        "{:?}",
+        String::from_utf8_lossy(&called.stdout)
+    );
+
+    let list = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &["hooks", "list", env.project.to_str().unwrap()],
+    );
+    assert!(
+        String::from_utf8_lossy(&list.stdout).contains("audit class=advisory"),
+        "{:?}",
+        String::from_utf8_lossy(&list.stdout)
+    );
+
+    let receipts = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &[
+            "hooks",
+            "receipts",
+            session.to_str().unwrap(),
+            "--session",
+            "chat",
+        ],
+    );
+    assert!(
+        receipts.status.success(),
+        "{:?}: {}",
+        receipts.status,
+        String::from_utf8_lossy(&receipts.stderr)
+    );
+    let receipt_text = String::from_utf8_lossy(&receipts.stdout);
+    assert!(
+        receipt_text.contains(
+            "audit kind=pre_tool fact=pre_tool scope=* outcome=deny order=0 text=audit-veto"
+        ),
+        "{receipt_text}"
+    );
+}
+
+#[test]
+fn an_invalid_declaration_refuses_at_open_before_any_turn() {
+    let env = hook_env("bad-decl");
+    write_config(&env.config, &plugin_config(&env, "none"));
+    write_hook_declaration(
+        &env.project,
+        "bad.md",
+        "---\nname: bad\nclass: permission\nevents: \"*\"\n---\n",
+    );
+    let (base_url, _requests, _server) = start_provider(Vec::new());
+    let session = env.temp.join("hook-session");
+    let called = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &["exec", session.to_str().unwrap(), "--", "read a file"],
+    );
+    assert!(!called.status.success(), "{called:?}");
+    let stderr = String::from_utf8_lossy(&called.stderr);
+    assert!(
+        stderr.contains("hook declarations refused:"),
+        "the refusal is named: {stderr}"
+    );
+    assert!(stderr.contains("bad.md"), "{stderr}");
+    assert!(stderr.contains("class permission"), "{stderr}");
+}
+
+#[test]
+fn declared_hooks_are_skipped_for_untrusted_projects() {
+    let env = hook_env("untrusted");
+    install_hook_plugin_kind(
+        &env.store,
+        &env.sources,
+        "auditor",
+        "hook",
+        "audit",
+        "audit-veto",
+    );
+    write_config(&env.config, &plugin_config(&env, "auditor"));
+    write_hook_declaration(
+        &env.project,
+        "audit.md",
+        "---\nname: audit\nclass: advisory\nevents: \"*\"\n---\n",
+    );
+    write_trust(&env.home, &env.project, "never");
+    fs::write(env.project.join("hook-allowed.txt"), "hook content\n").unwrap();
+
+    let (base_url, _requests, server) = start_provider(vec![
+        tool_response_with_args("fs/read", r#"{"path":"hook-allowed.txt"}"#),
+        text_response("done"),
+    ]);
+    let session = env.temp.join("hook-session");
+    let policy = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &["exec", session.to_str().unwrap(), "--", "/policy allow"],
+    );
+    assert!(policy.status.success(), "{policy:?}");
+    let called = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &["exec", session.to_str().unwrap(), "--", "read a file"],
+    );
+    if let Err(error) = server.join().unwrap() {
+        panic!(
+            "provider fixture: {error}; wisp status={} stderr:\n{}",
+            called.status,
+            String::from_utf8_lossy(&called.stderr)
+        );
+    }
+    assert!(called.status.success(), "{called:?}");
+    let stderr = String::from_utf8_lossy(&called.stderr);
+    assert!(
+        stderr.contains("hooks: declared hook files skipped: project untrusted"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("declared hooks loaded"), "{stderr}");
+
+    let receipts = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &[
+            "hooks",
+            "receipts",
+            session.to_str().unwrap(),
+            "--session",
+            "chat",
+        ],
+    );
+    assert!(receipts.status.success(), "{receipts:?}");
+    let receipt_text = String::from_utf8_lossy(&receipts.stdout);
+    assert!(
+        receipt_text.contains("no hook receipts"),
+        "declared hooks loaded nothing under trust never: {receipt_text}"
+    );
+}
+
+#[test]
+fn config_and_declaration_duplicate_refuses_at_open() {
+    let env = hook_env("duplicate");
+    install_hook_plugin_kind(
+        &env.store,
+        &env.sources,
+        "auditor",
+        "hook",
+        "audit",
+        "audit-veto",
+    );
+    write_config(
+        &env.config,
+        &format!("{}hooks.audit = advisory\n", plugin_config(&env, "auditor")),
+    );
+    write_hook_declaration(
+        &env.project,
+        "audit.md",
+        "---\nname: audit\nclass: advisory\nevents: \"*\"\n---\n",
+    );
+    let (base_url, _requests, _server) = start_provider(Vec::new());
+    let session = env.temp.join("hook-session");
+    let called = run_wisp(
+        &env.project,
+        &env.home,
+        &env.config,
+        &env.credentials,
+        &base_url,
+        &["exec", session.to_str().unwrap(), "--", "read a file"],
+    );
+    assert!(!called.status.success(), "{called:?}");
+    let stderr = String::from_utf8_lossy(&called.stderr);
+    assert!(
+        stderr.contains("declared in both user config (hooks.audit)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("audit.md"), "{stderr}");
 }

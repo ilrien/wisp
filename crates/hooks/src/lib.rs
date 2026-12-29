@@ -421,6 +421,73 @@ impl<'a> HookChain<'a> {
         })
     }
 
+    /// Builds one chain from both sources: user-config subscriptions in
+    /// config order, then declared hook files in declaration order.
+    /// Refuses a name declared by both sources, duplicates inside one
+    /// set, and permission declarations before any spawn or call.
+    pub fn build_composed(
+        supervisor: &'a mut Supervisor,
+        registry: &Registry,
+        hooks: &[(String, HookClass)],
+        declarations: &[HookDeclaration],
+        config: HookConfig,
+    ) -> Result<Self, BuildError> {
+        for (name, _) in hooks {
+            if declarations
+                .iter()
+                .any(|declaration| declaration.name == *name)
+            {
+                return Err(BuildError::DuplicateHook(name.clone()));
+            }
+        }
+        let mut seen: Vec<&str> = Vec::with_capacity(declarations.len());
+        for declaration in declarations {
+            if declaration.class == HookClass::Permission {
+                return Err(BuildError::EventMapPermission(declaration.name.clone()));
+            }
+            if seen.contains(&declaration.name.as_str()) {
+                return Err(BuildError::DuplicateHook(declaration.name.clone()));
+            }
+            seen.push(declaration.name.as_str());
+        }
+        let mut entries = Vec::with_capacity(hooks.len() + declarations.len());
+        for (name, declared) in hooks {
+            entries.push(resolve_entry(
+                registry,
+                name,
+                *declared,
+                config,
+                EventMap::any(),
+                ChannelScope::Any,
+            )?);
+        }
+        for declaration in declarations {
+            if !declaration.enabled {
+                continue;
+            }
+            entries.push(resolve_entry(
+                registry,
+                &declaration.name,
+                declaration.class,
+                config,
+                declaration.events.clone(),
+                declaration.channel.clone(),
+            )?);
+        }
+        Ok(HookChain {
+            supervisor,
+            entries,
+            config,
+            session: None,
+            retirement: None,
+            errors: Vec::new(),
+            dropped_errors: 0,
+            receipts: None,
+            receipt_failures: Vec::new(),
+            dropped_receipt_failures: 0,
+        })
+    }
+
     /// Attaches a receipt sink: every hook invocation writes one
     /// `eve/hook-receipt-v0` record through it. Without a sink the chain
     /// behaves exactly as hooks v1.

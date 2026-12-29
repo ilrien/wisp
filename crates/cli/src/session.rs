@@ -543,6 +543,9 @@ pub(crate) struct ChatExecutor {
     /// Empty is the off state: admission falls through to the
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
+    /// Declared hook files under the project's `.wisp-chat/hooks/`,
+    /// preflighted at loop open beside the config subscriptions.
+    declared_hooks: Vec<hooks::HookDeclaration>,
     /// Per-session hook receipt journal (`eve/hook-receipt-v0`); opened
     /// only when hooks are configured. A chain without it behaves
     /// exactly as hooks v1 did.
@@ -662,14 +665,18 @@ impl ChatExecutor {
         args: &[u8],
         live: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<u8>, looplib::ToolError> {
-        if !self.hooks.is_empty() {
+        if self.has_hooks() {
             self.hook_pre_tool(name, args)?;
         }
         let outcome = self.run_call_effect(ctx, name, args, live);
-        if !self.hooks.is_empty() {
+        if self.has_hooks() {
             self.hook_post_tool(name, &outcome);
         }
         outcome
+    }
+
+    fn has_hooks(&self) -> bool {
+        !self.hooks.is_empty() || self.declared_hooks.iter().any(|hook| hook.enabled)
     }
 
     /// Permission interposition before the dispatch arms: a deny
@@ -689,10 +696,11 @@ impl ChatExecutor {
         let mut supervisor = handle
             .lock()
             .map_err(|_| looplib::ToolError::Failed(b"hook supervisor lock poisoned".to_vec()))?;
-        let mut chain = hooks::HookChain::build(
+        let mut chain = hooks::HookChain::build_composed(
             &mut supervisor,
             active.registry(),
             &self.hooks,
+            &self.declared_hooks,
             hooks::HookConfig::default(),
         )
         .map_err(|error| {
@@ -739,10 +747,11 @@ impl ChatExecutor {
         let Ok(mut supervisor) = handle.lock() else {
             return;
         };
-        let Ok(mut chain) = hooks::HookChain::build(
+        let Ok(mut chain) = hooks::HookChain::build_composed(
             &mut supervisor,
             active.registry(),
             &self.hooks,
+            &self.declared_hooks,
             hooks::HookConfig::default(),
         ) else {
             return;
@@ -5078,6 +5087,10 @@ pub(crate) struct ChatSession {
     /// is the normal off state: the executor's dispatch arms run
     /// exactly as before.
     hooks: Vec<(String, hooks::HookClass)>,
+    /// Declared hook files under the project's `.wisp-chat/hooks/`,
+    /// loaded at open (project trust `never` keeps this empty) and
+    /// carried across every loop reopen beside the config hooks.
+    declared_hooks: Vec<hooks::HookDeclaration>,
     /// The resolved chord map the line editor reads with. Loaded
     /// from `keybindings.json` at open, replaced by `/reload`;
     /// the editor borrows it fresh for every line.
@@ -5543,6 +5556,24 @@ impl ChatSession {
         } else {
             Self::read_hook_subscriptions()?
         };
+        let (declared_hooks, hooks_notice) = if cfg!(test) {
+            (Vec::new(), None)
+        } else {
+            Self::load_declared_hooks(&project_dir, project_trust)?
+        };
+        for declaration in &declared_hooks {
+            if hooks
+                .iter()
+                .any(|(name, _)| name.as_str() == declaration.name)
+            {
+                return Err(format!(
+                    "hook {:?} is declared in both user config (hooks.{}) and {}",
+                    declaration.name,
+                    declaration.name,
+                    declaration.path.display()
+                ));
+            }
+        }
         let agent_loop = Self::open_loop(
             root,
             &session_id,
@@ -5556,6 +5587,7 @@ impl ChatSession {
             &sandbox,
             &hard_deny_tools,
             &hooks,
+            &declared_hooks,
             active_loadout,
             &mcp,
             &share,
@@ -5566,6 +5598,9 @@ impl ChatSession {
             &memory_runtime,
             &catalog_tools,
         )?;
+        if let Some(notice) = hooks_notice {
+            eprintln!("{notice}");
+        }
         let recovery_notice = agent_loop.recovery_notice();
         let goals = Some(open_goal_ledger(root)?);
         let (checkpoints, checkpoint_notices) = load_checkpoints(root);
@@ -5657,6 +5692,7 @@ impl ChatSession {
             caller_present: true,
             answer_from_supervisor: false,
             hooks,
+            declared_hooks,
             keybindings,
             trust: None,
             connections,
@@ -5961,6 +5997,52 @@ impl ChatSession {
         )
     }
 
+    /// Loads the project's declared hook files, honoring the project
+    /// trust gate: `never` skips the whole set with one stderr notice
+    /// (never silently); any other standing refuses an invalid set at
+    /// open with the named discovery error. Returns the loaded set and
+    /// the one-line open notice, if any.
+    fn load_declared_hooks(
+        project_dir: &Path,
+        trust: Option<config::trust::Trust>,
+    ) -> Result<(Vec<hooks::HookDeclaration>, Option<String>), String> {
+        if trust == Some(config::trust::Trust::Never) {
+            let discovery = hooks::discover_all(project_dir);
+            if discovery.hooks.is_empty() && discovery.invalid.is_empty() {
+                return Ok((Vec::new(), None));
+            }
+            return Ok((
+                Vec::new(),
+                Some(
+                    "hooks: declared hook files skipped: project untrusted (/trust always to load them)"
+                        .to_string(),
+                ),
+            ));
+        }
+        let set = hooks::HookSet::discover(project_dir)
+            .map_err(|error| format!("hook declarations refused: {error}"))?;
+        let enabled: Vec<&str> = set
+            .hooks
+            .iter()
+            .filter(|hook| hook.enabled)
+            .map(|hook| hook.name.as_str())
+            .collect();
+        let notice = if set.hooks.is_empty() {
+            None
+        } else if enabled.is_empty() {
+            Some(format!(
+                "hooks: declared hooks loaded: none enabled ({} declared)",
+                set.hooks.len()
+            ))
+        } else {
+            Some(format!(
+                "hooks: declared hooks loaded: {}",
+                enabled.join(", ")
+            ))
+        };
+        Ok((set.hooks, notice))
+    }
+
     fn hook_subscriptions_from_files(
         user_path: &Path,
         project_path: &Path,
@@ -5989,6 +6071,7 @@ impl ChatSession {
     fn preflight_hooks(
         loadout: &Option<ActiveLoadout>,
         hooks: &[(String, hooks::HookClass)],
+        declarations: &[hooks::HookDeclaration],
     ) -> Result<(), String> {
         // No loadout means a parked loop, which never dispatches a
         // turn; a call through one would fail closed in
@@ -6000,10 +6083,11 @@ impl ChatSession {
         let mut supervisor = handle
             .lock()
             .map_err(|_| "hook preflight: loadout supervisor lock poisoned".to_string())?;
-        hooks::HookChain::build(
+        hooks::HookChain::build_composed(
             &mut supervisor,
             active.registry(),
             hooks,
+            declarations,
             hooks::HookConfig::default(),
         )
         .map_err(|error| format!("hook preflight refused: {error}"))?;
@@ -7821,6 +7905,7 @@ impl ChatSession {
         sandbox: &Rc<RefCell<Sandbox>>,
         hard_deny_tools: &BTreeSet<String>,
         hooks: &[(String, hooks::HookClass)],
+        declared_hooks: &[hooks::HookDeclaration],
         loadout: Option<ActiveLoadout>,
         mcp: &SharedMcp,
         share: &SharedShare,
@@ -7844,6 +7929,7 @@ impl ChatSession {
             sandbox,
             hard_deny_tools,
             hooks,
+            declared_hooks,
             loadout,
             mcp,
             share,
@@ -7897,6 +7983,7 @@ impl ChatSession {
             &self.sandbox,
             &self.hard_deny_tools,
             &self.hooks,
+            &self.declared_hooks,
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
@@ -7937,6 +8024,7 @@ impl ChatSession {
             &self.sandbox,
             &self.hard_deny_tools,
             &self.hooks,
+            &self.declared_hooks,
             None,
             &self.mcp,
             &self.share,
@@ -8017,6 +8105,7 @@ impl ChatSession {
         sandbox: &Rc<RefCell<Sandbox>>,
         hard_deny_tools: &BTreeSet<String>,
         hooks: &[(String, hooks::HookClass)],
+        declared_hooks: &[hooks::HookDeclaration],
         loadout_root: Option<&Path>,
         mcp: &SharedMcp,
         share: &SharedShare,
@@ -8061,6 +8150,7 @@ impl ChatSession {
                 sandbox,
                 hard_deny_tools,
                 hooks,
+                declared_hooks,
                 loadout,
                 mcp,
                 share,
@@ -8106,6 +8196,7 @@ impl ChatSession {
             &self.sandbox,
             &self.hard_deny_tools,
             &self.hooks,
+            &self.declared_hooks,
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
@@ -8268,6 +8359,7 @@ impl ChatSession {
             &self.sandbox,
             &self.hard_deny_tools,
             &self.hooks,
+            &self.declared_hooks,
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
@@ -8300,6 +8392,7 @@ impl ChatSession {
         sandbox: &Rc<RefCell<Sandbox>>,
         hard_deny_tools: &BTreeSet<String>,
         hooks: &[(String, hooks::HookClass)],
+        declared_hooks: &[hooks::HookDeclaration],
         loadout: Option<ActiveLoadout>,
         mcp: &SharedMcp,
         share: &SharedShare,
@@ -8353,8 +8446,8 @@ impl ChatSession {
         // through the loadout's committed registry before the first
         // turn, so a typo'd hook name refuses at startup instead of
         // denying every tool call mid-run.
-        if !hooks.is_empty() {
-            Self::preflight_hooks(&loadout, hooks)?;
+        if !hooks.is_empty() || !declared_hooks.is_empty() {
+            Self::preflight_hooks(&loadout, hooks, declared_hooks)?;
         }
         // A fresh or replacement loop starts with approval required.
         // Callers restore an explicit session policy before dispatch.
@@ -8384,7 +8477,8 @@ impl ChatSession {
             state.catalog = merged_catalog.clone();
             state.denied = hard_deny_tools.clone();
         }
-        let receipt_journal = if hooks.is_empty() {
+        let has_hooks = !hooks.is_empty() || declared_hooks.iter().any(|hook| hook.enabled);
+        let receipt_journal = if !has_hooks {
             None
         } else {
             match hooks::ReceiptJournal::open(
@@ -8442,6 +8536,7 @@ impl ChatSession {
                 connections: Rc::clone(connections),
                 remote_agents: Rc::clone(remote_agents),
                 hooks: hooks.to_vec(),
+                declared_hooks: declared_hooks.to_vec(),
                 receipt_journal,
                 builtins,
                 project_dir: sandbox.borrow().root.clone(),
@@ -13793,6 +13888,7 @@ impl ChatSession {
             &self.sandbox,
             &self.hard_deny_tools,
             &self.hooks,
+            &self.declared_hooks,
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
@@ -17619,6 +17715,7 @@ impl ChatSession {
             &self.sandbox,
             &self.hard_deny_tools,
             &self.hooks,
+            &self.declared_hooks,
             None,
             &self.mcp,
             &self.share,
@@ -17932,6 +18029,7 @@ impl ChatSession {
             &self.sandbox,
             &self.hard_deny_tools,
             &self.hooks,
+            &self.declared_hooks,
             Some(&self.project_dir),
             &self.mcp,
             &self.share,
@@ -35775,6 +35873,7 @@ pub(crate) mod tests {
             )),
             remote_agents: Rc::new(RefCell::new(crate::remote_agents::RemoteAgents::default())),
             hooks: Vec::new(),
+            declared_hooks: Vec::new(),
             receipt_journal: None,
             builtins: BuiltinFlags::default(),
             project_dir: dir.to_path_buf(),

@@ -38,6 +38,13 @@ per-process bearer token printed at startup. It shares the session
 runtime and journal with `wisp exec` and adds no new authority. The
 contract is in
 [`docs/design/session-http-api-v0.md`](docs/design/session-http-api-v0.md).
+The same listener publishes the agent as an A2A v1.0 server: a public Agent
+Card at `/.well-known/agent-card.json` and a bearer-authenticated JSON-RPC 2.0
+endpoint at `POST /eve/v1/a2a` (`SendMessage`, `GetTask`, `CancelTask`) whose
+contexts are durable wisp sessions and whose tasks are derived from the
+session journal. Loopback only, no streaming or push notifications; the
+contract is in
+[`docs/design/a2a-server-v0.md`](docs/design/a2a-server-v0.md).
 
 `wisp channels list` prints the messaging adapters (Discord gateway, Slack
 webhook, Telegram webhook, GitHub mention webhook, Linear comment webhook,

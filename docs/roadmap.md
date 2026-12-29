@@ -432,6 +432,19 @@ under "The adjustment: scale first, not ergonomics".
   only; ambient operator authority; no delivery queue or backoff, outbound
   streaming, approval-card posting, slash commands, attachments, or
   multi-tenant hosting yet.
+- Publish-side A2A server v0 (`docs/design/a2a-server-v0.md`, Phase 3
+  parity slice): `wisp serve` publishes the project agent as an A2A v1.0
+  server — the public Agent Card at the spec-fixed
+  `/.well-known/agent-card.json` (project name, listener URL, wisp version,
+  streaming/pushNotifications/extendedAgentCard false, skills from
+  `.wisp-chat/agents/*.md` or the project skill) and a bearer-authenticated
+  JSON-RPC 2.0 endpoint at `POST /eve/v1/a2a` (`SendMessage`, `GetTask`,
+  `CancelTask`). An A2A context is a durable wisp session id and a task is
+  one turn read back from the session journal (`<sessionId>:t<turn>`);
+  `CancelTask` reuses the session cancel path. Loopback only with ambient
+  authority; not shipped: streaming/SSE, push notifications, history,
+  `ListTasks`, extended Agent Card, taskId continuation, parked question
+  answers over A2A, message idempotency, TLS, or multi-tenant principals.
 - Skills system (EVE-64 implemented in `skills`: directory-scoped
   capabilities, bounded frontmatter manifests, local atomic install,
   and approval-catalog projection).

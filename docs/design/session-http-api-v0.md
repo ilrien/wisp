@@ -142,6 +142,13 @@ sessions from disk on every request (there is no registry file):
 | `GET` | `/eve/v1/session/:sessionId/stubs` | bearer | read installed tool stubs |
 | `POST` | `/eve/v1/session/:sessionId/stubs` | bearer | install or replace the session's tool stubs |
 | `GET` | `/eve/v1/session/:sessionId/stream` | bearer | NDJSON journal projection, resumable |
+| `GET` | `/.well-known/agent-card.json` | public | A2A v1.0 Agent Card (`docs/design/a2a-server-v0.md`) |
+| `POST` | `/eve/v1/a2a` | bearer | A2A v1.0 JSON-RPC endpoint (`docs/design/a2a-server-v0.md`) |
+
+The two A2A routes are served on the same listener and share the Host check
+and bearer token; their success bodies and JSON-RPC error objects follow the
+A2A contract (`docs/design/a2a-server-v0.md`) rather than the wisp error
+shape, and a JSON-RPC error keeps HTTP `200`.
 
 A known path with the wrong method is `405 method_not_allowed`; an unknown
 path is `404 unknown_route` (after auth). Errors are always

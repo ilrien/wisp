@@ -181,10 +181,11 @@ impl AgentIndex {
     pub fn merge_new(&mut self, other: AgentIndex) -> Vec<String> {
         let mut collisions = Vec::new();
         for (key, def) in other.defs {
-            if self.defs.contains_key(&key) {
-                collisions.push(def.name);
-            } else {
-                self.defs.insert(key, def);
+            match self.defs.entry(key) {
+                std::collections::btree_map::Entry::Occupied(_) => collisions.push(def.name),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(def);
+                }
             }
         }
         collisions

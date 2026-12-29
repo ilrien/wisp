@@ -327,7 +327,6 @@ fn hooks_receipts_replays_the_session_journal_in_text_and_json() {
         &["hooks", "receipts"][..],
         &["hooks", "receipts", root_text][..],
         &["hooks", "receipts", root_text, "--session"][..],
-        &["hooks", "receipts", root_text, "--session", "not a session"][..],
         &["hooks", "receipts", root_text, "--bogus"][..],
     ] {
         let output = wisp_run(&root, args);

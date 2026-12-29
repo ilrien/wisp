@@ -185,6 +185,10 @@ pub const ARGV_ONLY_DECISIONS: &[(CommandId, &str)] = &[
         "hook declarations and their event maps are project files read from a shell: run `wisp hooks list` there",
     ),
     (
+        CommandId::Extension,
+        "extension bundles are project files inspected and scaffolded from a shell: run `wisp extension list` there",
+    ),
+    (
         CommandId::Skills,
         "skills install and run scripts, and the install is the shell's: run `wisp skills` at a shell",
     ),
@@ -312,6 +316,8 @@ pub enum CommandId {
     Schedules,
     /// Declared hook files and their event maps.
     Hooks,
+    /// Project-local extension bundles and their asset mounts.
+    Extension,
 }
 
 impl CommandId {
@@ -322,6 +328,7 @@ impl CommandId {
             Self::Web => "web",
             Self::Serve => "serve",
             Self::Acp => "acp",
+            Self::Extension => "extension",
             Self::Exec => "exec",
             Self::Usage => "usage",
             Self::Login => "login",
@@ -934,6 +941,14 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandSurface::Argv,
             "list the project's declared hooks and their event maps, and replay a session's hook receipts",
             "wisp hooks list [project-dir] [--json]; wisp hooks receipts <session-root> --session <id> [--json]",
+        ),
+        spec(
+            CommandId::Extension,
+            &[],
+            CommandCategory::Session,
+            CommandSurface::Argv,
+            "list project extension bundles and scaffold a new one",
+            "wisp extension list [project-dir] [--json]; wisp extension init <name> [project-dir]",
         ),
         spec(
             CommandId::Tui,
@@ -1679,6 +1694,11 @@ fn spec(
             CommandTrust::Builtin,
             false,
         ),
+        CommandId::Extension => (
+            "<list [project-dir] [--json] | init <name> [project-dir]>",
+            CommandTrust::Builtin,
+            false,
+        ),
         CommandId::Usage | CommandId::List => ("[session-root]", CommandTrust::Builtin, false),
         CommandId::Login => ("<provider> [base-url]", CommandTrust::Builtin, false),
         CommandId::Auth => ("check [provider]", CommandTrust::Builtin, false),
@@ -2183,6 +2203,7 @@ mod tests {
                 "eval",
                 "events",
                 "exec",
+                "extension",
                 "fleet",
                 "goals",
                 "hooks",

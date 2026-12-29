@@ -35,6 +35,7 @@ mod eval_cli;
 mod events;
 mod export_html;
 mod export_md;
+mod extensions;
 mod external_auth;
 mod external_editor;
 mod fanout;
@@ -195,6 +196,8 @@ fn usage() -> ! {
     eprintln!("       wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]");
     eprintln!("       wisp schedules status [session-root] [--name <schedules>] [--json]");
     eprintln!("       wisp hooks list [project-dir] [--json]");
+    eprintln!("       wisp extension list [project-dir] [--json]");
+    eprintln!("       wisp extension init <name> [project-dir]");
     eprintln!("       wisp hooks receipts <session-root> --session <id> [--json]");
     eprintln!("       wisp answer --dir <session-root> --session <id> <qid> <y|n> (or --text <answer> <qid>)");
     eprintln!(
@@ -519,6 +522,7 @@ fn main() {
         CommandId::Channels => channel_cli::run(args.collect()),
         CommandId::Schedules => schedules_cli::run(args.collect()),
         CommandId::Hooks => hooks_cli::run(args.collect()),
+        CommandId::Extension => extensions::run(args.collect()),
         CommandId::Acp => {
             let rest: Vec<String> = args.collect();
             let mut root = None;

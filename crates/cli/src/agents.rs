@@ -38,6 +38,7 @@ pub struct AgentDef {
 
 fn discover_remote_assets(
     scope: &std::path::Path,
+    prefix: &str,
 ) -> std::collections::BTreeMap<String, (String, Result<crate::remote_agents::RemoteAgent, String>)>
 {
     let mut found = std::collections::BTreeMap::new();
@@ -83,18 +84,21 @@ fn discover_remote_assets(
         if !crate::remote_agents::is_remote_declaration(&probe) {
             continue;
         }
+        let mounted = format!("{prefix}{stem}");
         let result = if oversized {
             Err(format!(
-                "remote agent `{stem}`: declaration exceeds {} bytes",
+                "remote agent `{mounted}`: declaration exceeds {} bytes",
                 crate::remote_agents::MAX_ASSET_BYTES
             ))
         } else {
             match String::from_utf8(bytes) {
-                Ok(text) => crate::remote_agents::parse_remote_asset(stem, &text),
-                Err(_) => Err(format!("remote agent `{stem}`: declaration is not UTF-8")),
+                Ok(text) => crate::remote_agents::parse_remote_asset(&mounted, &text),
+                Err(_) => Err(format!(
+                    "remote agent `{mounted}`: declaration is not UTF-8"
+                )),
             }
         };
-        found.insert(stem.to_lowercase(), (stem.to_string(), result));
+        found.insert(stem.to_lowercase(), (mounted, result));
     }
     found
 }
@@ -110,12 +114,18 @@ impl AgentIndex {
     /// silently empty, like the command contributions: discovery
     /// is a startup enhancement, not a precondition.
     pub fn from_directory(scope: &std::path::Path) -> Self {
+        Self::from_directory_prefixed(scope, "")
+    }
+
+    /// Discover one explicit directory and mount every name under
+    /// `prefix` (extension bundles use `<extension>__`).
+    pub fn from_directory_prefixed(scope: &std::path::Path, prefix: &str) -> Self {
         let report = match CommandIndex::discover(&[scope]) {
             Ok(report) => report,
             Err(_) => return Self::default(),
         };
         let mut defs = std::collections::BTreeMap::new();
-        let remotes = discover_remote_assets(scope);
+        let remotes = discover_remote_assets(scope, prefix);
         for name in report.index.names() {
             if remotes.contains_key(&name.to_lowercase()) {
                 continue;
@@ -137,9 +147,9 @@ impl AgentIndex {
                 }
             }
             defs.insert(
-                name.to_lowercase(),
+                format!("{prefix}{}", name.to_lowercase()),
                 AgentDef {
-                    name: name.to_string(),
+                    name: format!("{prefix}{name}"),
                     description: description.join("\n"),
                     brief: asset.body.clone(),
                     tools,
@@ -153,7 +163,7 @@ impl AgentIndex {
                 Err(error) => (String::new(), Some(Err(error))),
             };
             defs.insert(
-                lower,
+                format!("{prefix}{lower}"),
                 AgentDef {
                     name: stem,
                     description,
@@ -164,6 +174,20 @@ impl AgentIndex {
             );
         }
         Self { defs }
+    }
+
+    /// Adds every agent from `other` whose name is not already present,
+    /// returning the names that collided. Existing entries win.
+    pub fn merge_new(&mut self, other: AgentIndex) -> Vec<String> {
+        let mut collisions = Vec::new();
+        for (key, def) in other.defs {
+            if self.defs.contains_key(&key) {
+                collisions.push(def.name);
+            } else {
+                self.defs.insert(key, def);
+            }
+        }
+        collisions
     }
 
     /// An agent by name, case-insensitively. `None` means unknown —

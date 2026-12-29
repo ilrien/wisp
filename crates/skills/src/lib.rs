@@ -419,6 +419,12 @@ impl SkillCatalog {
         self.skills.get(name)
     }
 
+    /// Inserts one already-parsed skill, replacing any same-name entry and
+    /// returning the replaced skill. Used by namespaced mounts.
+    pub fn insert_skill(&mut self, skill: Skill) -> Option<Skill> {
+        self.skills.insert(skill.manifest.name.clone(), skill)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Skill)> {
         self.skills.iter()
     }
@@ -1253,6 +1259,20 @@ pub fn parse_skill_dir(path: &Path) -> Result<Skill, SkillError> {
         source: path.to_path_buf(),
         tools,
     })
+}
+
+/// Parse a skill directory and rename it under a namespace prefix.
+///
+/// The prefixed name must still satisfy the skill name grammar and its
+/// qualified tool names must stay within the wire limit; a skill that
+/// cannot carry the prefix is refused rather than renamed silently.
+pub fn parse_mounted_skill_dir(path: &Path, prefix: &str) -> Result<Skill, SkillError> {
+    let mut skill = parse_skill_dir(path)?;
+    let name = format!("{prefix}{}", skill.manifest.name);
+    validate_skill_name(&skill.source, &name)?;
+    validate_qualified_tool_names(&name, &skill.tools)?;
+    skill.manifest.name = name;
+    Ok(skill)
 }
 
 fn parse_tool_file(path: &Path) -> Result<SkillTool, SkillError> {

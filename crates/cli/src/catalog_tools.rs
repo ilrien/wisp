@@ -127,25 +127,35 @@ impl CatalogToolsState {
                 "skills disabled: project untrusted (/trust always to load them)".to_string()
             });
         }
-        if !self.skills_root.is_dir() {
+        let mut skipped = 0usize;
+        if self.skills_root.is_dir() {
+            match SkillCatalog::discover(&[self.skills_root.as_path()]) {
+                Ok(report) => {
+                    self.skills = report.index;
+                    skipped += report.malformed.len() + report.collisions.len();
+                }
+                Err(error) => {
+                    self.skills = SkillCatalog::default();
+                    return Some(format!("skills disabled: {error}"));
+                }
+            }
+        } else {
             self.skills = SkillCatalog::default();
-            return None;
         }
-        match SkillCatalog::discover(&[self.skills_root.as_path()]) {
-            Ok(report) => {
-                self.skills = report.index;
-                let skipped = report.malformed.len() + report.collisions.len();
-                skipped.gt(&0).then(|| {
-                    format!(
-                        "skills: {skipped} skill file(s) skipped (run `wisp skills list` for details)"
-                    )
-                })
-            }
-            Err(error) => {
-                self.skills = SkillCatalog::default();
-                Some(format!("skills disabled: {error}"))
+        for extension in crate::extensions::discover(project_dir).extensions {
+            let (skills, errors) = crate::extensions::extension_skills(&extension);
+            skipped += errors.len();
+            for skill in skills {
+                if self.skills.get(&skill.manifest.name).is_some() {
+                    skipped += 1;
+                    continue;
+                }
+                self.skills.insert_skill(skill);
             }
         }
+        skipped.gt(&0).then(|| {
+            format!("skills: {skipped} skill file(s) skipped (run `wisp skills list` for details)")
+        })
     }
 }
 

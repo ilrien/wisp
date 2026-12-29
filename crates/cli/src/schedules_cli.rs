@@ -26,7 +26,7 @@ use schedules::dynamic::{
     DynamicPatch, DynamicSchedule, DynamicTiming, JournalScheduleProvider, NewDynamicSchedule,
     ScheduleProvider, TrustVerdict, CREATOR_PROJECT_OWNER,
 };
-use schedules::file::{discover_all, read_schedule, Schedule, ScheduleSet};
+use schedules::file::{read_schedule, Schedule, ScheduleSet};
 use schedules::journal::{journal_dir, read_journal, Fire, FireJournal, FireOutcome, FireRecord};
 use schedules::runner::{format_minute, FireDone, FireHandler, Runner, SystemClock, UtcMinute};
 use std::io::Write;
@@ -547,7 +547,7 @@ fn list(plan: &Plan) -> Result<(String, bool), String> {
         };
         return Ok((text, true));
     }
-    let discovery = discover_all(&plan.path);
+    let discovery = crate::extensions::schedule_discovery(&plan.path);
     let valid = discovery.invalid.is_empty();
     if plan.json {
         let schedules: Vec<String> = discovery
@@ -643,7 +643,7 @@ fn timing_from_plan(plan: &Plan) -> Result<Option<DynamicTiming>, (i32, String)>
 }
 
 fn ensure_no_static_collision(project: &Path, name: &str) -> Result<(), (i32, String)> {
-    let discovery = discover_all(project);
+    let discovery = crate::extensions::schedule_discovery(project);
     if discovery
         .schedules
         .iter()
@@ -939,7 +939,7 @@ fn first_line(text: &str) -> String {
 
 /// `run`: the foreground runner.
 fn run_schedules(plan: &Plan) -> ! {
-    let discovery = discover_all(&plan.path);
+    let discovery = crate::extensions::schedule_discovery(&plan.path);
     if !discovery.invalid.is_empty() {
         for error in &discovery.invalid {
             eprintln!("schedule refused: {error}");

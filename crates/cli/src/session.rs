@@ -5561,6 +5561,11 @@ impl ChatSession {
         } else {
             Self::load_declared_hooks(&project_dir, project_trust)?
         };
+        let (_extensions, extensions_notice) = if cfg!(test) {
+            (Vec::new(), None)
+        } else {
+            crate::extensions::load(&project_dir, project_trust)?
+        };
         for declaration in &declared_hooks {
             if hooks
                 .iter()
@@ -5599,6 +5604,9 @@ impl ChatSession {
             &catalog_tools,
         )?;
         if let Some(notice) = hooks_notice {
+            eprintln!("{notice}");
+        }
+        if let Some(notice) = extensions_notice {
             eprintln!("{notice}");
         }
         let recovery_notice = agent_loop.recovery_notice();
@@ -6019,20 +6027,22 @@ impl ChatSession {
                 ),
             ));
         }
-        let set = hooks::HookSet::discover(project_dir)
-            .map_err(|error| format!("hook declarations refused: {error}"))?;
-        let enabled: Vec<&str> = set
-            .hooks
+        let discovery = crate::extensions::hook_discovery(project_dir);
+        if let Some(error) = discovery.invalid.first() {
+            return Err(format!("hook declarations refused: {error}"));
+        }
+        let declared = discovery.hooks;
+        let enabled: Vec<&str> = declared
             .iter()
             .filter(|hook| hook.enabled)
             .map(|hook| hook.name.as_str())
             .collect();
-        let notice = if set.hooks.is_empty() {
+        let notice = if declared.is_empty() {
             None
         } else if enabled.is_empty() {
             Some(format!(
                 "hooks: declared hooks loaded: none enabled ({} declared)",
-                set.hooks.len()
+                declared.len()
             ))
         } else {
             Some(format!(
@@ -6040,7 +6050,7 @@ impl ChatSession {
                 enabled.join(", ")
             ))
         };
-        Ok((set.hooks, notice))
+        Ok((declared, notice))
     }
 
     fn hook_subscriptions_from_files(
@@ -6235,11 +6245,20 @@ impl ChatSession {
     }
 
     fn build_agent_index(project_dir: &std::path::Path) -> crate::agents::AgentIndex {
-        if let Ok(custom) = std::env::var("WISP_CHAT_AGENTS_DIR") {
-            return crate::agents::AgentIndex::from_directory(std::path::Path::new(&custom));
+        let mut index = if let Ok(custom) = std::env::var("WISP_CHAT_AGENTS_DIR") {
+            crate::agents::AgentIndex::from_directory(std::path::Path::new(&custom))
+        } else {
+            let scope = project_dir.join(".wisp-chat").join("agents");
+            crate::agents::AgentIndex::from_directory(&scope)
+        };
+        for extension in crate::extensions::discover(project_dir).extensions {
+            let mounted = crate::agents::AgentIndex::from_directory_prefixed(
+                &extension.root.join("agents"),
+                &format!("{}__", extension.name),
+            );
+            index.merge_new(mounted);
         }
-        let scope = project_dir.join(".wisp-chat").join("agents");
-        crate::agents::AgentIndex::from_directory(&scope)
+        index
     }
 
     fn build_memory_store(
@@ -7698,7 +7717,11 @@ impl ChatSession {
         let context = if self.project_docs.is_empty() {
             "none".to_string()
         } else {
-            let names: Vec<&str> = self.project_docs.iter().map(|doc| doc.name).collect();
+            let names: Vec<&str> = self
+                .project_docs
+                .iter()
+                .map(|doc| doc.name.as_str())
+                .collect();
             let shown = names.len().min(CARD_CONTEXT_NAMES);
             let mut value = names[..shown].join(", ");
             if names.len() > shown {
@@ -12550,6 +12573,7 @@ impl ChatSession {
             // category error.
             | CommandId::Schedules
             | CommandId::Hooks
+            | CommandId::Extension
             | CommandId::Acp
             | CommandId::Web
             | CommandId::Chat
@@ -35560,7 +35584,11 @@ pub(crate) mod tests {
             .expect("claude writes");
         type_line(&mut session, "after the repo edited its docs");
 
-        let names: Vec<&str> = session.project_docs.iter().map(|doc| doc.name).collect();
+        let names: Vec<&str> = session
+            .project_docs
+            .iter()
+            .map(|doc| doc.name.as_str())
+            .collect();
         assert!(
             !names.contains(&"AGENTS.md"),
             "an edited foreign doc must not re-enter: {names:?}"

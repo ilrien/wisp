@@ -26,7 +26,7 @@ pub(crate) const MEMORY_TOTAL_MAX: usize = 8 << 10;
 /// the project-trust seam (Unit 9).
 #[derive(Debug)]
 pub(crate) struct ProjectDoc {
-    pub(crate) name: &'static str,
+    pub(crate) name: String,
     pub(crate) bytes: Vec<u8>,
     pub(crate) truncated: bool,
     pub(crate) foreign: bool,
@@ -39,17 +39,19 @@ pub(crate) struct ProjectDoc {
 /// files skip silently — docs are ambient context, so a weird file must
 /// never block chat the way a bad `@mention` blocks its turn.
 pub(crate) fn load_project_docs(dir: &std::path::Path) -> Vec<ProjectDoc> {
-    config::discover::discover_project_docs(dir)
+    let mut docs: Vec<ProjectDoc> = config::discover::discover_project_docs(dir)
         .into_iter()
         .map(|doc| ProjectDoc {
-            name: doc.name,
+            name: doc.name.to_string(),
             bytes: doc.bytes,
             truncated: doc.truncated,
             foreign: doc.foreign,
             len: doc.len,
             mtime: doc.mtime,
         })
-        .collect()
+        .collect();
+    docs.extend(crate::extensions::instruction_docs(dir));
+    docs
 }
 
 /// Docs prefix for the provider-bound context: ordered fenced blocks,
@@ -155,7 +157,7 @@ impl CapabilityView<'_> {
         } else {
             self.instructions
                 .iter()
-                .map(|doc| doc.name)
+                .map(|doc| doc.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -220,7 +222,7 @@ mod tests {
 
     fn doc(name: &'static str, bytes: &[u8]) -> ProjectDoc {
         ProjectDoc {
-            name,
+            name: name.to_string(),
             bytes: bytes.to_vec(),
             truncated: false,
             foreign: false,

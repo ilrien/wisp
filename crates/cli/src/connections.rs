@@ -580,59 +580,58 @@ pub(crate) fn build_runtime(
     if trust == Some(config::trust::Trust::Never) {
         return (OpenApiConnections::default(), Vec::new());
     }
-    let dir = project_dir.join(CONNECTIONS_DIR);
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (OpenApiConnections::default(), Vec::new())
-        }
-        Err(error) => {
-            return (
-                OpenApiConnections::default(),
-                vec![format!(
-                    "connections disabled: cannot read {}: {error}",
-                    dir.display()
-                )],
-            )
-        }
-    };
-    let mut files: Vec<PathBuf> = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            continue;
+    let mut files: Vec<(PathBuf, String, PathBuf)> = Vec::new();
+    for (dir, prefix) in crate::extensions::connection_roots(project_dir) {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return (
+                    OpenApiConnections::default(),
+                    vec![format!(
+                        "connections disabled: cannot read {}: {error}",
+                        dir.display()
+                    )],
+                )
+            }
         };
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_file() {
-            continue;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_text) = name.to_str() else {
+                continue;
+            };
+            if name_text.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            files.push((path, prefix.clone(), dir.clone()));
         }
-        let name = entry.file_name();
-        let Some(name_text) = name.to_str() else {
-            continue;
-        };
-        if name_text.starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
-            continue;
-        }
-        files.push(path);
     }
-    files.sort();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
     if files.len() > MAX_CONNECTION_FILES {
         return (
             OpenApiConnections::default(),
             vec![format!(
                 "connections disabled: more than {MAX_CONNECTION_FILES} connection files under {}",
-                dir.display()
+                project_dir.join(CONNECTIONS_DIR).display()
             )],
         );
     }
     let mut notices: Vec<String> = Vec::new();
     let mut connections: Vec<OpenApiConnection> = Vec::new();
-    for path in files {
+    for (path, prefix, dir) in files {
         let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
             notices.push(format!(
                 "connection {} refused: file name is not UTF-8",
@@ -640,7 +639,7 @@ pub(crate) fn build_runtime(
             ));
             continue;
         };
-        let name = stem.to_string();
+        let name = format!("{prefix}{stem}");
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {

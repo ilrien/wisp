@@ -14,7 +14,6 @@ use schedules::dynamic::{
     validate_dynamic_payload, validate_name, DynamicPatch, DynamicSchedule, DynamicTiming,
     JournalScheduleProvider, NewDynamicSchedule, ScheduleProvider, CREATOR_PROJECT_OWNER,
 };
-use schedules::file::discover_all;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -237,7 +236,7 @@ pub(crate) fn parse_request(args: &[u8]) -> Result<ScheduleAction, String> {
 }
 
 fn ensure_no_static_collision(project_dir: &Path, name: &str) -> Result<(), String> {
-    let discovery = discover_all(project_dir);
+    let discovery = crate::extensions::schedule_discovery(project_dir);
     if discovery
         .schedules
         .iter()

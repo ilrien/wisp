@@ -10,7 +10,7 @@
 //! the session's `hook-receipts/` journal (`docs/design/hook-receipts-v0.md`)
 //! lock-free and read-only.
 
-use hooks::declaration::{class_word, discover_all, HookDeclaration, HookDiscovery, HOOKS_DIR};
+use hooks::declaration::{class_word, HookDeclaration, HookDiscovery, HOOKS_DIR};
 use hooks::{read_receipts, ReceiptRecord, HOOK_RECEIPTS_DIR};
 use std::path::{Path, PathBuf};
 
@@ -253,7 +253,7 @@ pub(crate) fn run(args: Vec<String>) -> ! {
             let rest: Vec<String> = rest.iter().map(|word| word.to_string()).collect();
             match plan(&rest) {
                 Ok(plan) => {
-                    let discovery = discover_all(&plan.project);
+                    let discovery = crate::extensions::hook_discovery(&plan.project);
                     let (text, valid) = render(&discovery, &plan.project, plan.json);
                     println!("{text}");
                     std::process::exit(if valid { 0 } else { 1 });

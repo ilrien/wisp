@@ -128,7 +128,13 @@ pub struct HookDiscovery {
 /// Discovers every declaration under a project root, collecting the files
 /// that refused instead of stopping at the first one.
 pub fn discover_all(root: &Path) -> HookDiscovery {
-    let dir = root.join(HOOKS_DIR);
+    discover_dir(&root.join(HOOKS_DIR))
+}
+
+/// Discovers every declaration file directly under `dir`, collecting the
+/// files that refused instead of stopping at the first one. Missing
+/// directories are empty.
+pub fn discover_dir(dir: &Path) -> HookDiscovery {
     let mut hooks = Vec::new();
     let mut invalid = Vec::new();
     let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();

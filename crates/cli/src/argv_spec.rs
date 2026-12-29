@@ -297,6 +297,26 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
         ],
     },
     ArgvCommand {
+        name: "extension",
+        verbs: &[
+            ArgvVerb {
+                name: "list",
+                flags: &["--json"],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "init",
+                flags: &[],
+                positionals: &[],
+                values: &[],
+            },
+        ],
+        flags: &[],
+        positionals: &[],
+        values: &[],
+    },
+    ArgvCommand {
         name: "fanout",
         verbs: &[],
         flags: &["--worktrees"],

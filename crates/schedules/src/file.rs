@@ -100,7 +100,13 @@ impl ScheduleSet {
 /// Discovers every schedule under a project root, collecting the files
 /// that refused instead of stopping at the first one.
 pub fn discover_all(root: &Path) -> Discovery {
-    let dir = root.join(SCHEDULES_DIR);
+    discover_dir(&root.join(SCHEDULES_DIR))
+}
+
+/// Discovers every schedule file directly under `dir`, collecting the
+/// files that refused instead of stopping at the first one. Missing
+/// directories are empty.
+pub fn discover_dir(dir: &Path) -> Discovery {
     let mut schedules = Vec::new();
     let mut invalid = Vec::new();
     let mut seen: BTreeMap<String, PathBuf> = BTreeMap::new();

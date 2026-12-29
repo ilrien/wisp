@@ -30,6 +30,73 @@ pub struct AgentDef {
     pub brief: String,
     /// An optional exact-name tool allowlist from the asset header.
     pub tools: Result<Option<BTreeSet<String>>, String>,
+    /// A remote declaration, when this asset is a `> @remote:` header-only
+    /// file instead of a local brief. `Some(Err(_))` keeps an invalid
+    /// declaration listed with its reason and never selectable or callable.
+    pub remote: Option<Result<crate::remote_agents::RemoteAgent, String>>,
+}
+
+fn discover_remote_assets(
+    scope: &std::path::Path,
+) -> std::collections::BTreeMap<String, (String, Result<crate::remote_agents::RemoteAgent, String>)>
+{
+    let mut found = std::collections::BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(scope) else {
+        return found;
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("md") {
+            continue;
+        }
+        files.push(path);
+    }
+    files.sort();
+    for path in files {
+        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        if file
+            .take(crate::remote_agents::MAX_ASSET_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            continue;
+        }
+        let oversized = bytes.len() > crate::remote_agents::MAX_ASSET_BYTES;
+        let probe = String::from_utf8_lossy(&bytes);
+        if !crate::remote_agents::is_remote_declaration(&probe) {
+            continue;
+        }
+        let result = if oversized {
+            Err(format!(
+                "remote agent `{stem}`: declaration exceeds {} bytes",
+                crate::remote_agents::MAX_ASSET_BYTES
+            ))
+        } else {
+            match String::from_utf8(bytes) {
+                Ok(text) => crate::remote_agents::parse_remote_asset(stem, &text),
+                Err(_) => Err(format!("remote agent `{stem}`: declaration is not UTF-8")),
+            }
+        };
+        found.insert(stem.to_lowercase(), (stem.to_string(), result));
+    }
+    found
 }
 
 /// Discovered agents by lowercase name.
@@ -48,7 +115,11 @@ impl AgentIndex {
             Err(_) => return Self::default(),
         };
         let mut defs = std::collections::BTreeMap::new();
+        let remotes = discover_remote_assets(scope);
         for name in report.index.names() {
+            if remotes.contains_key(&name.to_lowercase()) {
+                continue;
+            }
             let Some(asset) = report.index.get(name) else {
                 continue;
             };
@@ -72,6 +143,23 @@ impl AgentIndex {
                     description: description.join("\n"),
                     brief: asset.body.clone(),
                     tools,
+                    remote: None,
+                },
+            );
+        }
+        for (lower, (stem, result)) in remotes {
+            let (description, remote) = match result {
+                Ok(remote) => (remote.description.clone(), Some(Ok(remote))),
+                Err(error) => (String::new(), Some(Err(error))),
+            };
+            defs.insert(
+                lower,
+                AgentDef {
+                    name: stem,
+                    description,
+                    brief: String::new(),
+                    tools: Ok(None),
+                    remote,
                 },
             );
         }
@@ -92,6 +180,26 @@ impl AgentIndex {
     /// Whether the definition may run: the name must ride a turn
     /// marker, and the brief must be non-empty and within cap.
     pub fn validate(def: &AgentDef) -> Result<(), String> {
+        if let Some(remote) = &def.remote {
+            let remote = match remote {
+                Ok(remote) => remote,
+                Err(error) => return Err(error.clone()),
+            };
+            crate::remote_agents::validate_remote_agent(&def.name, remote)?;
+            if !def.brief.trim().is_empty() {
+                return Err(format!(
+                    "agent `{}`: remote agents have no local brief",
+                    def.name
+                ));
+            }
+            if !matches!(&def.tools, Ok(None)) {
+                return Err(format!(
+                    "agent `{}`: remote agents cannot declare @tools",
+                    def.name
+                ));
+            }
+            return Ok(());
+        }
         let name = def.name.to_lowercase();
         if name.is_empty()
             || name.len() > 32
@@ -203,6 +311,7 @@ mod tests {
             description: String::new(),
             brief: "Read.".to_string(),
             tools: Ok(None),
+            remote: None,
         };
         assert!(AgentIndex::validate(&good).is_ok());
         for (name, brief, reason) in [
@@ -216,6 +325,7 @@ mod tests {
                 description: String::new(),
                 brief: brief.to_string(),
                 tools: Ok(None),
+                remote: None,
             };
             let error = AgentIndex::validate(&def).expect_err("refused");
             assert!(error.contains(reason), "{name:?} names {reason}: {error}");
@@ -225,6 +335,7 @@ mod tests {
             description: String::new(),
             brief: "x".repeat(MAX_AGENT_BRIEF_BYTES + 1),
             tools: Ok(None),
+            remote: None,
         };
         let error = AgentIndex::validate(&big).expect_err("refused");
         assert!(error.contains("over the"), "the cap is named: {error}");

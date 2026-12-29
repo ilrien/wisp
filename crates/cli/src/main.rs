@@ -58,6 +58,7 @@ mod provider_selection;
 mod queue;
 mod recall;
 mod recovery;
+mod remote_agents;
 mod repo;
 mod report;
 mod result_schema;

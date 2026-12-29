@@ -123,8 +123,11 @@ fn extension_list_prints_prefixed_assets_and_reports_invalid_bundles() {
     );
     assert_eq!(listed.status.code(), Some(1), "{listed:?}");
     let stdout = String::from_utf8_lossy(&listed.stdout);
-    assert!(stdout.contains("invalid extension"), "{stdout}");
-    assert!(stdout.contains("description"), "{stdout}");
+    assert!(stdout.contains("\"invalid\":["), "{stdout}");
+    assert!(
+        stdout.contains("missing manifest field `description`"),
+        "{stdout}"
+    );
 }
 
 #[test]

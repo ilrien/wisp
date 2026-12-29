@@ -27550,6 +27550,7 @@ pub(crate) mod tests {
                 "eval",
                 "events",
                 "exec",
+                "extension",
                 "fleet",
                 "goals",
                 "hooks",

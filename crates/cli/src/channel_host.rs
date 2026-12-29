@@ -273,7 +273,10 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
     };
     match scope {
         "dm" | "channel" => {
-            if !valid_id(id) || id.contains(':') {
+            // Teams conversation ids carry colons (`19:...@thread.tacv2`,
+            // `a:1...`); the split is already bounded at three parts, so a
+            // Teams id is kept whole.
+            if !valid_id(id) || (adapter != "teams" && id.contains(':')) {
                 return Err(format!("conversation {conversation:?} has an unusable id"));
             }
             Ok(id.to_string())

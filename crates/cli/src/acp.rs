@@ -444,33 +444,24 @@ fn turn(
     prompt: &str,
     active: &ActiveTurn,
 ) -> Result<&'static str, RpcError> {
+    let session =
+        SessionId::new(sid).map_err(|_| RpcError::new(ERR_INTERNAL, "Invalid session id"))?;
+    let mut runner = open_journal(root, &session);
+    let mut cursor = 0u64;
+    if let Some(journal) = runner.as_ref() {
+        drain_journal(journal, &mut cursor, |_, _| {})?;
+    }
     let turn = serve::spawn_turn_child(&shared.host, root, sid, prompt)
         .map_err(|error| RpcError::new(ERR_INTERNAL, error))?;
     let serve::TurnChild { child, result } = turn;
     *active.child.lock().expect("acp child") = Some(child);
-    let session =
-        SessionId::new(sid).map_err(|_| RpcError::new(ERR_INTERNAL, "Invalid session id"))?;
-    let runner = HeadlessRunner::open(&root.join("segments"), session, "wisp-acp")
-        .map_err(|_| RpcError::new(ERR_INTERNAL, "Cannot open the session journal"))?;
-    let mut cursor = 0u64;
-    drain_journal(&runner, &mut cursor, |_, _| {})?;
     let mut cancelled_signal = false;
     let mut cancel_at: Option<Instant> = None;
     let final_result = loop {
-        drain_journal(&runner, &mut cursor, |sequence, text| {
-            let bounded = bound_text(text);
-            let update = format!(
-                concat!(
-                    r#"{{"sessionId":{},"update":{{"sessionUpdate":"agent_message_chunk","#,
-                    r#""messageId":{},"content":{{"type":"text","text":{}}}}}}}"#
-                ),
-                json_string(sid),
-                json_string(&format!("wisp-{sid}-s{sequence}")),
-                json_string(&bounded)
-            );
-            let line = notification_message("session/update", &update);
-            let _ = write_line(shared, &line);
-        })?;
+        if runner.is_none() {
+            runner = open_journal(root, &session);
+        }
+        emit_journal(shared, runner.as_ref(), &mut cursor, sid)?;
         let exited = {
             let mut slot = active.child.lock().expect("acp child");
             match slot.as_mut() {
@@ -506,7 +497,40 @@ fn turn(
         }
         std::thread::sleep(POLL_INTERVAL);
     };
-    drain_journal(&runner, &mut cursor, |sequence, text| {
+    if runner.is_none() {
+        runner = open_journal(root, &session);
+    }
+    emit_journal(shared, runner.as_ref(), &mut cursor, sid)?;
+    let cancelled =
+        active.cancelled.load(Ordering::SeqCst) || final_result.outcome == Some("cancelled");
+    Ok(if cancelled {
+        "cancelled"
+    } else {
+        match final_result.outcome {
+            Some("completed") | Some("partial") => "end_turn",
+            _ => "refusal",
+        }
+    })
+}
+
+fn open_journal(root: &Path, session: &SessionId) -> Option<HeadlessRunner> {
+    let segments = root.join("segments");
+    if !segments.is_dir() {
+        return None;
+    }
+    HeadlessRunner::open(&segments, session.clone(), "wisp-acp").ok()
+}
+
+fn emit_journal(
+    shared: &Shared,
+    runner: Option<&HeadlessRunner>,
+    cursor: &mut u64,
+    sid: &str,
+) -> Result<(), RpcError> {
+    let Some(runner) = runner else {
+        return Ok(());
+    };
+    drain_journal(runner, cursor, |sequence, text| {
         let bounded = bound_text(text);
         let update = format!(
             concat!(
@@ -519,16 +543,6 @@ fn turn(
         );
         let line = notification_message("session/update", &update);
         let _ = write_line(shared, &line);
-    })?;
-    let cancelled =
-        active.cancelled.load(Ordering::SeqCst) || final_result.outcome == Some("cancelled");
-    Ok(if cancelled {
-        "cancelled"
-    } else {
-        match final_result.outcome {
-            Some("completed") | Some("partial") => "end_turn",
-            _ => "refusal",
-        }
     })
 }
 

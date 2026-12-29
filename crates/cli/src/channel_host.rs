@@ -8,6 +8,7 @@
 //! adapter crate stays free of `corelib` and never learns which sink it
 //! has.
 
+use crate::channel_delivery::{self, DeliveryRecord};
 use channels::address;
 use corelib::inbox::{self, SteerMessage};
 use corelib::{EventKind, SessionId};
@@ -362,6 +363,7 @@ fn steer_receipt_from_event(event: &corelib::EventEnvelope, prefix: &[u8]) -> Op
 struct SessionState {
     active: bool,
     receipts: BTreeMap<String, DeliveryState>,
+    delivery_receipts: BTreeMap<String, DeliveryState>,
     decisions: BTreeSet<String>,
     journal_receipts: BTreeSet<String>,
     journal_loaded: bool,
@@ -437,10 +439,24 @@ impl SessionSink for ChannelHost {
         if let Some(recorded) = session_state.receipts.get(&turn.receipt) {
             return Ok(*recorded);
         }
+        let delivery_dir = root.join(channel_delivery::DELIVERY_DIR);
         if !session_state.journal_loaded {
-            session_state.journal_loaded = true;
             let scanned = scan_journal_steer_receipts(&root, &session).unwrap_or_default();
+            let recorded = channel_delivery::read_records(&delivery_dir, &session)
+                .map_err(|error| format!("cannot read channel deliveries: {error}"))?;
             session_state.journal_receipts.extend(scanned);
+            for record in recorded {
+                session_state
+                    .delivery_receipts
+                    .insert(record.receipt, record.state);
+            }
+            session_state.journal_loaded = true;
+        }
+        if let Some(recorded) = session_state.delivery_receipts.get(&turn.receipt) {
+            session_state
+                .receipts
+                .insert(turn.receipt.clone(), *recorded);
+            return Ok(*recorded);
         }
         if session_state.journal_receipts.contains(&turn.receipt) {
             session_state
@@ -451,6 +467,22 @@ impl SessionSink for ChannelHost {
         if session_state.active {
             std::fs::create_dir_all(&root)
                 .map_err(|error| format!("cannot prepare {}: {error}", root.display()))?;
+            channel_delivery::append_record(
+                &delivery_dir,
+                &session,
+                &DeliveryRecord {
+                    session: turn.session_id.clone(),
+                    receipt: turn.receipt.clone(),
+                    state: DeliveryState::Steered,
+                },
+            )
+            .map_err(|error| format!("cannot record channel delivery: {error}"))?;
+            session_state
+                .receipts
+                .insert(turn.receipt.clone(), DeliveryState::Steered);
+            session_state
+                .delivery_receipts
+                .insert(turn.receipt.clone(), DeliveryState::Steered);
             let path = inbox::inbox_path(&root);
             inbox::append(
                 &path,
@@ -461,14 +493,27 @@ impl SessionSink for ChannelHost {
                 },
             )
             .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-            session_state
-                .receipts
-                .insert(turn.receipt.clone(), DeliveryState::Steered);
             return Ok(DeliveryState::Steered);
         }
 
         std::fs::create_dir_all(&root)
             .map_err(|error| format!("cannot prepare {}: {error}", root.display()))?;
+        channel_delivery::append_record(
+            &delivery_dir,
+            &session,
+            &DeliveryRecord {
+                session: turn.session_id.clone(),
+                receipt: turn.receipt.clone(),
+                state: DeliveryState::Started,
+            },
+        )
+        .map_err(|error| format!("cannot record channel delivery: {error}"))?;
+        session_state
+            .receipts
+            .insert(turn.receipt.clone(), DeliveryState::Started);
+        session_state
+            .delivery_receipts
+            .insert(turn.receipt.clone(), DeliveryState::Started);
         let request = TurnRequest {
             root: root.clone(),
             session_id: turn.session_id.clone(),
@@ -478,9 +523,6 @@ impl SessionSink for ChannelHost {
         let handle = self.inner.runner.spawn(&request)?;
         let thread_route = route;
         session_state.active = true;
-        session_state
-            .receipts
-            .insert(turn.receipt.clone(), DeliveryState::Started);
 
         let inner = Arc::clone(&self.inner);
         let thread_session = turn.session_id.clone();
@@ -512,7 +554,6 @@ impl SessionSink for ChannelHost {
             })
         {
             session_state.active = false;
-            session_state.receipts.remove(&turn.receipt);
             return Err(format!("cannot start turn monitor: {error}"));
         }
         Ok(DeliveryState::Started)
@@ -1278,6 +1319,232 @@ mod tests {
         let bounded = bound_reply_text(multi);
         assert!(bounded.ends_with(TRUNCATED_MARKER));
         assert!(bounded.len() <= MAX_REPLY_BYTES);
+    }
+
+    fn host_over(
+        dir: &Path,
+        runner: Arc<FakeRunner>,
+    ) -> (ChannelHost, Receiver<ChannelReply>, Arc<Mutex<Vec<String>>>) {
+        let (tx, rx) = mpsc::channel();
+        let logs = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&logs);
+        let log: LogFn = Arc::new(move |line: &str| {
+            sink.lock().expect("logs lock").push(line.to_string());
+        });
+        let runner_dyn: Arc<dyn TurnRunner> = Arc::clone(&runner) as Arc<dyn TurnRunner>;
+        let host = ChannelHost::new(dir.to_path_buf(), true, runner_dyn, tx, log);
+        (host, rx, logs)
+    }
+
+    #[derive(Debug, Default)]
+    struct JournalCheckingRunner {
+        spawned: Mutex<Vec<TurnRequest>>,
+        seen_at_spawn: Mutex<Vec<Vec<DeliveryRecord>>>,
+        gates: Mutex<Vec<Arc<FakeGate>>>,
+    }
+
+    impl TurnRunner for JournalCheckingRunner {
+        fn spawn(&self, request: &TurnRequest) -> Result<Box<dyn TurnHandle>, String> {
+            let session = SessionId::new(request.session_id.clone()).expect("session id");
+            let records = channel_delivery::read_records(
+                &request.root.join(channel_delivery::DELIVERY_DIR),
+                &session,
+            )?;
+            self.seen_at_spawn.lock().expect("seen lock").push(records);
+            self.spawned
+                .lock()
+                .expect("spawned lock")
+                .push(request.clone());
+            let gate = Arc::new(FakeGate::default());
+            self.gates
+                .lock()
+                .expect("gates lock")
+                .push(Arc::clone(&gate));
+            Ok(Box::new(FakeHandle { gate }))
+        }
+    }
+
+    #[test]
+    fn a_started_turn_records_its_delivery_before_the_child_spawns() {
+        let scratch = Scratch::new("write-ahead");
+        let runner = Arc::new(JournalCheckingRunner::default());
+        let (tx, _rx) = mpsc::channel();
+        let log: LogFn = Arc::new(|_: &str| {});
+        let runner_dyn: Arc<dyn TurnRunner> = Arc::clone(&runner) as Arc<dyn TurnRunner>;
+        let host = ChannelHost::new(scratch.path().to_path_buf(), true, runner_dyn, tx, log);
+        let turn = slack_turn("C1", "slack:EvBefore", "hello");
+        assert_eq!(
+            host.deliver(&turn).expect("the idle turn starts"),
+            DeliveryState::Started
+        );
+        let seen = runner.seen_at_spawn.lock().expect("seen lock");
+        assert_eq!(seen.len(), 1, "one child spawned");
+        assert_eq!(
+            seen[0],
+            vec![DeliveryRecord {
+                session: turn.session_id.clone(),
+                receipt: turn.receipt.clone(),
+                state: DeliveryState::Started,
+            }],
+            "the started record is already journaled when the child spawns"
+        );
+        drop(seen);
+        let gate = runner.gates.lock().expect("gates lock")[0].clone();
+        gate.release(TurnOutcome { reply: None });
+    }
+
+    #[test]
+    fn a_started_delivery_receipt_survives_a_fresh_host_without_a_second_turn() {
+        let f = fixture("restart-started");
+        let turn = slack_turn("C1", "slack:EvRestart", "hello");
+        assert_eq!(
+            f.host.deliver(&turn).expect("first starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(0).release(TurnOutcome { reply: None });
+
+        let runner2 = Arc::new(FakeRunner::default());
+        let (host2, _rx2, _logs2) = host_over(f.scratch.path(), Arc::clone(&runner2));
+        assert_eq!(
+            host2.deliver(&turn).expect("redelivery after restart"),
+            DeliveryState::Started
+        );
+        assert!(
+            runner2.spawned().is_empty(),
+            "a fresh host starts no second turn for the recorded receipt"
+        );
+        let session = SessionId::new(turn.session_id.clone()).expect("session");
+        let records = channel_delivery::read_records(
+            &f.scratch
+                .path()
+                .join(&turn.session_id)
+                .join(channel_delivery::DELIVERY_DIR),
+            &session,
+        )
+        .expect("journal reads");
+        assert_eq!(records.len(), 1, "no second record is appended");
+        assert_eq!(records[0].state, DeliveryState::Started);
+    }
+
+    #[test]
+    fn a_steered_delivery_receipt_survives_a_fresh_host_without_a_second_steer() {
+        let f = fixture("restart-steered");
+        let first = slack_turn("C1", "slack:EvStart", "first");
+        let session_id = first.session_id.clone();
+        assert_eq!(
+            f.host.deliver(&first).expect("starts"),
+            DeliveryState::Started
+        );
+        let second = ChannelTurn {
+            conversation: first.conversation.clone(),
+            session_id: session_id.clone(),
+            receipt: "slack:EvSteer".to_string(),
+            prompt: "second".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&second).expect("busy steers"),
+            DeliveryState::Steered
+        );
+        let root = f.scratch.path().join(&session_id);
+
+        let runner2 = Arc::new(FakeRunner::default());
+        let (host2, _rx2, _logs2) = host_over(f.scratch.path(), Arc::clone(&runner2));
+        assert_eq!(
+            host2.deliver(&second).expect("redelivery after restart"),
+            DeliveryState::Steered
+        );
+        assert!(runner2.spawned().is_empty());
+        let (messages, _) =
+            inbox::read_from(&root.join(inbox::INBOX_FILE), 0).expect("inbox reads");
+        assert_eq!(messages.len(), 1, "a restart appends no second steer line");
+        f.runner.gate(0).release(TurnOutcome { reply: None });
+    }
+
+    #[test]
+    fn a_delivery_journal_failure_refuses_the_turn_and_starts_nothing() {
+        let f = fixture("journal-fail");
+        let turn = slack_turn("C1", "slack:EvFail", "hello");
+        let root = f.scratch.path().join(&turn.session_id);
+        std::fs::create_dir_all(&root).expect("session root");
+        std::fs::write(root.join(channel_delivery::DELIVERY_DIR), b"blocker")
+            .expect("blocker file");
+        let error = f.host.deliver(&turn).expect_err("journal failure refuses");
+        assert!(error.contains("channel delivery"), "{error}");
+        assert!(f.runner.spawned().is_empty(), "nothing started");
+        assert!(!root.join(inbox::INBOX_FILE).exists(), "nothing steered");
+    }
+
+    #[test]
+    fn an_inbox_failure_returns_err_without_starting_a_second_turn() {
+        let f = fixture("inbox-fail");
+        let first = slack_turn("C1", "slack:EvOne", "first");
+        let session_id = first.session_id.clone();
+        assert_eq!(
+            f.host.deliver(&first).expect("starts"),
+            DeliveryState::Started
+        );
+        let root = f.scratch.path().join(&session_id);
+        std::fs::create_dir_all(root.join(inbox::INBOX_FILE)).expect("blocked inbox path");
+        let second = ChannelTurn {
+            conversation: first.conversation.clone(),
+            session_id: session_id.clone(),
+            receipt: "slack:EvBlocked".to_string(),
+            prompt: "second".to_string(),
+        };
+        let error = f
+            .host
+            .deliver(&second)
+            .expect_err("inbox failure is returned");
+        assert!(error.contains("cannot write"), "{error}");
+        assert_eq!(f.runner.spawned().len(), 1, "no second turn child");
+        assert_eq!(
+            f.host
+                .deliver(&second)
+                .expect("the record was consumed before the inbox failure"),
+            DeliveryState::Steered
+        );
+        f.runner.gate(0).release(TurnOutcome { reply: None });
+    }
+
+    #[test]
+    fn an_unreadable_delivery_journal_fails_closed() {
+        let f = fixture("journal-corrupt");
+        let turn = slack_turn("C1", "slack:EvCorrupt", "hello");
+        let session = SessionId::new(turn.session_id.clone()).expect("session");
+        let dir = f
+            .scratch
+            .path()
+            .join(&turn.session_id)
+            .join(channel_delivery::DELIVERY_DIR);
+        channel_delivery::append_record(
+            &dir,
+            &session,
+            &DeliveryRecord {
+                session: turn.session_id.clone(),
+                receipt: "slack:Older".to_string(),
+                state: DeliveryState::Started,
+            },
+        )
+        .expect("seed record");
+        let mut corrupted = false;
+        for entry in std::fs::read_dir(&dir).expect("journal dir") {
+            let path = entry.expect("entry").path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("seg-"))
+            {
+                std::fs::write(&path, b"corrupt").expect("corrupt segment");
+                corrupted = true;
+            }
+        }
+        assert!(corrupted, "found a segment to corrupt");
+        let error = f
+            .host
+            .deliver(&turn)
+            .expect_err("an unreadable journal fails closed");
+        assert!(error.contains("cannot read channel deliveries"), "{error}");
+        assert!(f.runner.spawned().is_empty(), "nothing started");
     }
 
     fn plant_steer_note(root: &Path, session: &str, receipt: &str) {

@@ -11,6 +11,7 @@
 //! and resolving the missing `SessionView::set_mask_input` API the picker
 //! depends on. See `docs/design/pi-terminal-parity.md`.
 
+mod a2a;
 mod agents;
 mod answer;
 mod argv_spec;

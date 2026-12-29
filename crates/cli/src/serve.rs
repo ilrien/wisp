@@ -54,23 +54,24 @@ pub fn run(root: &Path, port: u16, demo: bool) {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StubRule {
-    tool: String,
-    output: String,
+pub(crate) struct StubRule {
+    pub(crate) tool: String,
+    pub(crate) output: String,
 }
 
 #[derive(Default)]
-struct ServeState {
+pub(crate) struct ServeState {
     runs: BTreeMap<String, Run>,
     busy: BTreeSet<String>,
     ended: BTreeSet<String>,
     stubs: BTreeMap<String, Vec<StubRule>>,
+    cancelled: BTreeSet<String>,
     next_token: u64,
 }
 
-struct Host {
-    root: PathBuf,
-    address: String,
+pub(crate) struct Host {
+    pub(crate) root: PathBuf,
+    pub(crate) address: String,
     token: String,
     demo: bool,
     state: Mutex<ServeState>,
@@ -298,10 +299,10 @@ fn spawn_turn(
     })
 }
 
-struct ApiError {
-    status: u16,
-    code: &'static str,
-    message: String,
+pub(crate) struct ApiError {
+    pub(crate) status: u16,
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
 }
 
 impl ApiError {
@@ -447,7 +448,7 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-fn respond_json(stream: &mut TcpStream, status: u16, body: &str) {
+pub(crate) fn respond_json(stream: &mut TcpStream, status: u16, body: &str) {
     let reason = reason_phrase(status);
     let authenticate = if status == 401 {
         "WWW-Authenticate: Bearer\r\n"
@@ -483,14 +484,17 @@ enum Route {
     End(String),
     Stubs(String),
     Stream(String),
+    AgentCard,
+    A2a,
     Unknown,
 }
 
 impl Route {
     fn allows(&self, method: &str) -> bool {
         match self {
-            Route::Health | Route::Info | Route::Stream(_) => method == "GET",
+            Route::Health | Route::Info | Route::Stream(_) | Route::AgentCard => method == "GET",
             Route::Stubs(_) => method == "GET" || method == "POST",
+            Route::A2a => method == "POST",
             Route::Unknown => true,
             _ => method == "POST",
         }
@@ -536,6 +540,8 @@ fn classify(path: &str) -> Result<Route, ApiError> {
         .ok_or_else(|| invalid("Request path must start with '/'"))?;
     let segments: Vec<&str> = rest.split('/').collect();
     Ok(match segments.as_slice() {
+        [".well-known", "agent-card.json"] => Route::AgentCard,
+        ["eve", "v1", "a2a"] => Route::A2a,
         ["eve", "v1", "health"] => Route::Health,
         ["eve", "v1", "info"] => Route::Info,
         ["eve", "v1", "session"] => Route::Create,
@@ -598,7 +604,8 @@ fn handle(stream: &mut TcpStream, host: &Host) {
         .target
         .split_once('?')
         .unwrap_or((request.target.as_str(), ""));
-    let public = request.method == "GET" && path == "/eve/v1/health";
+    let public = request.method == "GET"
+        && (path == "/eve/v1/health" || path == "/.well-known/agent-card.json");
     if !public && !authorized(&request.headers, &host.token) {
         respond_error(
             stream,
@@ -700,6 +707,13 @@ fn dispatch(
             let (root, id) = require_session(&host.root, sid)?;
             stream_route(stream, host, &root, &id, sid, query)?;
         }
+        Route::AgentCard => {
+            let body = crate::a2a::agent_card(host);
+            respond_json(stream, 200, &body);
+        }
+        Route::A2a => {
+            crate::a2a::handle(stream, host, &request.headers, &request.body)?;
+        }
         Route::Unknown => {
             return Err(ApiError::new(404, "unknown_route", "Unknown route"));
         }
@@ -739,7 +753,7 @@ fn body_field<'a>(pairs: &'a [(String, JVal)], key: &str) -> Option<&'a JVal> {
         .map(|(_, value)| value)
 }
 
-fn validate_message(raw: &str) -> Result<String, ApiError> {
+pub(crate) fn validate_message(raw: &str) -> Result<String, ApiError> {
     let message = raw.trim();
     if message.is_empty() {
         return Err(invalid("message must not be empty"));
@@ -762,7 +776,7 @@ fn directory(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
 }
 
-fn project_is_direct(root: &Path) -> bool {
+pub(crate) fn project_is_direct(root: &Path) -> bool {
     directory(&root.join("segments"))
 }
 
@@ -801,7 +815,7 @@ fn derived_session_id(root: &Path) -> Option<SessionId> {
     SessionId::new(id).ok()
 }
 
-fn root_session_id(root: &Path) -> Option<SessionId> {
+pub(crate) fn root_session_id(root: &Path) -> Option<SessionId> {
     let segments = root.join("segments");
     if let Some(id) = corelib::segments::live_session_in_dir(&segments) {
         return Some(id);
@@ -829,7 +843,7 @@ fn find_root(project: &Path, sid: &str) -> Option<PathBuf> {
     found
 }
 
-fn require_session(project: &Path, sid: &str) -> Result<(PathBuf, SessionId), ApiError> {
+pub(crate) fn require_session(project: &Path, sid: &str) -> Result<(PathBuf, SessionId), ApiError> {
     let mut found: Option<(PathBuf, SessionId)> = None;
     for root in session_roots(project) {
         let Some(id) = root_session_id(&root) else {
@@ -850,7 +864,7 @@ fn require_session(project: &Path, sid: &str) -> Result<(PathBuf, SessionId), Ap
     found.ok_or_else(|| ApiError::new(404, "session_not_found", "Unknown session"))
 }
 
-fn create_session(host: &Host) -> Result<(String, PathBuf), ApiError> {
+pub(crate) fn create_session(host: &Host) -> Result<(String, PathBuf), ApiError> {
     if project_is_direct(&host.root) {
         return Err(ApiError::new(
             409,
@@ -1130,8 +1144,13 @@ fn install_stubs_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, Stri
     Ok((200, stubs_response(sid, &stored)))
 }
 
-fn cancel_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, String), ApiError> {
-    parse_body(body, &[])?;
+pub(crate) struct CancelReport {
+    pub(crate) applied: bool,
+    pub(crate) outcome: Option<&'static str>,
+    pub(crate) queued_dropped: usize,
+}
+
+pub(crate) fn cancel_session(host: &Host, sid: &str) -> Result<CancelReport, ApiError> {
     let (mut run, dropped) = {
         let mut state = host.state.lock().expect("serve state");
         if state.ended.contains(sid) {
@@ -1141,13 +1160,11 @@ fn cancel_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, String), Ap
             return Err(busy());
         }
         let Some(mut run) = state.runs.remove(sid) else {
-            return Ok((
-                200,
-                format!(
-                    r#"{{"ok":true,"sessionId":{},"applied":false,"outcome":null,"queuedDropped":0}}"#,
-                    json_string(sid)
-                ),
-            ));
+            return Ok(CancelReport {
+                applied: false,
+                outcome: None,
+                queued_dropped: 0,
+            });
         };
         let dropped = run.queued.len();
         run.queued.clear();
@@ -1155,19 +1172,107 @@ fn cancel_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, String), Ap
         (run, dropped)
     };
     let applied = run.stop(CANCEL_WAIT);
-    let outcome = if applied {
-        json_string(outcome_word(run.outcome.outcome))
-    } else {
-        "null".to_string()
-    };
+    let outcome = applied.then(|| outcome_word(run.outcome.outcome));
     host.state.lock().expect("serve state").busy.remove(sid);
+    Ok(CancelReport {
+        applied,
+        outcome,
+        queued_dropped: dropped,
+    })
+}
+
+fn cancel_route(host: &Host, sid: &str, body: &[u8]) -> Result<(u16, String), ApiError> {
+    parse_body(body, &[])?;
+    let report = cancel_session(host, sid)?;
+    let outcome = match report.outcome {
+        Some(word) => json_string(word),
+        None => "null".to_string(),
+    };
     Ok((
         200,
         format!(
-            r#"{{"ok":true,"sessionId":{},"applied":{applied},"outcome":{outcome},"queuedDropped":{dropped}}}"#,
-            json_string(sid)
+            r#"{{"ok":true,"sessionId":{},"applied":{},"outcome":{outcome},"queuedDropped":{}}}"#,
+            json_string(sid),
+            report.applied,
+            report.queued_dropped
         ),
     ))
+}
+
+/// True while the session has a running or queued turn or a control in
+/// this process; a settled idle run is retired from the table.
+pub(crate) fn session_has_live_turn(host: &Host, sid: &str) -> bool {
+    let mut state = host.state.lock().expect("serve state");
+    if state.busy.contains(sid) {
+        return true;
+    }
+    let settled_idle = match state.runs.get_mut(sid) {
+        Some(run) => {
+            run.poll();
+            run.settled && run.queued.is_empty()
+        }
+        None => false,
+    };
+    if settled_idle {
+        state.runs.remove(sid);
+        return false;
+    }
+    state.runs.contains_key(sid)
+}
+
+pub(crate) fn session_is_ended(host: &Host, sid: &str) -> bool {
+    host.state.lock().expect("serve state").ended.contains(sid)
+}
+
+/// Start a turn for an idle session through the same child shape and
+/// installed stubs as the session API's send route.
+pub(crate) fn start_session_turn(
+    host: &Host,
+    sid: &str,
+    root: &Path,
+    message: &str,
+) -> Result<(), ApiError> {
+    let mut state = host.state.lock().expect("serve state");
+    if state.ended.contains(sid) {
+        return Err(not_active());
+    }
+    if state.busy.contains(sid) {
+        return Err(busy());
+    }
+    let settled_idle = match state.runs.get_mut(sid) {
+        Some(run) => {
+            run.poll();
+            run.settled && run.queued.is_empty()
+        }
+        None => false,
+    };
+    if settled_idle {
+        state.runs.remove(sid);
+    }
+    if state.runs.contains_key(sid) {
+        return Err(busy());
+    }
+    let stubs = state.stubs.get(sid).cloned().unwrap_or_default();
+    let run = spawn_turn(host, sid, root, message, &stubs)
+        .map_err(|error| ApiError::new(500, "internal_error", error))?;
+    state.runs.insert(sid.to_string(), run);
+    Ok(())
+}
+
+pub(crate) fn mark_task_cancelled(host: &Host, task_id: &str) {
+    host.state
+        .lock()
+        .expect("serve state")
+        .cancelled
+        .insert(task_id.to_string());
+}
+
+pub(crate) fn task_was_cancelled(host: &Host, task_id: &str) -> bool {
+    host.state
+        .lock()
+        .expect("serve state")
+        .cancelled
+        .contains(task_id)
 }
 
 fn compact_route(

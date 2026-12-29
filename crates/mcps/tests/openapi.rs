@@ -238,7 +238,10 @@ fn spec_refusals_keep_their_named_reason() {
             r#"{"openapi":"2.0","paths":{}}"#,
             "unsupported OpenAPI version",
         ),
-        (r#"{"openapi":"3.0.3"}"#, "missing \"paths\""),
+        (
+            r#"{"openapi":"3.0.3","servers":[{"url":"https://a.example"}]}"#,
+            "missing \"paths\"",
+        ),
         (
             r#"{"openapi":"3.0.3","paths":{}}"#,
             "declares no operations",

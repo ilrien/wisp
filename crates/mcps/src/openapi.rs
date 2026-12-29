@@ -533,7 +533,7 @@ pub fn parse_declaration(name: &str, text: &str) -> Result<ConnectionDeclaration
         (None, None) => {
             return Err(conn_err(
                 name,
-                "declaration must name one of spec_path or spec_url",
+                "declaration must name exactly one of spec_path or spec_url",
             ))
         }
         (Some(path), None) => {

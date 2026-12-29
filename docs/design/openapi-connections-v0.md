@@ -97,7 +97,7 @@ Example `.wisp-chat/connections/petstore.json`:
 | `spec_url` | one of two | absolute URL fetched at load time. `https://`, or `http://` only for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`); lowercase scheme; no userinfo or fragment; at most 2048 bytes. No credentials are sent to fetch a spec. |
 | `base_url` | no | overrides the spec's `servers`. Same URL rule as `spec_url`, plus no query string. When omitted, the first usable `servers` entry in the spec is used: an absolute `http`/`https` URL that passes the same rule and has no `{variable}` template. Relative server URLs, templated URLs, and specs with no servers require `base_url`. |
 | `auth` | no | `{ "env": "<ENV_NAME>", "header": "Authorization", "prefix": "Bearer " }`. `env` is required (`[A-Za-z_][A-Za-z0-9_]*`, 1..=64 bytes); `header` defaults to `Authorization`; `prefix` defaults to `Bearer ` (may be empty for raw API-key headers). Unknown fields — including any literal token/value key — are refused, so config never holds a credential value. The environment variable is read at call time on every call; unset or empty fails the call before any socket opens, naming the variable and never a value. |
-| `headers` | no | map of static, non-secret headers (for example an API version), at most 16 entries, name 1..=128 bytes, non-empty visible-ASCII/tab value at most 512 bytes. Transport-owned and credential headers (`host`, `content-type`, `content-length`, `connection`, `transfer-encoding`, `accept`, `user-agent`, `authorization`, `cookie`, `proxy-authorization`) are refused; a static header colliding with `auth.header` is refused. Put credentials in `auth`, never here. |
+| `headers` | no | map of static, non-secret headers (for example an API version), at most 16 entries, name 1..=128 bytes, non-empty visible-ASCII/tab value at most 512 bytes. Transport-owned and credential headers (`host`, `content-type`, `content-length`, `connection`, `transfer-encoding`, `accept`, `user-agent`, `authorization`, `cookie`, `proxy-authorization`, and any name containing `token`, `secret`, `api-key`, `apikey`, or `password`) are refused; a static header colliding with `auth.header` is refused. Put credentials in `auth`, never here. |
 | `timeout_ms` | no | per-call overall deadline in milliseconds, integer 100..=60000, default 15000. Covers DNS, connect, TLS, write, and the whole response. There is no retry. |
 | `operations` | no | `{ "allow": [...] }` or `{ "block": [...] }`, exactly one, non-empty arrays of at most 128 unique non-empty strings (≤256 bytes). Entries match an operation's raw `operationId` or its derived bare tool name; an entry matching no operation is refused naming the entry, and an `allow` list that leaves no operations is refused. |
 
@@ -349,8 +349,11 @@ parameter.
   per-caller/user auth (`principalType: "user"`), no token refresh or
   `expiresAt`, no secret manager integrations, no credential brokering
   beyond sending the env-named header to the configured endpoint.
-- **No secret values in config.** Static headers cannot be credential
-  headers; only the env-named `auth` header carries a credential.
+- **No secret values in config.** Static headers cannot be transport
+  headers or names that look credential-shaped (`authorization`,
+  `cookie`, `proxy-authorization`, or names containing `token`,
+  `secret`, `api-key`, `apikey`, or `password`); only the env-named
+  `auth` header carries a credential.
 - **No redirect following** (same-origin or cross-origin); a 3xx is a
   failed call, not a returned `location`.
 - **No streaming responses**, no SSE, no chunked streaming delivery, no

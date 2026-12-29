@@ -15,6 +15,7 @@
 //! reconnects implicitly.
 
 mod http;
+pub mod openapi;
 mod stdio;
 
 use pluginapi::approval::{

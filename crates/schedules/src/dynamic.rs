@@ -419,7 +419,7 @@ pub fn read_dynamic_records(dir: &Path) -> Result<Vec<DynamicRecord>, DynamicErr
     corelib::segments::replay_session_dir(dir, &dynamic_session_id(), |item| {
         if let ReplayItem::Record(record) = item {
             let event = record.event();
-            match take_dynamic_record(&event) {
+            match take_dynamic_record(event) {
                 None => {}
                 Some(Ok(parsed)) => records.push(parsed),
                 Some(Err(reason)) => {
@@ -797,7 +797,7 @@ fn replay_writer(writer: &mut LockedSegmentWriter) -> Result<Vec<DynamicRecord>,
     writer.replay(|item| {
         if let ReplayItem::Record(record) = item {
             let event = record.event();
-            match take_dynamic_record(&event) {
+            match take_dynamic_record(event) {
                 None => {}
                 Some(Ok(parsed)) => records.push(parsed),
                 Some(Err(reason)) => {

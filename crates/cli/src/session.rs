@@ -90,6 +90,7 @@ pub(crate) struct BuiltinFlags {
     pub(crate) ask_question: bool,
     pub(crate) web_fetch: bool,
     pub(crate) web_search: bool,
+    pub(crate) schedule: bool,
     pub(crate) web: config::WebSettings,
 }
 
@@ -100,6 +101,7 @@ impl BuiltinFlags {
             ask_question: setting.ask_question,
             web_fetch: setting.web_fetch,
             web_search: setting.web_search,
+            schedule: setting.schedule,
             web: setting.web.clone(),
         }
     }
@@ -542,6 +544,9 @@ pub(crate) struct ChatExecutor {
     /// dispatch arms with no chain built and no lock taken.
     hooks: Vec<(String, hooks::HookClass)>,
     builtins: BuiltinFlags,
+    /// Project root for host tools that read or write project state
+    /// outside the session root (`tool/schedule`'s dynamic store).
+    project_dir: PathBuf,
     /// Session-scoped state for the optional web built-ins: validated
     /// user settings, seen-URL set, and configured search provider.
     web: crate::web_tools::WebToolState,
@@ -831,6 +836,7 @@ impl ChatExecutor {
                 | crate::ask_question::ASK_QUESTION_TOOL
                 | crate::web_fetch::WEB_FETCH_TOOL
                 | crate::web_search::WEB_SEARCH_TOOL
+                | crate::schedule_tool::TOOL
                 | crate::catalog_tools::EVE_SEARCH_TOOL
                 | crate::catalog_tools::EVE_TOOL_TOOL
                 | crate::catalog_tools::EVE_SKILL_TOOL
@@ -983,6 +989,14 @@ impl ChatExecutor {
                 .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?;
             crate::web_search::record_results(&mut self.web.seen, &output);
             output
+        } else if name == crate::schedule_tool::TOOL {
+            if !self.builtins.schedule {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in schedule is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            crate::schedule_tool::run(&self.project_dir, args)
+                .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
         } else if name == crate::catalog_tools::EVE_TOOL_TOOL {
             return Err(looplib::ToolError::Failed(
                 b"eve__tool must be resolved by the session before admission; direct dispatch is refused"
@@ -5293,6 +5307,7 @@ impl ChatSession {
                 ask_question,
                 web_fetch: false,
                 web_search: false,
+                schedule: false,
                 web: config::WebSettings::default(),
                 notices: Vec::new(),
             }),
@@ -5425,6 +5440,7 @@ impl ChatSession {
             builtins.ask_question,
             builtins.web_fetch,
             builtins.web_search,
+            builtins.schedule,
         )
         .merge(
             &active_loadout
@@ -8327,6 +8343,7 @@ impl ChatSession {
             builtins.ask_question,
             builtins.web_fetch,
             builtins.web_search,
+            builtins.schedule,
         )
         .merge(&loadout_catalog)
         .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
@@ -8389,6 +8406,7 @@ impl ChatSession {
                 remote_agents: Rc::clone(remote_agents),
                 hooks: hooks.to_vec(),
                 builtins,
+                project_dir: sandbox.borrow().root.clone(),
                 web,
                 question_answers: BTreeMap::new(),
                 stubs,
@@ -35720,6 +35738,7 @@ pub(crate) mod tests {
             remote_agents: Rc::new(RefCell::new(crate::remote_agents::RemoteAgents::default())),
             hooks: Vec::new(),
             builtins: BuiltinFlags::default(),
+            project_dir: dir.to_path_buf(),
             web: crate::web_tools::inert_for_tests(&dir),
             question_answers: BTreeMap::new(),
             stubs: Vec::new(),

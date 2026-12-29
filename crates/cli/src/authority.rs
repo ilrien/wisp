@@ -181,19 +181,21 @@ pub(crate) fn chat_catalog() -> ToolCatalog {
 /// `tools.builtins = diagnostics` offers it.
 #[cfg(test)]
 pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
-    chat_catalog_with_builtins(diagnostics, false, false, false)
+    chat_catalog_with_builtins(diagnostics, false, false, false, false)
 }
 
 /// Builds the host tool catalog with any optional built-ins enabled:
 /// `diagnostics` (`tool/diagnostics`), `ask_question`
-/// (`tool/ask_question`), `web_fetch` (`tool/web_fetch`), and
-/// `web_search` (`tool/web_search`). None is in the default catalog;
-/// each is user-config opt-in (`tools.builtins`).
+/// (`tool/ask_question`), `web_fetch` (`tool/web_fetch`),
+/// `web_search` (`tool/web_search`), and `schedule` (`tool/schedule`).
+/// None is in the default catalog; each is user-config opt-in
+/// (`tools.builtins`).
 pub(crate) fn chat_catalog_with_builtins(
     diagnostics: bool,
     ask_question: bool,
     web_fetch: bool,
     web_search: bool,
+    schedule: bool,
 ) -> ToolCatalog {
     use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
     use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
@@ -220,6 +222,9 @@ pub(crate) fn chat_catalog_with_builtins(
     }
     if web_search {
         names.push(crate::web_search::WEB_SEARCH_TOOL);
+    }
+    if schedule {
+        names.push(crate::schedule_tool::TOOL);
     }
     let activate = || -> Activator {
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
@@ -366,6 +371,37 @@ pub(crate) fn chat_catalog_with_builtins(
                 offload: Some(pluginapi::approval::OffloadContent::default()),
                 ..Default::default()
             },
+        });
+    }
+    if schedule {
+        descriptors.push(ToolDescriptor {
+            name: crate::schedule_tool::TOOL.to_string(),
+            description: crate::schedule_tool::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "action".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: vec![
+                    ParamField {
+                        name: "name".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
+                        name: "cron".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
+                        name: "at".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
+                        name: "payload".to_string(),
+                        kind: ParamKind::Json,
+                    },
+                ],
+            },
+            shaping: Default::default(),
         });
     }
     descriptors.extend(crate::catalog_tools::host_descriptors());
@@ -548,6 +584,30 @@ fn trust_unchecked(error: impl std::fmt::Display) -> TrustDecision {
             "project trust unchecked ({error}); foreign docs load YOLO-style"
         )),
     }
+}
+
+/// Resolves the project's current trust standing for a dynamic schedule
+/// creator check at fire time and for the `tool/schedule` gate.
+///
+/// `Ok(None)` is undecided (no stored decision); `Ok(Some(Always))` and
+/// `Ok(None)` allow, matching the other `.wisp-chat` asset dirs which
+/// disable only on `Never`. `Ok(Some(Never))` denies; an unreadable or
+/// unresolvable trust store is an error the caller denies fail-closed,
+/// matching the repo-local skills check.
+pub(crate) fn creator_trust_standing(project_dir: &Path) -> Result<Option<Trust>, String> {
+    creator_trust_standing_with(project_dir, config::trust::default_path())
+}
+
+/// Explicit-store form of [`creator_trust_standing`] for tests and
+/// callers that already resolved the store path.
+pub(crate) fn creator_trust_standing_with(
+    project_dir: &Path,
+    store_path: Result<PathBuf, config::trust::TrustError>,
+) -> Result<Option<Trust>, String> {
+    let key = config::trust::canonical_key(project_dir).map_err(|error| error.to_string())?;
+    let store_path = store_path.map_err(|error| error.to_string())?;
+    let store = TrustStore::load(&store_path).map_err(|error| error.to_string())?;
+    Ok(store.decide(&key))
 }
 
 /// The policy-rule wording in its two registers: `brief` for the
@@ -824,6 +884,33 @@ mod tests {
         assert!(no_home
             .notice
             .is_some_and(|line| line.contains("HOME unset")));
+
+        // Dynamic schedule creator check: never denies; always and
+        // undecided allow; an unreadable store is an error (fail closed).
+        assert_eq!(
+            creator_trust_standing_with(&project, Ok(store.clone())).expect("missing store"),
+            None
+        );
+        std::fs::write(&store, format!("{key} = always\n")).expect("store writes");
+        assert_eq!(
+            creator_trust_standing_with(&project, Ok(store.clone())).expect("always"),
+            Some(Trust::Always)
+        );
+        std::fs::write(&store, format!("{key} = never\n")).expect("store writes");
+        assert_eq!(
+            creator_trust_standing_with(&project, Ok(store.clone())).expect("never"),
+            Some(Trust::Never)
+        );
+        std::fs::write(&store, "not a trust line\n").expect("store writes");
+        assert!(creator_trust_standing_with(&project, Ok(store)).is_err());
+        assert!(creator_trust_standing_with(
+            &project,
+            Err(config::trust::TrustError::Io {
+                path: PathBuf::from("trust"),
+                message: "HOME unset".to_string(),
+            })
+        )
+        .is_err());
     }
 
     #[test]
@@ -959,7 +1046,8 @@ mod tests {
         }
         assert!(catalog.get("eve__subscribe").is_none());
         assert!(catalog.get("eve__subscription_stop").is_none());
-        let enabled = chat_catalog_with_builtins(true, true, true, true);
+        let enabled = chat_catalog_with_builtins(true, true, true, true, true);
+        assert!(enabled.get(crate::schedule_tool::TOOL).is_some());
         for name in crate::catalog_tools::CATALOG_TOOL_NAMES {
             assert!(
                 enabled.get(name).is_some(),

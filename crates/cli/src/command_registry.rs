@@ -909,8 +909,8 @@ fn builtin_specs() -> Vec<CommandSpec> {
             &[],
             CommandCategory::Session,
             CommandSurface::Argv,
-            "list, check, run, and read back the project's cron schedules",
-            "wisp schedules list [project-dir] [--json]; wisp schedules check <schedule-file> [--count <n>] [--json]; wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]; wisp schedules status [session-root] [--name <schedules>] [--json]",
+            "list, check, run, manage dynamic entries, and read back the project's schedules",
+            "wisp schedules list [project-dir] [--json] [--dynamic]; wisp schedules add <project-dir> <name> (--cron <expr> | --at <minute>) --payload <json>; wisp schedules update <project-dir> <name> [--cron <expr> | --at <minute>] [--payload <json>]; wisp schedules enable|disable|remove <project-dir> <name>; wisp schedules check <schedule-file> [--count <n>] [--json]; wisp schedules run [project-dir] [--session-root <dir>] [--name <schedules>] [--events <path>]; wisp schedules status [session-root] [--name <schedules>] [--json]",
         ),
         spec(
             CommandId::Hooks,
@@ -1654,7 +1654,7 @@ fn spec(
         // existing approval policy — schedules add cadence and a
         // journal, not new authority.
         CommandId::Schedules => (
-            "<list|check|run|status> [project-dir|schedule-file|session-root] [--session-root <dir>] [--name <schedules>] [--events <path>] [--count <n>] [--json]",
+            "<list|add|update|enable|disable|remove|check|run|status> [project-dir|schedule-file|session-root|name] [--name <schedules>] [--cron <expr>] [--at <minute>] [--payload <json>] [--session-root <dir>] [--events <path>] [--count <n>] [--json] [--dynamic]",
             CommandTrust::Builtin,
             false,
         ),

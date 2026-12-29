@@ -617,7 +617,37 @@ pub const ARGV_SPEC: &[ArgvCommand] = &[
         verbs: &[
             ArgvVerb {
                 name: "list",
-                flags: &["--json"],
+                flags: &["--json", "--dynamic"],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "add",
+                flags: &["--cron", "--at", "--payload"],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "update",
+                flags: &["--cron", "--at", "--payload"],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "enable",
+                flags: &[],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "disable",
+                flags: &[],
+                positionals: &[],
+                values: &[],
+            },
+            ArgvVerb {
+                name: "remove",
+                flags: &[],
                 positionals: &[],
                 values: &[],
             },

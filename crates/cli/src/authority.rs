@@ -852,7 +852,7 @@ mod tests {
         );
 
         std::fs::write(&store, "not a trust line\n").expect("store writes");
-        let decision = resolve_project_trust_with(&project, Ok(store));
+        let decision = resolve_project_trust_with(&project, Ok(store.clone()));
         assert_eq!(decision.trust, None);
         let notice = decision.notice.expect("unreadable store speaks");
         assert!(notice.starts_with("project trust unchecked ("), "{notice}");

@@ -88,13 +88,15 @@ struct AppendExecutor;
 impl ToolExecutor for AppendExecutor {
     fn execute(
         &mut self,
-        _ctx: &ExecutorCtx,
+        ctx: &ExecutorCtx,
         name: &str,
-        args: &[u8],
+        _args: &[u8],
     ) -> Result<Vec<u8>, ToolError> {
-        let mut out = format!("{name}:").into_bytes();
-        out.extend_from_slice(args);
-        Ok(out)
+        let call = ctx
+            .call()
+            .map(|call| call.as_str().to_string())
+            .unwrap_or_default();
+        Ok(format!("{name}:{call}").into_bytes())
     }
 }
 
@@ -119,14 +121,14 @@ fn two_call_script() -> Vec<ProviderEvent> {
         ProviderEvent::ToolCall {
             id: "call-1".to_string(),
             name: "echo".to_string(),
-            args: b"{\"a\":1}".to_vec(),
+            args: b"{}".to_vec(),
         },
         ProviderEvent::TurnEnd,
         ProviderEvent::TextChunk(b"middle".to_vec()),
         ProviderEvent::ToolCall {
             id: "call-2".to_string(),
             name: "echo".to_string(),
-            args: b"{\"b\":2}".to_vec(),
+            args: b"{}".to_vec(),
         },
         ProviderEvent::TurnEnd,
         ProviderEvent::TextChunk(b"done".to_vec()),
@@ -394,7 +396,7 @@ fn missing_sessions_bad_args_and_unreadable_journals_report_cleanly() {
     assert!(matches!(nothing, Err(DiffError::NoTurns)), "{nothing:?}");
 
     // Invalid session id.
-    let bad = replay_diff(&replay_scratch, &empty, "not a valid id", None);
+    let bad = replay_diff(&replay_scratch, &empty, "bad\"id", None);
     assert!(matches!(bad, Err(DiffError::BadSession(_))), "{bad:?}");
 
     // A journal recorded under a schema the normalization cannot read

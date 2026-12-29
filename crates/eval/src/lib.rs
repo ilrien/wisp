@@ -639,19 +639,6 @@ fn observe_traced(
     Ok(observed)
 }
 
-/// Builds the observed sequence: journal frames in order (call ids
-/// normalized by first appearance), then terminal outcome + counts.
-fn observe(
-    dir: &Path,
-    session: &SessionId,
-    report: &RunReport,
-) -> Result<Vec<ExpectEvent>, EvalError> {
-    Ok(observe_traced(dir, session, report)?
-        .into_iter()
-        .map(|traced| traced.event)
-        .collect())
-}
-
 /// Per-fixture verdict: match, first divergence, or harness failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvalVerdict {
@@ -709,11 +696,22 @@ fn session_catalog(tools: &[String]) -> Result<ToolCatalog, String> {
     ToolCatalog::build(&registry, descriptors).map_err(|e| format!("catalog: {e}"))
 }
 
+/// The loop bounds one replayed provider stream runs under.
+#[derive(Debug, Clone, Copy)]
+struct LoopLimits {
+    max_turns: u32,
+    max_turn_bytes: u32,
+    max_output_bytes: u64,
+    budget_bytes: u64,
+}
+
 /// Loop bounds the fixture layer has always used.
-const FIXTURE_MAX_TURNS: u32 = 16;
-const FIXTURE_MAX_TURN_BYTES: u32 = 1 << 20;
-const FIXTURE_MAX_OUTPUT_BYTES: u64 = 1 << 16;
-const FIXTURE_BUDGET_BYTES: u64 = 1 << 20;
+const FIXTURE_LIMITS: LoopLimits = LoopLimits {
+    max_turns: 16,
+    max_turn_bytes: 1 << 20,
+    max_output_bytes: 1 << 16,
+    budget_bytes: 1 << 20,
+};
 
 /// Loop bounds the replay-diff layer uses: the session-host admission
 /// bound and a budget that fits a recorded session's journal.
@@ -746,10 +744,7 @@ fn execute_events<E: ToolExecutor>(
     catalog_tools: &[String],
     events: VecDeque<ProviderEvent>,
     executor: E,
-    max_turns: u32,
-    max_turn_bytes: u32,
-    max_output_bytes: u64,
-    budget_bytes: u64,
+    limits: LoopLimits,
 ) -> Result<(Vec<TracedEvent>, RunReport), String> {
     let catalog = session_catalog(catalog_tools)?;
     let root = dir.join("session");
@@ -763,13 +758,17 @@ fn execute_events<E: ToolExecutor>(
         SegmentConfig {
             max_segment_bytes: 1 << 20,
         },
-        QuotaConfig { budget_bytes },
+        QuotaConfig {
+            budget_bytes: limits.budget_bytes,
+        },
         catalog,
         ApprovalPolicy::new(PolicyRule::Allow),
         LoopConfig {
-            max_turns,
-            max_turn_bytes,
-            admission: AdmissionConfig { max_output_bytes },
+            max_turns: limits.max_turns,
+            max_turn_bytes: limits.max_turn_bytes,
+            admission: AdmissionConfig {
+                max_output_bytes: limits.max_output_bytes,
+            },
         },
         executor,
         ScriptedProvider { events },
@@ -794,10 +793,7 @@ fn execute(
         catalog_tools,
         script_to_events(script),
         EchoExecutor,
-        FIXTURE_MAX_TURNS,
-        FIXTURE_MAX_TURN_BYTES,
-        FIXTURE_MAX_OUTPUT_BYTES,
-        FIXTURE_BUDGET_BYTES,
+        FIXTURE_LIMITS,
     )?;
     Ok((
         traced.into_iter().map(|traced| traced.event).collect(),
@@ -1192,10 +1188,12 @@ pub fn replay_diff(
         &catalog,
         events,
         ReplayExecutor { outcomes },
-        max_turns,
-        DIFF_MAX_TURN_BYTES,
-        DIFF_MAX_OUTPUT_BYTES,
-        DIFF_BUDGET_BYTES,
+        LoopLimits {
+            max_turns,
+            max_turn_bytes: DIFF_MAX_TURN_BYTES,
+            max_output_bytes: DIFF_MAX_OUTPUT_BYTES,
+            budget_bytes: DIFF_BUDGET_BYTES,
+        },
     )
     .map_err(DiffError::Harness)?;
 

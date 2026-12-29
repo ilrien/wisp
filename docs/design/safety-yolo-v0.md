@@ -111,6 +111,17 @@ tools.builtins = ask_question
   and no wait returns `{"status":"unavailable"}` immediately; dismissal
   or cancellation returns `{"interrupted":true}`. There is no durable
   park resume across process death and no web approval UI for questions.
+- **`schedule`** is an opt-in optional built-in outside the default
+  loadout: when user-layer `tools.builtins = schedule` is set the host
+  offers `tool/schedule` to create, list, show, update, enable, disable,
+  and remove dynamic creator-owned schedules in the project's
+  `eve/schedule-dynamic-v0` journal. It passes the same catalog,
+  exact hard-deny, approval shape/base policy, hook, executor, and journal
+  path as every host tool, records the project owner as creator, refuses
+  when project trust is `never` or unreadable, and is foreground-only
+  through `wisp schedules run` (no hosted scheduler, distributed lock,
+  cross-project sharing, or per-caller principals). See
+  [dynamic schedules](dynamic-schedules-v0.md).
 - **Built-in web tools** (`web_fetch`, `web_search`) are opt-in optional
   built-ins outside the default loadout: both require user-layer
   `tools.builtins` (`web_fetch,web_search`), project-layer values are

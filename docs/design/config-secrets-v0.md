@@ -111,7 +111,8 @@ comma-separated plugin names), `plugins.dir` (default empty;
 absolute directory holding plugin binaries),
 `tools.builtins` (default empty = all optional built-ins disabled;
 comma-separated optional built-in names from the fixed set, currently
-`diagnostics`, `ask_question`, `web_fetch`, and `web_search`; **user layer
+`diagnostics`, `ask_question`, `web_fetch`, `web_search`, and `schedule`;
+**user layer
 only** — a project-layer value is retained only to report that the
 suggestion is ignored, never applied; an empty value disables optional
 built-ins),
@@ -165,7 +166,8 @@ Validation (`InvalidValue`, naming the key and the constraint):
   `both_timeouts_are_ranged_and_quota_has_an_inclusive_floor`.
 - `plugins.dir`, when set, must be absolute.
 - `tools.builtins` must name only supported optional built-ins
-  (`diagnostics`, `ask_question`, `web_fetch`, `web_search`); empty
+  (`diagnostics`, `ask_question`, `web_fetch`, `web_search`, `schedule`);
+  empty
   entries, duplicates, and unknown names are `InvalidValue` naming the
   user file and line. A project-layer value is ignored with a notice and
   never enables anything; callers degrade an invalid user value to

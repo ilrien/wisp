@@ -69,10 +69,21 @@ body is the message a fire sends). `list` and `check` validate the files
 and print next fire times, `run` is a foreground-only runner that journals
 every fire (`FireDue`, `FireStarted`, exactly one terminal; defer-once
 overlap) under the session root, and `status` replays that journal
-lock-free. A fire is one headless session turn with the operator's
+lock-free. Dynamic creator-owned schedules are added at runtime through
+`wisp schedules add|update|enable|disable|remove <project-dir> <name>`
+and, when the user config opts in with `tools.builtins = schedule`, the
+model-facing `tool/schedule` tool; `wisp schedules list --dynamic` lists
+them. Each dynamic entry carries one five-field UTC cron or one-time
+`--at` minute and a bounded strict-JSON payload delivered verbatim as the
+fired message, records the project owner as creator, and is re-checked
+before every fire: a project whose trust standing is `never` or
+unreadable fires nothing. One-time entries terminalise after their one
+settled fire. A fire is one headless session turn with the operator's
 ambient authority: there is no hosted scheduler, no distributed lock, no
-timezone selection, and no isolation claim. The contract is in
-[`docs/design/schedules-v0.md`](docs/design/schedules-v0.md).
+timezone selection, no cross-project sharing, no per-caller principals,
+and no isolation claim. The contracts are in
+[`docs/design/schedules-v0.md`](docs/design/schedules-v0.md) and
+[`docs/design/dynamic-schedules-v0.md`](docs/design/dynamic-schedules-v0.md).
 
 `wisp hooks list [project-dir] [--json]` discovers and validates hooks
 declared in `.wisp-chat/hooks/*.md` (frontmatter holds `name`, `class`,
@@ -131,7 +142,10 @@ confine it. `eve__subscribe` and `eve__subscription_stop` are not shipped
 [`docs/design/catalog-tools-v0.md`](docs/design/catalog-tools-v0.md).
 
 Optional built-in web tools are opt-in through user config
-`tools.builtins = web_fetch,web_search`. `tool/web_fetch` is an in-process,
+`tools.builtins = web_fetch,web_search`, and the model-facing dynamic
+schedule creator is the optional built-in `tools.builtins = schedule`
+(`tool/schedule`, off by default and user-layer only).
+`tool/web_fetch` is an in-process,
 text-only HTTP client with a per-hop SSRF address guard, redirect and body
 caps, and an optional `web.url_policy = seen-only` admission set.
 `tool/web_search` sends the query to an operator-configured

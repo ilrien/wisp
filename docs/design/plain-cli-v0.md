@@ -461,12 +461,12 @@ and [`worktree-v0.md`](worktree-v0.md#where-the-session-comes-in).
 
 Optional built-ins are opt-in host capabilities outside the six-member
 default bundle. The shipped optional built-ins are bounded local
-diagnostics/code navigation, the interactive `ask_question` tool, and the
-guarded web tools `web_fetch` and `web_search`, enabled only in the user
-layer:
+diagnostics/code navigation, the interactive `ask_question` tool, the
+guarded web tools `web_fetch` and `web_search`, and the dynamic schedule
+creator `schedule`, enabled only in the user layer:
 
 ```text
-tools.builtins = diagnostics,ask_question,web_fetch,web_search
+tools.builtins = diagnostics,ask_question,web_fetch,web_search,schedule
 ```
 
 Leaving the key unset (or setting it empty) keeps the capability off: no
@@ -564,6 +564,21 @@ and/or `web_search`; a project-layer value is ignored with a notice):
   shell, plugins, and MCP servers keep ambient user authority. The full
   contract and not-shipped list are in
   [`web-tools-v0.md`](web-tools-v0.md).
+
+When `schedule` is enabled the host offers `tool/schedule`, which creates,
+lists, shows, updates, enables, disables, and removes dynamic
+creator-owned schedules in the project's `eve/schedule-dynamic-v0` journal
+under `.wisp-chat/schedules/dynamic/`. It records the project owner as
+creator, validates bounded strict-JSON payloads, refuses when the project
+trust standing is `never` or unreadable, and passes the same catalog,
+exact hard-deny, approval shape/base policy, hook, executor, and journal
+path as every host tool. It costs zero bytes when disabled, is off by
+default, and is user-layer only. Fires run only in the foreground `wisp
+schedules run` runner with the operator's ambient authority, re-check the
+project trust standing before each fire, and journal the check outcome as
+a fact; there is no hosted scheduler, distributed lock, cross-project
+sharing, or per-caller principal model. The full contract is in
+[`dynamic-schedules-v0.md`](dynamic-schedules-v0.md).
 
 ## Resumed context and capability state
 

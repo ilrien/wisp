@@ -403,9 +403,15 @@ under "The adjustment: scale first, not ergonomics".
   list|check|run|status` over `.wisp-chat/schedules/*.md` frontmatter
   (five-field cron, timezone-free UTC minute semantics), one fire = one
   headless turn, `eve/schedule-fire-v0` durable fire facts with defer-once
-  overlap and restart recovery, ManualClock fixtures offline. Foreground
-  only; no hosted scheduler, distributed locks, or dynamic
-  creator-owned schedules yet.
+  overlap and restart recovery, ManualClock fixtures offline. Dynamic
+  creator-owned schedules (`docs/design/dynamic-schedules-v0.md`) ship on
+  the same runner: runtime-created via `wisp schedules
+  add|update|enable|disable|remove` and opt-in `tool/schedule`, bounded
+  validated JSON payload, recorded project-owner creator, per-fire creator
+  trust check recorded as a fact, one-time entries terminalise after
+  their settled fire. Foreground only; no hosted scheduler, distributed
+  locks, cross-project sharing, or per-caller principals (multi-tenant
+  principal checks are Phase 4).
 - Messaging channels (see `docs/design/channels-v0.md`,
   `docs/design/channels-v1.md`, `docs/design/channels-v2.md`, and
   `docs/design/channels-host-v0.md`): Discord gateway, Slack loopback

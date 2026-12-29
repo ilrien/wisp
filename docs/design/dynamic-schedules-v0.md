@@ -107,7 +107,7 @@ tool both run for the project's local operator. The recorded creator is
 returned by `get` and shown by `wisp schedules list`; the durable record
 is the authority for who owned a schedule.
 
-Tens of principals, per-caller identity types and authenticators,
+Multi-tenant principals, per-caller identity types and authenticators,
 account lookups, OAuth subjects, and named scopes are **not** part of
 v0 (see [What is not shipped](#what-is-not-shipped-explicitly)). The
 single-operator creator check is specified next.
@@ -322,8 +322,8 @@ wisp schedules list   [project-dir] [--json] [--dynamic]
 ```
 
 - `add` requires exactly one timing flag and `--payload`; it prints
-  `added <name> kind=<cron|once> expression=<...> enabled=true creator=project-owner`
-  (timing expression quoted) and exits `0`. Validation, duplicate-name,
+  `added <name> kind=<cron|once> expression="<...>" enabled=true state=active creator=project-owner`
+  and exits `0`. Validation, duplicate-name,
   static-name collision, bounds, and not-found refusals exit `2`;
   unreadable/corrupt store or journal I/O exits `1`.
 - `update` requires at least one of `--cron`/`--at`/`--payload` and
@@ -449,10 +449,12 @@ wisp schedules list   [project-dir] [--json] [--dynamic]
 
 ## Where the proof lives
 
-- `crates/schedules/src/dynamic.rs` — payload schema validation, record
-  codec and reducer, `JournalScheduleProvider`, bounds, unit tests for
-  create/list/update/enable/disable/remove, payload refusals, corrupt
-  journal refusal, bounds, and idempotent terminalisation.
+- `crates/schedules/src/dynamic.rs` — record codec and reducer,
+  `JournalScheduleProvider`, bounds, and unit tests for
+  create/list/update/enable/disable/remove, creator and enabled
+  preservation, corrupt journal refusal, bounds, and terminalisation;
+  `crates/schedules/src/payload.rs` — the pinned payload validator and
+  its unit tests.
 - `crates/schedules/tests/dynamic_fixtures.rs` — `ManualClock` fixtures
   with the real journal provider: recurring dynamic schedule fires once
   per due minute; one-time fires once then is terminal and never
@@ -464,12 +466,14 @@ wisp schedules list   [project-dir] [--json] [--dynamic]
   refusal; bounds.
 - `crates/cli/src/schedules_cli.rs` — `wisp schedules
   add|update|enable|disable|remove|list` and the trust-standing helper;
-  `crates/cli/src/schedule_tool.rs` — `tool/schedule` parsing, execution
-  and bounded JSON results; `crates/cli/tests/dynamic_schedules.rs` —
-  shipped-binary CLI surface tests (create/list/update/disable/enable/
-  remove, refusal exit codes, payload/list JSON, no-create-on-list,
-  argv completion/usage) and tool-surface tests (opt-in config, action
-  parsing, creator output, trust refusal, bounds).
+  `crates/cli/tests/dynamic_schedules.rs` — shipped-binary CLI surface
+  tests (create/list/update/disable/enable/remove, refusal exit codes,
+  payload/list JSON, no-create-on-list, static collision, argv
+  completion/usage); `crates/cli/src/schedule_tool.rs` — `tool/schedule`
+  parsing, execution, bounded JSON results, and unit tests (action
+  parsing, creator output, trust refusal, static collision, bounds);
+  `crates/cli/tests/optional_builtins.rs` — the opt-in `tools.builtins =
+  schedule` workflow test.
 - `crates/cli/src/authority.rs` — `creator_trust_standing` (and its
   explicit-store test) over the existing trust store; `crates/cli/src/
   schedules_cli.rs` and `crates/schedules/src/runner.rs` — runner

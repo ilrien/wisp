@@ -630,9 +630,30 @@ pub enum DestructiveClass {
     Network,
 }
 
+/// The leading word of a method segment: up to the first non-alphanumeric
+/// character or camelCase boundary (`deletePet` -> `delete`,
+/// `delete_pet` -> `delete`, `DeletePet` -> `Delete`).
+fn method_verb(method: &str) -> &str {
+    let bytes = method.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() {
+        let byte = bytes[end];
+        if !byte.is_ascii_alphanumeric() {
+            break;
+        }
+        if end > 0 && byte.is_ascii_uppercase() && bytes[end - 1].is_ascii_lowercase() {
+            break;
+        }
+        end += 1;
+    }
+    &method[..end]
+}
+
 /// Classifies one tool name for the destructive gate, or `None`
 /// when the name is read-only by shape. The method is the segment
-/// after the last `/`:
+/// after the last `/`, or after the last `__` when the name carries
+/// no `/` (memory and connection tools are `<slot>__<tool>` and
+/// `<connection>__<operation>`):
 ///
 /// - `tool/shell` is execution (the host shell has no namespace);
 /// - every `skill/<skill>/<tool>` is execution — a skill tool runs
@@ -641,13 +662,15 @@ pub enum DestructiveClass {
 ///   other namespace: the host's own `tool/edit`, `tool/read` and
 ///   `tool/echo` are the only names exempted, because they have
 ///   explicit seams of their own;
-/// - methods `run`/`exec`/`bash`/`shell`/`sh` are execution, `write`/`edit`/`delete`/
-///   `remove`/`rename`/`mkdir`/`create`/`apply`/`commit`/`push`
-///   are mutation, and `fetch`/`post`/`put`/`request`/`upload`
-///   are network.
+/// - the leading verb word of the method segment (case-insensitive,
+///   splitting at `_`/`-` and camelCase boundaries) is matched:
+///   `run`/`exec`/`bash`/`shell`/`sh` are execution, `write`/`edit`/
+///   `delete`/`remove`/`rename`/`mkdir`/`create`/`apply`/`commit`/
+///   `push`/`update`/`modify`/`patch` are mutation, and `fetch`/
+///   `post`/`put`/`request`/`upload` are network.
 ///
-/// Anything else (`fs/read`, `git/status`, `git/log`, …) is not
-/// classified. A name that hides its effect behind a read-only
+/// Anything else (`fs/read`, `git/status`, `git/log`, `petstore__getPet`,
+/// …) is not classified. A name that hides its effect behind a read-only
 /// verb is a lying catalog entry; classification is a policy
 /// prompt, never a sandbox claim.
 pub fn destructive_class(tool: &str) -> Option<DestructiveClass> {
@@ -674,13 +697,38 @@ pub fn destructive_class(tool: &str) -> Option<DestructiveClass> {
     if namespace == "skill" {
         return Some(DestructiveClass::Execution);
     }
-    let method = tool.rsplit('/').next().unwrap_or_default();
-    match method {
-        "run" | "exec" | "bash" | "shell" | "sh" => Some(DestructiveClass::Execution),
-        "write" | "edit" | "delete" | "remove" | "rename" | "mkdir" | "create" | "apply"
-        | "commit" | "push" => Some(DestructiveClass::Mutation),
-        "fetch" | "post" | "put" | "request" | "upload" => Some(DestructiveClass::Network),
-        _ => None,
+    let method = if tool.contains('/') {
+        tool.rsplit('/').next().unwrap_or_default()
+    } else if let Some((_, suffix)) = tool.rsplit_once("__") {
+        suffix
+    } else {
+        tool
+    };
+    let verb = method_verb(method);
+    if verb.is_empty() {
+        return None;
+    }
+    let is = |word: &str| verb.eq_ignore_ascii_case(word);
+    if ["run", "exec", "bash", "shell", "sh"]
+        .iter()
+        .any(|word| is(word))
+    {
+        Some(DestructiveClass::Execution)
+    } else if [
+        "write", "edit", "delete", "remove", "rename", "mkdir", "create", "apply", "commit",
+        "push", "update", "modify", "patch",
+    ]
+    .iter()
+    .any(|word| is(word))
+    {
+        Some(DestructiveClass::Mutation)
+    } else if ["fetch", "post", "put", "request", "upload"]
+        .iter()
+        .any(|word| is(word))
+    {
+        Some(DestructiveClass::Network)
+    } else {
+        None
     }
 }
 

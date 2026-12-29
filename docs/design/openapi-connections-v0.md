@@ -304,9 +304,9 @@ parameter.
   approval shapes, hooks, and journaling apply unchanged.
 - **Destructive class.** `pluginapi::approval::destructive_class`
   classifies names by their method segment: after the last `/`, else
-  after the last `__`. The segment's words (split at `_`/`-` and
-  camelCase boundaries) are matched against the existing verb table
-  (`run`/`exec`/`bash`/`shell`/`sh` → Execution;
+  after the last `__`. The segment's leading verb word (case-insensitive,
+  split at `_`/`-` and camelCase boundaries) is matched against the
+  verb table (`run`/`exec`/`bash`/`shell`/`sh` → Execution;
   `write`/`edit`/`delete`/`remove`/`rename`/`mkdir`/`create`/`apply`/
   `commit`/`push`/`update`/`modify`/`patch` → Mutation;
   `fetch`/`post`/`put`/`request`/`upload` → Network). Thus

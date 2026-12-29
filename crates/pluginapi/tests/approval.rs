@@ -1576,3 +1576,45 @@ fn danger_lane_flag_pins_ask_past_owner_allow() {
         "lane is gated on the armed destructive gate: unarmed, the Allow pin stands"
     );
 }
+
+/// OpenAPI and memory connection tools are `<name>__<tool>` with no `/`.
+/// The destructive class follows the operation/method segment after the
+/// last `__`, and its leading verb word (including camelCase operation
+/// ids such as `deletePet` or `createPet`).
+#[test]
+fn destructive_classification_covers_connection_tool_names() {
+    use pluginapi::approval::{destructive_class, DestructiveClass};
+    assert_eq!(
+        destructive_class("petstore__deletePet"),
+        Some(DestructiveClass::Mutation)
+    );
+    assert_eq!(
+        destructive_class("petstore__createPet"),
+        Some(DestructiveClass::Mutation)
+    );
+    assert_eq!(
+        destructive_class("petstore__updatePet"),
+        Some(DestructiveClass::Mutation)
+    );
+    assert_eq!(
+        destructive_class("petstore__fetchInventory"),
+        Some(DestructiveClass::Network)
+    );
+    assert_eq!(
+        destructive_class("petstore__postOrder"),
+        Some(DestructiveClass::Network)
+    );
+    assert_eq!(
+        destructive_class("profile__delete"),
+        Some(DestructiveClass::Mutation)
+    );
+    assert_eq!(
+        destructive_class("petstore__runJob"),
+        Some(DestructiveClass::Execution)
+    );
+    assert_eq!(destructive_class("petstore__getPet"), None);
+    assert_eq!(destructive_class("petstore__listPets"), None);
+    assert_eq!(destructive_class("profile__recall"), None);
+    assert_eq!(destructive_class("tool/eve__search"), None);
+    assert_eq!(destructive_class("petstore__repos_delete"), None);
+}

@@ -282,11 +282,23 @@ fn hooks_receipts_replays_the_session_journal_in_text_and_json() {
         "{json_out}"
     );
 
-    // A session with no receipts prints the empty notice in text, and an
-    // empty list in JSON.
-    let empty = wisp_run(
+    // A journal belonging to another session is refused, never shown as
+    // this session's receipts.
+    let foreign = wisp_run(
         &root,
         &["hooks", "receipts", root_text, "--session", "s-other"],
+    );
+    assert_eq!(foreign.status.code(), Some(1), "{foreign:?}");
+    let foreign_err = String::from_utf8_lossy(&foreign.stderr);
+    assert!(foreign_err.contains("receipt journal"), "{foreign_err}");
+
+    // A root with no receipt journal prints the empty notice in text,
+    // and an empty list in JSON.
+    let bare = scratch("receipts-empty");
+    let bare_text = bare.to_str().expect("utf8 path");
+    let empty = wisp_run(
+        &bare,
+        &["hooks", "receipts", bare_text, "--session", "s-other"],
     );
     assert!(empty.status.success());
     let empty_out = String::from_utf8_lossy(&empty.stdout);
@@ -295,11 +307,11 @@ fn hooks_receipts_replays_the_session_journal_in_text_and_json() {
         "{empty_out}"
     );
     let empty_json = wisp_run(
-        &root,
+        &bare,
         &[
             "hooks",
             "receipts",
-            root_text,
+            bare_text,
             "--session",
             "s-other",
             "--json",

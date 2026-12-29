@@ -186,10 +186,11 @@ wisp hooks receipts <session-root> --session <session-id> [--json]
 ```
 
 - Reads `<session-root>/hook-receipts/` lock-free through
-  `hooks::read_receipts`, excluding any record whose session is not the
-  requested session id. A missing journal directory prints the empty
-  notice and exits 0; a malformed journal prints the reason and exits
-  1; a usage error exits 2.
+  `hooks::read_receipts`. A journal belonging to another session is
+  refused (exit 1) rather than shown as empty — the view never mixes
+  sessions. A missing journal directory prints the empty notice and
+  exits 0; a malformed journal prints the reason and exits 1; a usage
+  error exits 2.
 - Text lines, one per receipt, in journal sequence order:
 
   ```

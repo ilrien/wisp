@@ -388,15 +388,16 @@ Adapters are configured by environment variable name, never by value:
   have no detectable mention and are dropped. With an unset GitHub bot
   login, no comment has a detectable mention and every comment is dropped.
   Neither absence is a failure to start.
-- `wisp channels list` prints all six adapters (discord, slack, telegram,
-  github, linear, twilio), each with the `describe` string and every
-  variable marked `set` or `unset`; it never prints a value and starts no
-  listener. (`channels-v2.md` adds linear and twilio to the v1 four.)
+- `wisp channels list` prints all seven adapters (discord, slack,
+  telegram, github, linear, twilio, teams), each with the `describe`
+  string and every variable marked `set` or `unset`; it never prints a
+  value and starts no listener. (`channels-v2.md` adds linear and twilio,
+  and `channels-v3.md` adds teams, to the v1 four.)
 - `wisp channels serve
-  <discord|slack|telegram|github|linear|twilio> --dir
+  <discord|slack|telegram|github|linear|twilio|teams> --dir
   <channels-dir> [--api-base <url>] [--port <port>] [--demo]` accepts the
   two new names in addition to the v0/v2 names. `--port` applies to the
-  webhook receivers (slack, telegram, github, linear, twilio) and is a
+  webhook receivers (slack, telegram, github, linear, twilio, teams) and is a
   usage error for discord. `--api-base` defaults to
   `https://api.telegram.org` for telegram and `https://api.github.com`
   for github. Startup prints

@@ -413,25 +413,30 @@ under "The adjustment: scale first, not ergonomics".
   locks, cross-project sharing, or per-caller principals (multi-tenant
   principal checks are Phase 4).
 - Messaging channels (see `docs/design/channels-v0.md`,
-  `docs/design/channels-v1.md`, `docs/design/channels-v2.md`, and
-  `docs/design/channels-host-v0.md`): Discord gateway, Slack loopback
-  receiver, Telegram webhook receiver, GitHub mention webhook receiver,
-  Linear comment webhook receiver, and Twilio SMS webhook receiver adapters
+  `docs/design/channels-v1.md`, `docs/design/channels-v2.md`,
+  `docs/design/channels-v3.md`, and `docs/design/channels-host-v0.md`):
+  Discord gateway, Slack loopback receiver, Telegram webhook receiver,
+  GitHub mention webhook receiver, Linear comment webhook receiver, Twilio
+  SMS webhook receiver, and Microsoft Teams webhook receiver adapters
   behind one `looplib::channel` seam. `wisp channels list` reports env-name
   configuration; `wisp channels serve
-  <discord|slack|telegram|github|linear|twilio> --dir <channels-dir>` starts
-  one adapter foreground with the host `SessionSink` (idle starts a headless
-  turn child, busy appends to `steer.inbox`, approval decisions settle the
-  parked qid through `ui.inbox`) and the real outbound HTTP transport (std
-  TCP plus rustls, 10-second deadline, no retry; JSON or form-encoded POST)
-  posting settled replies. Telegram, GitHub, Linear, and Twilio are
-  loopback-only receivers with secret-token/HMAC verification and the same
-  owner gate: GitHub/Linear use HMAC-SHA256 and a mention comment with the
-  approval grammar, Twilio uses HMAC-SHA1 over the URL plus sorted form
-  parameters, an owner-phone gate, and an SMS approval keyword. Foreground
-  only; ambient operator authority; no delivery queue or backoff, outbound
-  streaming, approval-card posting, slash commands, attachments, or
-  multi-tenant hosting yet.
+  <discord|slack|telegram|github|linear|twilio|teams> --dir <channels-dir>`
+  starts one adapter foreground with the host `SessionSink` (idle starts a
+  headless turn child, busy appends to `steer.inbox`, approval decisions
+  settle the parked qid through `ui.inbox`) and the real outbound HTTP
+  transport (std TCP plus rustls, 10-second deadline, no retry; JSON or
+  form-encoded POST) posting settled replies. Telegram, GitHub, Linear,
+  Twilio, and Teams are loopback-only receivers with secret-token/HMAC
+  verification and the same owner gate: GitHub/Linear use HMAC-SHA256 and a
+  mention comment with the approval grammar, Twilio uses HMAC-SHA1 over the
+  URL plus sorted form parameters, an owner-phone gate, and an SMS approval
+  keyword, and Teams uses the outgoing-webhook `Authorization: HMAC
+  <base64>` HMAC-SHA256 header over the raw body plus an `<at>…</at>`
+  mention and reply-keyword approval, posting Bot Framework connector
+  activities. Foreground only; ambient operator authority; no delivery
+  queue or backoff, outbound streaming, approval-card posting, slash
+  commands, attachments, Bot Framework JWT validation, or multi-tenant
+  hosting yet.
 - Extensions mount v0 (`docs/design/extensions-v0.md`, Phase 3 parity
   slice): a project-local bundle `.wisp-chat/extensions/<name>/` with a
   required `extension.md` manifest mounts its `hooks/`, `skills/`,

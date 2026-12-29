@@ -336,7 +336,7 @@ string the adapter serves, and each configured variable marked `set` or
 state, it does not require it. Usage errors exit 2 and `--help` prints the
 usage line. It performs no network call and starts no loop.
 
-`wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir
+`wisp channels serve <discord|slack|telegram|github|linear|twilio|teams> --dir
 <channels-dir> [--api-base <url>] [--port <port>] [--demo]` starts one
 adapter foreground with the host `SessionSink` and the real outbound
 transport. Telegram and GitHub variables and startup lines are listed in

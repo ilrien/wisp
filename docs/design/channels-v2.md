@@ -430,15 +430,15 @@ Adapters are configured by environment variable name, never by value:
 - The optional Linear bot username is read the same way. With it unset,
   no comment has a detectable mention and every comment is dropped; its
   absence is not a failure to start.
-- `wisp channels list` prints all six adapters (discord, slack, telegram,
-  github, linear, twilio), each with the `describe` string and every
-  variable marked `set` or `unset`; it never prints a value and starts no
-  listener.
+- `wisp channels list` prints all seven adapters (discord, slack,
+  telegram, github, linear, twilio, teams), each with the `describe`
+  string and every variable marked `set` or `unset`; it never prints a
+  value and starts no listener.
 - `wisp channels serve
-  <discord|slack|telegram|github|linear|twilio> --dir <channels-dir>
+  <discord|slack|telegram|github|linear|twilio|teams> --dir <channels-dir>
   [--api-base <url>] [--port <port>] [--demo]` accepts the two new names.
-  `--port` applies to the five webhook receivers (slack, telegram,
-  github, linear, twilio) and is a usage error for discord. `--api-base`
+  `--port` applies to the six webhook receivers (slack, telegram,
+  github, linear, twilio, teams) and is a usage error for discord. `--api-base`
   defaults to `https://api.linear.app` for linear and
   `https://api.twilio.com` for twilio. Startup prints
   `Linear receiver listening at http://127.0.0.1:<port>/linear/webhook`
@@ -485,13 +485,13 @@ Adapters are configured by environment variable name, never by value:
   form content type and `To`/`From`/`Body` encoding, 1600-character
   truncation, invalid routes, non-2xx/transport distinctions, and
   credential scrubbing; start refusals for both adapters.
-- `crates/channels/tests/identity.rs` — six adapters derive the same
+- `crates/channels/tests/identity.rs` — seven adapters derive the same
   key/session-id/receipt shape for structurally corresponding events,
   and Linear comment mentions and Twilio SMS approval keywords read the
   same grammar and drop strangers' decisions.
 - `crates/cli/src/channel_host.rs`, `channel_cli.rs`, `channel_http.rs`,
   and `crates/cli/tests/channels.rs` — host route inversion for the new
-  keys, six-adapter listing and env-name preflight, serve flag refusals,
+  keys, seven-adapter listing and env-name preflight, serve flag refusals,
   `post_form` through the real transport to a loopback receiver, and
   end-to-end `channels serve linear|twilio --demo` runs over loopback
   mock APIs with SIGINT exit `0`.
@@ -530,5 +530,6 @@ Adapters are configured by environment variable name, never by value:
 - **No live smoke in gates.** Linear/Twilio credentials, webhooks, and
   tunnels are not exercised by the offline gate suite; `WISP_LIVE_TEST`
   remains the opt-in boundary for any live round trip.
-- **Remaining batch adapters.** Microsoft Teams and the Chat-SDK seam
-  remain future work; v2 adds only Linear and Twilio SMS.
+- **Remaining batch adapters.** Microsoft Teams shipped in
+  [`channels-v3.md`](channels-v3.md); the Chat-SDK seam remains future
+  work. v2 adds only Linear and Twilio SMS.

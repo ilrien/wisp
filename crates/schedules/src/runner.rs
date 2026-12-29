@@ -7,6 +7,7 @@
 //! come due defer into one pending fire, and later minutes coalesce into
 //! it.
 
+use crate::dynamic::{CreatorAccess, DynamicSchedule, ScheduleProvider, TrustCheck, TrustVerdict};
 use crate::file::{Schedule, ScheduleSet};
 use crate::journal::{Fire, FireOutcome, FireRecord};
 
@@ -118,9 +119,29 @@ pub struct FireDone {
 /// The host's half of a fire: send the schedule's body as one turn.
 pub trait FireHandler {
     fn fire(&mut self, schedule: &Schedule, fire: &Fire) -> Result<FireDone, String>;
+    /// Fires a dynamic schedule: the payload text is the message.
+    fn fire_dynamic(
+        &mut self,
+        schedule: &DynamicSchedule,
+        fire: &Fire,
+    ) -> Result<FireDone, String> {
+        let _ = (schedule, fire);
+        Err("handler does not support dynamic schedules".to_string())
+    }
     fn cursor(&self) -> Option<u64> {
         None
     }
+}
+
+struct DynamicRun<'a> {
+    provider: &'a mut dyn ScheduleProvider,
+    access: &'a dyn CreatorAccess,
+    entries: Vec<DynamicSchedule>,
+}
+
+enum FireTarget {
+    Static(Schedule),
+    Dynamic(DynamicSchedule),
 }
 
 /// The runner: one loop, one fire at a time.
@@ -130,6 +151,7 @@ pub struct Runner<'a> {
     clock: &'a dyn Clock,
     handler: &'a mut dyn FireHandler,
     journal: crate::journal::FireJournal,
+    dynamic: Option<DynamicRun<'a>>,
 }
 
 impl core::fmt::Debug for Runner<'_> {
@@ -155,7 +177,56 @@ impl<'a> Runner<'a> {
             clock,
             handler,
             journal,
+            dynamic: None,
         }
+    }
+
+    /// Builds a runner that fires dynamic entries from `provider` beside
+    /// the static set, checking each dynamic fire through `access`.
+    pub fn with_dynamic(
+        sets: ScheduleSet,
+        records: Vec<FireRecord>,
+        clock: &'a dyn Clock,
+        handler: &'a mut dyn FireHandler,
+        journal: crate::journal::FireJournal,
+        provider: &'a mut dyn ScheduleProvider,
+        access: &'a dyn CreatorAccess,
+    ) -> Self {
+        let entries = ScheduleProvider::list(&*provider).unwrap_or_default();
+        Self {
+            sets,
+            records,
+            clock,
+            handler,
+            journal,
+            dynamic: Some(DynamicRun {
+                provider,
+                access,
+                entries,
+            }),
+        }
+    }
+
+    fn refresh_dynamic(&mut self) {
+        if let Some(run) = self.dynamic.as_mut() {
+            match ScheduleProvider::list(&*run.provider) {
+                Ok(entries) => run.entries = entries,
+                Err(_) => run.entries.clear(),
+            }
+        }
+    }
+
+    fn dynamic_entries(&self) -> Vec<DynamicSchedule> {
+        self.dynamic
+            .as_ref()
+            .map(|run| run.entries.clone())
+            .unwrap_or_default()
+    }
+
+    fn dynamic_schedule_of(&self, name: &str) -> Option<DynamicSchedule> {
+        self.dynamic
+            .as_ref()
+            .and_then(|run| run.entries.iter().find(|entry| entry.name == name).cloned())
     }
 
     /// The facts this runner has seen or journaled.
@@ -196,6 +267,19 @@ impl<'a> Runner<'a> {
             }
             if schedule.cron.matches(now.minute()) {
                 let fire = Fire::new(schedule.name.clone(), text.clone());
+                if !self.has_terminal(&fire.name, &fire.minute)
+                    && !self.has_coalesced(&fire.name, &fire.minute)
+                {
+                    out.push(fire);
+                }
+            }
+        }
+        for entry in self.dynamic_entries() {
+            if !entry.is_active() || !entry.enabled {
+                continue;
+            }
+            if entry.timing.matches(now) {
+                let fire = Fire::new(entry.name.clone(), text.clone());
                 if !self.has_terminal(&fire.name, &fire.minute)
                     && !self.has_coalesced(&fire.name, &fire.minute)
                 {
@@ -249,9 +333,12 @@ impl<'a> Runner<'a> {
     /// Runs one fire end to end: due, started, handler, terminal, then
     /// defer-once for the minutes the handler run passed.
     fn execute(&mut self, fire: &Fire) -> FireOutcome {
-        let schedule = match self.schedule_of(&fire.name) {
-            Some(schedule) => schedule.clone(),
-            None => return FireOutcome::Unknown,
+        let target = if let Some(schedule) = self.schedule_of(&fire.name) {
+            FireTarget::Static(schedule.clone())
+        } else if let Some(dynamic) = self.dynamic_schedule_of(&fire.name) {
+            FireTarget::Dynamic(dynamic)
+        } else {
+            return FireOutcome::Unknown;
         };
         if !self.has_due(fire) {
             let _ = self.journal.append(&FireRecord::FireDue {
@@ -275,7 +362,10 @@ impl<'a> Runner<'a> {
             from,
         });
         let before = self.clock.now();
-        let done = self.handler.fire(&schedule, fire);
+        let done = match &target {
+            FireTarget::Static(schedule) => self.handler.fire(schedule, fire),
+            FireTarget::Dynamic(dynamic) => self.fire_dynamic(dynamic, fire),
+        };
         let after = self.clock.now();
         let to = self.handler.cursor();
         let (outcome, reason, bytes) = match done {
@@ -299,8 +389,83 @@ impl<'a> Runner<'a> {
             bytes,
             to,
         });
+        if let FireTarget::Dynamic(dynamic) = &target {
+            if dynamic.timing.once_minute().is_some() {
+                self.terminalise_dynamic(&dynamic.name, &fire.minute, outcome);
+            }
+        }
         self.defer_overlap(before, after, &fire.minute);
         outcome
+    }
+
+    fn fire_dynamic(
+        &mut self,
+        schedule: &DynamicSchedule,
+        fire: &Fire,
+    ) -> Result<FireDone, String> {
+        let verdict = match self.dynamic.as_ref() {
+            Some(run) => run.access.check(schedule),
+            None => TrustVerdict::denied("creator access check unavailable"),
+        };
+        let check = TrustCheck {
+            name: schedule.name.clone(),
+            minute: fire.minute.clone(),
+            creator: schedule.creator.clone(),
+            allowed: verdict.allowed,
+            reason: verdict.reason.clone(),
+        };
+        let recorded = match self.dynamic.as_mut() {
+            Some(run) => ScheduleProvider::record_trust_check(run.provider, &check)
+                .map_err(|error| error.to_string()),
+            None => Err("dynamic provider unavailable".to_string()),
+        };
+        if let Err(error) = recorded {
+            return Err(format!(
+                "creator trust check could not be recorded: {error}"
+            ));
+        }
+        if !verdict.allowed {
+            if verdict.reason.trim().is_empty() {
+                return Err("creator access denied".to_string());
+            }
+            return Err(format!("creator access denied: {}", verdict.reason));
+        }
+        crate::dynamic::validate_dynamic_payload(&schedule.payload)
+            .map_err(|error| format!("invalid dynamic payload: {error}"))?;
+        self.handler.fire_dynamic(schedule, fire)
+    }
+
+    fn terminalise_dynamic(&mut self, name: &str, minute: &str, outcome: FireOutcome) {
+        if let Some(run) = self.dynamic.as_mut() {
+            let _ = ScheduleProvider::terminalise(run.provider, name, minute, outcome);
+        }
+    }
+
+    fn terminal_outcome(&self, name: &str, minute: &str) -> Option<FireOutcome> {
+        self.records.iter().rev().find_map(|record| match record {
+            FireRecord::FireSettled {
+                name: n,
+                minute: m,
+                outcome,
+                ..
+            } if n.as_str() == name && m.as_str() == minute => Some(*outcome),
+            _ => None,
+        })
+    }
+
+    fn reconcile_dynamic_terminals(&mut self) {
+        for entry in self.dynamic_entries() {
+            if !entry.is_active() {
+                continue;
+            }
+            let Some(minute) = entry.timing.once_minute() else {
+                continue;
+            };
+            let minute_text = format_minute(minute);
+            if let Some(outcome) = self.terminal_outcome(&entry.name, &minute_text) {
+                self.terminalise_dynamic(&entry.name, &minute_text, outcome);
+            }
+        }
     }
 
     /// Minutes that came due while the handler ran defer into one pending
@@ -318,6 +483,55 @@ impl<'a> Runner<'a> {
                     let minute = format_minute(UtcMinute(probe));
                     if minute != skip {
                         let fire = Fire::new(schedule.name.clone(), minute);
+                        if !self.has_terminal(&fire.name, &fire.minute)
+                            && !self.has_deferred(&fire)
+                            && !self.has_coalesced(&fire.name, &fire.minute)
+                            && !due.contains(&fire)
+                        {
+                            due.push(fire);
+                        }
+                    }
+                }
+                probe += 1;
+            }
+            due.sort();
+            due.dedup();
+            if due.is_empty() {
+                continue;
+            }
+            let into = due[0].minute.clone();
+            let _ = self.journal.append(&FireRecord::FireDeferred {
+                name: due[0].name.clone(),
+                minute: due[0].minute.clone(),
+            });
+            self.records.push(FireRecord::FireDeferred {
+                name: due[0].name.clone(),
+                minute: due[0].minute.clone(),
+            });
+            for fire in &due[1..] {
+                let _ = self.journal.append(&FireRecord::FireCoalesced {
+                    name: fire.name.clone(),
+                    minute: fire.minute.clone(),
+                    into: into.clone(),
+                });
+                self.records.push(FireRecord::FireCoalesced {
+                    name: fire.name.clone(),
+                    minute: fire.minute.clone(),
+                    into: into.clone(),
+                });
+            }
+        }
+        for entry in self.dynamic_entries() {
+            if !entry.is_active() || !entry.enabled {
+                continue;
+            }
+            let mut due: Vec<Fire> = Vec::new();
+            let mut probe = before.minute() + 1;
+            while probe <= end {
+                if entry.timing.matches(UtcMinute(probe)) {
+                    let minute = format_minute(UtcMinute(probe));
+                    if minute != skip {
+                        let fire = Fire::new(entry.name.clone(), minute);
                         if !self.has_terminal(&fire.name, &fire.minute)
                             && !self.has_deferred(&fire)
                             && !self.has_coalesced(&fire.name, &fire.minute)
@@ -430,9 +644,12 @@ impl<'a> Runner<'a> {
     /// One pass: settle interrupted fires, run the pending deferred fire,
     /// or fire the next due minute. Returns what it did.
     pub fn tick(&mut self) -> bool {
+        self.refresh_dynamic();
         if !self.settle_interrupted().is_empty() {
+            self.reconcile_dynamic_terminals();
             return true;
         }
+        self.reconcile_dynamic_terminals();
         if let Some(unstarted) = self.unstarted_due() {
             self.execute(&unstarted);
             return true;

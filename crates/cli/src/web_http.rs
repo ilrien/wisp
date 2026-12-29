@@ -60,7 +60,7 @@ pub(crate) struct ExchangeRequest<'a> {
     /// Caller headers (name, value); transport-owned headers are added
     /// by this module.
     pub(crate) headers: &'a [(&'a str, &'a str)],
-    /// JSON body for POST (adds `Content-Type: application/json` and
+    /// Request body (adds `Content-Type: application/json` and
     /// `Content-Length`); `None` sends no body.
     pub(crate) body: Option<&'a [u8]>,
     pub(crate) max_body: usize,

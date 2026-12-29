@@ -5,9 +5,8 @@
 use mcps::openapi::{
     build_connection, check_namespaces, clean_error_body, contribution, mapped_tool_name,
     parse_declaration, parse_spec_text, shape_response, validate_base_url,
-    validate_connection_name, validate_spec_url, OpenApiConnection, SpecSource,
-    MAX_DECLARATION_BYTES, MAX_ERROR_BODY_BYTES, MAX_OPERATIONS, MAX_RESPONSE_BYTES,
-    MAX_SPEC_BYTES,
+    validate_connection_name, validate_spec_url, SpecSource, MAX_DECLARATION_BYTES,
+    MAX_ERROR_BODY_BYTES, MAX_OPERATIONS, MAX_RESPONSE_BYTES, MAX_SPEC_BYTES,
 };
 use pluginapi::approval::ParamKind;
 use provider::JVal;

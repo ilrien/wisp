@@ -697,7 +697,9 @@ pub fn parse_receipt_payload(input: &[u8]) -> Result<crate::receipt::HookReceipt
     let pairs = parse_flat(input)?;
     exact_keys_opt(
         &pairs,
-        &["v", "hook", "kind", "fact", "scope", "outcome", "order", "text"],
+        &[
+            "v", "hook", "kind", "fact", "scope", "outcome", "order", "text",
+        ],
         &[],
     )?;
     if take_int(&pairs, "v")? != crate::receipt::RECEIPT_VERSION {

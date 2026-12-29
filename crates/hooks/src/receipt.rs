@@ -277,9 +277,7 @@ impl ReceiptJournal {
                             .plugin
                             .as_ref()
                             .is_some_and(|id| id.as_str() == RECEIPT_PLUGIN)
-                        && event
-                            .payload
-                            .starts_with(RECEIPT_SCHEMA.as_bytes())
+                        && event.payload.starts_with(RECEIPT_SCHEMA.as_bytes())
                     {
                         count = count.saturating_add(1);
                     }

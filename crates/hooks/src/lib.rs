@@ -1138,13 +1138,7 @@ impl<'a> HookChain<'a> {
     /// Fire-and-forget observer fan-out: `try_notify` never
     /// blocks (lock contention or a dead pipe just reports
     /// `false`). Only an enqueue failure is recorded.
-    fn notify_observers(
-        &mut self,
-        point: HookPoint,
-        body: &[u8],
-        fact: &str,
-        order: &mut u32,
-    ) {
+    fn notify_observers(&mut self, point: HookPoint, body: &[u8], fact: &str, order: &mut u32) {
         for index in 0..self.entries.len() {
             if self.entries[index].class != HookClass::Observer {
                 continue;

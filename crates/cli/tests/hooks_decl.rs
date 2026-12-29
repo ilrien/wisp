@@ -226,7 +226,13 @@ fn hooks_receipts_replays_the_session_journal_in_text_and_json() {
     let root_text = root.to_str().expect("utf8 path");
     let text = wisp_run(
         &root,
-        &["hooks", "receipts", root_text, "--session", "s-cli-receipts"],
+        &[
+            "hooks",
+            "receipts",
+            root_text,
+            "--session",
+            "s-cli-receipts",
+        ],
     );
     assert!(
         text.status.success(),
@@ -261,7 +267,10 @@ fn hooks_receipts_replays_the_session_journal_in_text_and_json() {
     );
     assert!(json.status.success());
     let json_out = String::from_utf8_lossy(&json.stdout);
-    assert!(json_out.contains("\"session\":\"s-cli-receipts\""), "{json_out}");
+    assert!(
+        json_out.contains("\"session\":\"s-cli-receipts\""),
+        "{json_out}"
+    );
     assert!(
         json_out.contains(
             "{\"sequence\":1,\"hook\":\"gate\",\"kind\":\"pre_tool\",\"fact\":\"pre_tool\",\"scope\":\"*\",\"outcome\":\"deny\",\"order\":0,\"text\":\"no writes\"}"
@@ -281,7 +290,10 @@ fn hooks_receipts_replays_the_session_journal_in_text_and_json() {
     );
     assert!(empty.status.success());
     let empty_out = String::from_utf8_lossy(&empty.stdout);
-    assert!(empty_out.contains("no hook receipts for s-other"), "{empty_out}");
+    assert!(
+        empty_out.contains("no hook receipts for s-other"),
+        "{empty_out}"
+    );
     let empty_json = wisp_run(
         &root,
         &[
@@ -307,9 +319,15 @@ fn hooks_receipts_replays_the_session_journal_in_text_and_json() {
         &["hooks", "receipts", root_text, "--bogus"][..],
     ] {
         let output = wisp_run(&root, args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {:?}", output.status);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {:?}",
+            output.status
+        );
     }
     let help = wisp_run(&root, &["hooks", "receipts", "--help"]);
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("wisp hooks receipts <session-root> --session <id> [--json]"));
+    assert!(String::from_utf8_lossy(&help.stdout)
+        .contains("wisp hooks receipts <session-root> --session <id> [--json]"));
 }

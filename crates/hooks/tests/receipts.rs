@@ -10,8 +10,8 @@ use std::time::Duration;
 use corelib::ids::PluginId;
 use corelib::{BranchId, SessionId};
 use hooks::{
-    parse_declaration, read_receipts, HookChain, HookClass, HookConfig, HookDeclaration,
-    HookFact, HookReceipt, ReceiptJournal, ReceiptKind, ReceiptOutcome, ReceiptSink, SessionEvent,
+    parse_declaration, read_receipts, HookChain, HookClass, HookConfig, HookDeclaration, HookFact,
+    HookReceipt, ReceiptJournal, ReceiptKind, ReceiptOutcome, ReceiptSink, SessionEvent,
     MAX_HOOK_TEXT_CHARS, MAX_RECEIPT_BYTES,
 };
 use pluginapi::registry::{Activator, Contribution, ContributionKind, Disposable, Registry};
@@ -156,7 +156,12 @@ fn pre_tool_writes_ordered_allow_and_deny_receipts_with_verdict_text() {
     // A deny verdict: the receipt preserves the bounded reason and the
     // fail-closed decision is unchanged.
     spawn(&mut supervisor, "h-pre-deny", &["--pre=deny:no writes"]);
-    stage_hook(&mut registry, "h-pre-deny", "deny-gate", HookClass::Permission);
+    stage_hook(
+        &mut registry,
+        "h-pre-deny",
+        "deny-gate",
+        HookClass::Permission,
+    );
     let deny_hooks = vec![("deny-gate".to_string(), HookClass::Permission)];
     let mut chain = HookChain::build(&mut supervisor, &registry, &deny_hooks, config())
         .expect("chain builds")
@@ -188,7 +193,12 @@ fn post_tool_turn_and_observe_paths_are_receipted() {
     spawn(&mut supervisor, "h-observe", &[]);
     let mut registry = Registry::new();
     stage_hook(&mut registry, "h-post-adv", "post-adv", HookClass::Advisory);
-    stage_hook(&mut registry, "h-turn-stop", "turn-adv", HookClass::Advisory);
+    stage_hook(
+        &mut registry,
+        "h-turn-stop",
+        "turn-adv",
+        HookClass::Advisory,
+    );
     stage_hook(&mut registry, "h-observe", "obs", HookClass::Observer);
     let hooks = vec![
         ("post-adv".to_string(), HookClass::Advisory),
@@ -328,7 +338,12 @@ fn fact_dispatch_receipts_the_fact_name_and_scope() {
     spawn(&mut supervisor, "h-fact-a", &["--session=note:fact seen"]);
     let mut registry = Registry::new();
     stage_hook(&mut registry, "h-fact-a", "fact-hook", HookClass::Advisory);
-    let declarations = vec![declaration("fact-hook", "advisory", "\"*\"", "channel: *\n")];
+    let declarations = vec![declaration(
+        "fact-hook",
+        "advisory",
+        "\"*\"",
+        "channel: *\n",
+    )];
     let mut chain = HookChain::build_declared(&mut supervisor, &registry, &declarations, config())
         .expect("chain builds")
         .with_receipts(&mut journal);
@@ -418,7 +433,11 @@ fn session_cap_refuses_and_permission_receipt_failure_fails_closed() {
     // Advisory path: a failing receipt sink is recorded and fail-open
     // behaviour is unchanged.
     let mut supervisor = Supervisor::new(supervise_config());
-    spawn(&mut supervisor, "h-advisory-fail", &["--pre=note:still open"]);
+    spawn(
+        &mut supervisor,
+        "h-advisory-fail",
+        &["--pre=note:still open"],
+    );
     spawn(&mut supervisor, "h-gate-fail", &["--pre=allow"]);
     let mut registry = Registry::new();
     stage_hook(
@@ -427,7 +446,12 @@ fn session_cap_refuses_and_permission_receipt_failure_fails_closed() {
         "adv-fail",
         HookClass::Advisory,
     );
-    stage_hook(&mut registry, "h-gate-fail", "gate-fail", HookClass::Permission);
+    stage_hook(
+        &mut registry,
+        "h-gate-fail",
+        "gate-fail",
+        HookClass::Permission,
+    );
     let mut sink = FailingSink;
     let advisory = vec![("adv-fail".to_string(), HookClass::Advisory)];
     let mut chain = HookChain::build(&mut supervisor, &registry, &advisory, config())

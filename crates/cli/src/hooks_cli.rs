@@ -152,14 +152,10 @@ fn plan_receipts(rest: &[String]) -> Result<ReceiptsPlan, String> {
         }
     }
     let Some(root) = root else {
-        return Err(format!(
-            "wisp hooks receipts needs a session root; {USAGE}"
-        ));
+        return Err(format!("wisp hooks receipts needs a session root; {USAGE}"));
     };
     let Some(session) = session else {
-        return Err(format!(
-            "wisp hooks receipts needs --session <id>; {USAGE}"
-        ));
+        return Err(format!("wisp hooks receipts needs --session <id>; {USAGE}"));
     };
     Ok(ReceiptsPlan {
         root,
@@ -215,7 +211,8 @@ pub(crate) fn render_receipts(records: &[ReceiptRecord], session: &str, json: bo
 pub(crate) fn run(args: Vec<String>) -> ! {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["--help"] | ["-h"]
+        ["--help"]
+        | ["-h"]
         | ["list", "--help"]
         | ["list", "-h"]
         | ["receipts", "--help"]
@@ -243,10 +240,7 @@ pub(crate) fn run(args: Vec<String>) -> ! {
                     } else {
                         Vec::new()
                     };
-                    println!(
-                        "{}",
-                        render_receipts(&records, session.as_str(), plan.json)
-                    );
+                    println!("{}", render_receipts(&records, session.as_str(), plan.json));
                     std::process::exit(0);
                 }
                 Err(error) => {

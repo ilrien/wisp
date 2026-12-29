@@ -2400,8 +2400,11 @@ fn a2a_cancel_task_stops_an_in_flight_turn() {
     );
     assert_eq!(cancelled.status, 200, "cancel body: {:?}", cancelled.body);
     let cancelled = cancelled.json();
+    let cancelled_task = cancelled
+        .get("result")
+        .unwrap_or_else(|| panic!("no CancelTask result: {cancelled:?}"));
     assert_eq!(
-        a2a_state(&cancelled),
+        a2a_state(cancelled_task),
         "TASK_STATE_CANCELED",
         "cancel body: {cancelled:?}"
     );
@@ -2410,7 +2413,11 @@ fn a2a_cancel_task_stops_an_in_flight_turn() {
         &serve,
         &format!(r#"{{"jsonrpc":"2.0","id":4,"method":"GetTask","params":{{"id":"{task_id}"}}}}"#),
     );
-    assert_eq!(a2a_state(&got.json()), "TASK_STATE_CANCELED");
+    let got = got.json();
+    let got_task = got
+        .get("result")
+        .unwrap_or_else(|| panic!("no GetTask result: {got:?}"));
+    assert_eq!(a2a_state(got_task), "TASK_STATE_CANCELED");
 
     let again = a2a_rpc(
         &serve,

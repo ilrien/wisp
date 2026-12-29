@@ -23,9 +23,11 @@ session with a journaled cause.
   no network operation, no URL, no download, and no callback. A plugin
   handler can still do whatever its own plugin authority allows — that
   is the ambient-authority bound above, not a sandbox claim.
-- **No receipts yet.** Hook invocations are not journaled with per-call
-  outcomes in v1; the bounded in-memory error log is unchanged. Hook
-  receipts are the Phase 2 advanced item.
+- **Receipts are a separate additive contract.** v1 itself kept no
+  per-invocation journal; the bounded in-memory error log was all there
+  was. Per-invocation receipts now ship in
+  [`hook-receipts-v0.md`](hook-receipts-v0.md) — they add an audit
+  record, never a verdict or authority.
 - **No authored hook code in wisp files.** A hook declaration is data:
   the name, class, event map, and optional channel scope bind an
   existing plugin hook contribution to facts. The markdown body is
@@ -492,9 +494,9 @@ wisp hooks list [project-dir] [--json]
   own bounded fields (turn number, tool name, status), but a hook
   cannot query live server-side turn state. That waits on a host state
   API or authored-code runtime decision, not on this crate.
-- **No hook receipts.** Per-invocation outcomes are not journaled in
-  v1 (the bounded in-memory error log is unchanged); receipts are the
-  Phase 2 advanced item.
+- **No hook receipts in v1.** Per-invocation outcomes were not
+  journaled in v1; receipt facts ship separately in
+  [`hook-receipts-v0.md`](hook-receipts-v0.md).
 - **No right to mutate facts or run network actions.** No arg/result
   rewrite, no provider replacement, no journal write except the
   retirement record above, no network operation in the hook contract.

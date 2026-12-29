@@ -484,6 +484,17 @@ under "The adjustment: scale first, not ergonomics".
   `eve/goal-ledger-v0`, `/goal` in the CLI — what Pi's GLLA does for
   long runs, on the journal substrate), and durable named checkpoints
   (`<root>/checkpoints/`, so `/restore` survives restarts).
+- Hook receipts v0 (`docs/design/hook-receipts-v0.md`): one durable
+  `eve/hook-receipt-v0` custom frame per hook invocation in the
+  session's locked `hook-receipts/` journal — hook, hookable fact, kind,
+  declared channel scope, closed outcome (`allow`/`deny`/`retire`/
+  `observe-noop`/`error`), bounded verdict text, dispatch order, and
+  dense session sequence. Bounds: 1024-byte payload, 4096 receipts per
+  session, 1 MiB segments; a permission receipt write failure fails
+  closed, advisory/observer failures are recorded and surfaced. Read
+  back read-only with `wisp hooks receipts <session-root> --session
+  <id> [--json]`. An audit record only — no verdict change, no new
+  authority, no isolation claim.
 
 ## Phase 4 — Ecosystem (EVE-71–EVE-76)
 

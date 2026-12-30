@@ -257,6 +257,20 @@ confine it. `eve__subscribe` and `eve__subscription_stop` are not shipped
 (no real session event source). The contract is in
 [`docs/design/catalog-tools-v0.md`](docs/design/catalog-tools-v0.md).
 
+Skills follow the Agent Skills standard: a standard skill directory
+(`<name>/SKILL.md` with `name` and `description`, plus optional
+`license`, `compatibility`, `metadata`, `allowed-tools`, and
+`scripts/`/`references/`/`assets/`) loads unchanged, unknown frontmatter
+fields are tolerated, and malformed documents are refused with path and
+reason. Wisp's own `tools:`/`tools/*.md` fields are an extension other
+clients ignore. The MCP client can also discover Agent Skills from a server
+declaring the SEP-2640 `io.modelcontextprotocol/skills` extension
+(`wisp mcp probe` lists them) and verify skill file size and SHA-256
+against the server's manifest before returning content, without adding
+remote skills to the session catalog yet. The contract, field table, and
+honest limits are in
+[`docs/design/skills-interop-v0.md`](docs/design/skills-interop-v0.md).
+
 Optional built-in web tools are opt-in through user config
 `tools.builtins = web_fetch,web_search`, and the model-facing dynamic
 schedule creator is the optional built-in `tools.builtins = schedule`

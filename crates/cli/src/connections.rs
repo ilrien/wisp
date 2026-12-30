@@ -1441,7 +1441,7 @@ mod tests {
         assert_eq!(note.descriptor.params.required[0].name, "petId");
         assert_eq!(note.descriptor.params.optional[0].name, "body");
         let merged = crate::authority::chat_catalog_with_builtins(
-            false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false,
         )
         .merge(&catalog)
         .expect("connection catalog merges beside host tools");
@@ -1820,7 +1820,7 @@ mod tests {
         project.write_connection("petstore", &declaration("http://127.0.0.1:9/v1", ""));
         let (runtime, _notices) = build_runtime(project.root(), None, &[]);
         let catalog = crate::authority::chat_catalog_with_builtins(
-            false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false,
         )
         .merge(runtime.catalog())
         .expect("catalog merges");

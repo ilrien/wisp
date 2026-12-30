@@ -1146,3 +1146,75 @@ fn a_malformed_provider_call_id_with_huge_arguments_fails_one_call() {
         "the rejected call's fact reaches the journal: {records:?}"
     );
 }
+
+#[derive(Debug)]
+struct CtxRecordingExecutor {
+    seen: Arc<Mutex<Vec<Option<looplib::SessionContext>>>>,
+}
+
+impl ToolExecutor for CtxRecordingExecutor {
+    fn execute(
+        &mut self,
+        ctx: &ExecutorCtx,
+        _name: &str,
+        _args: &[u8],
+    ) -> Result<Vec<u8>, ToolError> {
+        self.seen
+            .lock()
+            .expect("record lock")
+            .push(ctx.session().cloned());
+        Ok(b"ok".to_vec())
+    }
+}
+
+#[test]
+fn dispatched_executor_ctx_carries_session_context_and_state_fact_round_trips() {
+    let dir = root("state-context");
+    let set_dir = dir.join("session.segments");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let provider = ScriptedProvider::new(vec![
+        ProviderEvent::ToolCall {
+            id: "call-1".to_string(),
+            name: "tool/read".to_string(),
+            args: read_args("a"),
+        },
+        ProviderEvent::TurnEnd,
+        ProviderEvent::RunEnd,
+    ]);
+    let mut loopy = open_loop(
+        &set_dir,
+        1 << 20,
+        generous(),
+        allow_all(),
+        CtxRecordingExecutor {
+            seen: Arc::clone(&seen),
+        },
+        provider,
+    );
+    let report = loopy.run(0).expect("run completes");
+    assert_eq!(report.outcome, Some(RunOutcome::Completed));
+    let recorded = seen.lock().expect("record lock").clone();
+    assert_eq!(recorded.len(), 1);
+    let context = recorded[0]
+        .clone()
+        .expect("loop dispatch carries session context");
+    assert_eq!(context.session, session());
+    assert_eq!(context.branch, branch());
+    assert_eq!(context.turn, 1);
+    assert!(ExecutorCtx::for_tests().session().is_none());
+    let fact = "{\"slot\":\"progress\",\"revision\":1,\"value\":{\"step\":1}}";
+    loopy
+        .append_state_set(fact.as_bytes())
+        .expect("state fact commits");
+    drop(loopy);
+    let mut writer = reopen(&set_dir, 1 << 20);
+    let records = replay_all(&mut writer);
+    let found = records.iter().any(|(_, kind, _, payload)| {
+        kind == "custom"
+            && payload.as_slice() == format!("{}\n{fact}", looplib::STATE_SET_SCHEMA).as_bytes()
+    });
+    assert!(
+        found,
+        "state-set fact is journaled under its schema: {records:?}"
+    );
+}

@@ -106,6 +106,14 @@ pub const CODE_TERMINAL_SCHEMA: &str = "eve/code-terminal-v0";
 /// payload is the rule name and chosen targets, or the fail-closed
 /// reason.
 pub const DYNAMIC_RESOLUTION_SCHEMA: &str = "eve/dynamic-resolution-v0";
+/// Journal/wire schema tag for one durable session-state slot mutation
+/// (`docs/design/session-state-v0.md`). The payload is the slot name,
+/// the revision the mutation produced, and the complete value. The
+/// journal is the source of truth: a reopened session reconstructs
+/// every declared slot from these facts.
+pub const STATE_SET_SCHEMA: &str = "eve/state-set-v0";
+/// Largest state-set payload the loop will write or parse.
+pub const MAX_STATE_SET_BYTES: usize = 32768;
 
 /// Journal/wire schema tag for a **run fact**: one settled call, or
 /// one approval the gate decided.
@@ -1242,6 +1250,23 @@ pub struct ExecutorCtx {
     /// *which* call it ran and how long it took, which is what a run
     /// report reads (`docs/design/run-report-v0.md`).
     call: Option<CallId>,
+    /// The session context the call runs inside: session identity,
+    /// branch, and turn number (`docs/design/session-state-v0.md`).
+    session: Option<SessionContext>,
+}
+
+/// The session identity a loop-dispatched tool call runs under.
+///
+/// Read by executors through [`ExecutorCtx::session`]. The loop owns
+/// these three values; the executor only borrows them for the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionContext {
+    /// The session this call journals into.
+    pub session: SessionId,
+    /// The branch the call's frames land on.
+    pub branch: BranchId,
+    /// The turn number the call belongs to.
+    pub turn: u32,
 }
 
 impl ExecutorCtx {
@@ -1251,7 +1276,14 @@ impl ExecutorCtx {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
             call: None,
+            session: None,
         }
+    }
+
+    /// The session context of the in-flight call, when the loop
+    /// dispatched it as part of a session turn.
+    pub fn session(&self) -> Option<&SessionContext> {
+        self.session.as_ref()
     }
 
     /// The call this execution belongs to, when the loop dispatched it
@@ -2577,6 +2609,11 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
         let ctx = ExecutorCtx {
             cancel: Arc::clone(&self.cancel),
             call: Some(call_id.clone()),
+            session: Some(SessionContext {
+                session: self.session.clone(),
+                branch: self.branch.clone(),
+                turn: self.next_turn,
+            }),
         };
         let executed = self.executor.execute_with_live(&ctx, name, args, live);
         if self.cancelled() {
@@ -3116,6 +3153,19 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
             return Err(WriterError::InvalidMetadata);
         }
         let sequence = self.append_custom(DYNAMIC_RESOLUTION_SCHEMA, payload.to_vec())?;
+        self.writer.commit()?;
+        Ok(sequence)
+    }
+
+    /// Appends and commits one durable session-state slot fact. The
+    /// commit is its own: the journal is the source of truth for the
+    /// slot value, so the fact must land before the session treats the
+    /// mutation as settled.
+    pub fn append_state_set(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
+        if payload.len() > MAX_STATE_SET_BYTES {
+            return Err(WriterError::InvalidMetadata);
+        }
+        let sequence = self.append_custom(STATE_SET_SCHEMA, payload.to_vec())?;
         self.writer.commit()?;
         Ok(sequence)
     }

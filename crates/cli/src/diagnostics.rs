@@ -50,6 +50,7 @@ pub(crate) struct BuiltinSetting {
     pub(crate) agent: bool,
     pub(crate) sleep: bool,
     pub(crate) code: bool,
+    pub(crate) state: bool,
     pub(crate) sleep_max_seconds: u64,
     pub(crate) web: config::WebSettings,
     pub(crate) notices: Vec<String>,
@@ -153,6 +154,9 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
                 code: names
                     .iter()
                     .any(|name| name == crate::code_mode::BUILTIN_NAME),
+                state: names
+                    .iter()
+                    .any(|name| name == crate::state_slots::BUILTIN_NAME),
                 sleep_max_seconds,
                 web,
                 notices,

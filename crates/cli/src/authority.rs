@@ -181,16 +181,26 @@ pub(crate) fn chat_catalog() -> ToolCatalog {
 /// `tools.builtins = diagnostics` offers it.
 #[cfg(test)]
 pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
-    chat_catalog_with_builtins(diagnostics, false, false, false, false, false, false, false)
+    chat_catalog_with_builtins(
+        diagnostics,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+    )
 }
 
 /// Builds the host tool catalog with any optional built-ins enabled:
 /// `diagnostics` (`tool/diagnostics`), `ask_question`
 /// (`tool/ask_question`), `web_fetch` (`tool/web_fetch`),
 /// `web_search` (`tool/web_search`), `schedule` (`tool/schedule`),
-/// `agent` (`tool/agent`), `sleep` (`tool/sleep`), and `code`
-/// (`tool/code`). None is in the default catalog; each is user-config
-/// opt-in (`tools.builtins`).
+/// `agent` (`tool/agent`), `sleep` (`tool/sleep`), `code` (`tool/code`),
+/// and `state` (`tool/state`). None is in the default catalog; each is
+/// user-config opt-in (`tools.builtins`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn chat_catalog_with_builtins(
     diagnostics: bool,
@@ -201,6 +211,7 @@ pub(crate) fn chat_catalog_with_builtins(
     agent: bool,
     sleep: bool,
     code: bool,
+    state: bool,
 ) -> ToolCatalog {
     use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
     use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
@@ -239,6 +250,9 @@ pub(crate) fn chat_catalog_with_builtins(
     }
     if code {
         names.push(crate::code_mode::TOOL);
+    }
+    if state {
+        names.push(crate::state_slots::TOOL);
     }
     let activate = || -> Activator {
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
@@ -465,6 +479,33 @@ pub(crate) fn chat_catalog_with_builtins(
                     name: "name".to_string(),
                     kind: ParamKind::String,
                 }],
+            },
+            shaping: Default::default(),
+        });
+    }
+    if state {
+        descriptors.push(ToolDescriptor {
+            name: crate::state_slots::TOOL.to_string(),
+            description: crate::state_slots::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "op".to_string(),
+                    kind: ParamKind::String,
+                }],
+                optional: vec![
+                    ParamField {
+                        name: "slot".to_string(),
+                        kind: ParamKind::String,
+                    },
+                    ParamField {
+                        name: "value".to_string(),
+                        kind: ParamKind::Json,
+                    },
+                    ParamField {
+                        name: "patch".to_string(),
+                        kind: ParamKind::Json,
+                    },
+                ],
             },
             shaping: Default::default(),
         });
@@ -1112,7 +1153,8 @@ mod tests {
         }
         assert!(catalog.get("eve__subscribe").is_none());
         assert!(catalog.get("eve__subscription_stop").is_none());
-        let enabled = chat_catalog_with_builtins(true, true, true, true, true, true, true, true);
+        let enabled =
+            chat_catalog_with_builtins(true, true, true, true, true, true, true, true, true);
         assert!(enabled.get(crate::schedule_tool::TOOL).is_some());
         assert!(catalog.get(crate::sleep_tool::TOOL).is_none());
         assert!(
@@ -1128,6 +1170,11 @@ mod tests {
         assert!(
             enabled.get(crate::code_mode::TOOL).is_some(),
             "tool/code is opt-in"
+        );
+        assert!(catalog.get(crate::state_slots::TOOL).is_none());
+        assert!(
+            enabled.get(crate::state_slots::TOOL).is_some(),
+            "tool/state is opt-in"
         );
         for name in crate::catalog_tools::CATALOG_TOOL_NAMES {
             assert!(

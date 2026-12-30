@@ -82,6 +82,7 @@ mod share;
 mod sleep_tool;
 mod spend;
 mod ssrf;
+mod state_slots;
 mod steer;
 mod stop;
 mod summary;

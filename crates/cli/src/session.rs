@@ -94,6 +94,7 @@ pub(crate) struct BuiltinFlags {
     pub(crate) agent: bool,
     pub(crate) sleep: bool,
     pub(crate) code: bool,
+    pub(crate) state: bool,
     pub(crate) sleep_max_seconds: u64,
     pub(crate) web: config::WebSettings,
 }
@@ -109,6 +110,7 @@ impl BuiltinFlags {
             agent: setting.agent,
             sleep: setting.sleep,
             code: setting.code,
+            state: setting.state,
             sleep_max_seconds: if setting.sleep_max_seconds == 0 {
                 config::DEFAULT_SLEEP_MAX_SECONDS
             } else {
@@ -605,6 +607,7 @@ pub(crate) struct ChatExecutor {
     edit_receipt: RefCell<Option<crate::recovery::EditReceipt>>,
     sandbox: Rc<RefCell<Sandbox>>,
     memory: crate::memory_slots::SharedMemory,
+    state_slots: crate::state_slots::SharedState,
     /// Shared catalog snapshot, denied names, and discovered skills
     /// for the reserved `eve__*` catalog tools.
     catalog_tools: crate::catalog_tools::SharedCatalogTools,
@@ -957,6 +960,7 @@ impl ChatExecutor {
                 | crate::ask_question::ASK_QUESTION_TOOL
                 | crate::sleep_tool::TOOL
                 | crate::code_mode::TOOL
+                | crate::state_slots::TOOL
                 | crate::web_fetch::WEB_FETCH_TOOL
                 | crate::web_search::WEB_SEARCH_TOOL
                 | crate::schedule_tool::TOOL
@@ -1127,6 +1131,18 @@ impl ChatExecutor {
                 Some(result) => result,
                 None => crate::code_mode::unavailable_result(),
             }
+        } else if name == crate::state_slots::TOOL {
+            if !self.builtins.state {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in state is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            crate::state_slots::StateRuntime::run(
+                &mut self.state_slots.borrow_mut(),
+                args,
+                ctx.session(),
+            )
+            .map_err(|reason| looplib::ToolError::Failed(reason.into_bytes()))?
         } else if name == crate::web_fetch::WEB_FETCH_TOOL {
             if !self.builtins.web_fetch {
                 return Err(looplib::ToolError::Unavailable(
@@ -5376,6 +5392,9 @@ pub(crate) struct ChatSession {
     /// labeled user messages, provider tools, capture, receipts. The
     /// legacy `/remember` store above is unchanged and separate.
     memory_runtime: crate::memory_slots::SharedMemory,
+    /// Durable per-session state slots (`docs/design/session-state-v0.md`),
+    /// shared with the executor and reconstructed from the journal.
+    state_slots: crate::state_slots::SharedState,
     /// Shared state for the reserved `eve__*` catalog tools and the
     /// session's discovered skills, shared with the executor.
     catalog_tools: crate::catalog_tools::SharedCatalogTools,
@@ -5591,6 +5610,7 @@ impl ChatSession {
                 agent: false,
                 sleep: false,
                 code: false,
+                state: false,
                 sleep_max_seconds: 0,
                 web: config::WebSettings::default(),
                 notices: Vec::new(),
@@ -5712,6 +5732,13 @@ impl ChatSession {
             let _ = crate::memory_slots::attach_receipts(&mut memory_rt, root, &session_id);
         }
         let memory_runtime: crate::memory_slots::SharedMemory = Rc::new(RefCell::new(memory_rt));
+        // Durable state slots (`docs/design/session-state-v0.md`): the
+        // declaration set loads under the same project-trust gate as
+        // memory and dynamics; the journal rebuilds the values after
+        // the loop's replay below.
+        let state_slots: crate::state_slots::SharedState = Rc::new(RefCell::new(
+            crate::state_slots::StateRuntime::load(&project_dir, project_trust),
+        ));
         let catalog_tools: crate::catalog_tools::SharedCatalogTools = Rc::new(RefCell::new(
             crate::catalog_tools::CatalogToolsState::new(&project_dir, session_id.as_str()),
         ));
@@ -5731,6 +5758,7 @@ impl ChatSession {
             builtins.agent,
             builtins.sleep,
             builtins.code,
+            builtins.state,
         )
         .merge(
             &active_loadout
@@ -5858,6 +5886,7 @@ impl ChatSession {
             builtins.clone(),
             &memory_runtime,
             &catalog_tools,
+            &state_slots,
         )?;
         if let Some(notice) = hooks_notice {
             eprintln!("{notice}");
@@ -5975,6 +6004,7 @@ impl ChatSession {
             draft_image: None,
             memory: Err("project memory has not been opened".to_string()),
             memory_runtime,
+            state_slots: Rc::clone(&state_slots),
             catalog_tools: Rc::clone(&catalog_tools),
             loadout_status,
             builtins,
@@ -6224,6 +6254,7 @@ impl ChatSession {
         if session.trust != Some(config::trust::Trust::Never) {
             session.project_docs = load_project_docs(&session.project_dir);
         }
+        session.refresh_state_slots();
         session.refresh_project_resources();
         // EVE-83: the trust standing gates contributed commands, so
         // enforce it before the first paint (the constructor built the
@@ -6831,6 +6862,23 @@ impl ChatSession {
     /// Rebuilds the slot runtime against the current root and session,
     /// releasing the previous receipt-journal lock before attaching the
     /// new one, and surfaces any binding or attachment notice.
+    /// Reloads state slot declarations from the current project directory
+    /// and rebuilds every declared slot from the live journal. Called on
+    /// open, `/new`, restore, and session switches so the runtime never
+    /// disagrees with the journal it is derived from.
+    fn refresh_state_slots(&mut self) {
+        let session_id = self.agent_loop.session_id().clone();
+        let root = self.root.clone();
+        let trust = self.trust;
+        let mut slots = self.state_slots.borrow_mut();
+        slots.reload_declarations(&self.project_dir, trust);
+        if let Err(error) = slots.reconstruct(&root, &session_id) {
+            drop(slots);
+            self.view
+                .show_error(&format!("state slots unavailable: {error}"));
+        }
+    }
+
     fn replace_memory_runtime(&mut self) {
         let session = self.agent_loop.session_id().clone();
         let (runtime, _catalog, mut notice) =
@@ -8577,6 +8625,7 @@ impl ChatSession {
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
         catalog_tools: &crate::catalog_tools::SharedCatalogTools,
+        state_slots: &crate::state_slots::SharedState,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         Self::open_loop_direct(
             root,
@@ -8601,6 +8650,7 @@ impl ChatSession {
             builtins,
             memory,
             catalog_tools,
+            state_slots,
         )
     }
 
@@ -8655,6 +8705,7 @@ impl ChatSession {
             self.builtins.clone(),
             &self.memory_runtime,
             &self.catalog_tools,
+            &self.state_slots,
         )
     }
 
@@ -8696,6 +8747,7 @@ impl ChatSession {
             self.builtins.clone(),
             &self.memory_runtime,
             &self.catalog_tools,
+            &self.state_slots,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -8777,6 +8829,7 @@ impl ChatSession {
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
         catalog_tools: &crate::catalog_tools::SharedCatalogTools,
+        state_slots: &crate::state_slots::SharedState,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         let start = std::time::Instant::now();
         loop {
@@ -8822,6 +8875,7 @@ impl ChatSession {
                 builtins.clone(),
                 memory,
                 catalog_tools,
+                state_slots,
             ) {
                 Ok(loop_) => return Ok(loop_),
                 Err(error)
@@ -8868,6 +8922,7 @@ impl ChatSession {
             self.builtins.clone(),
             &self.memory_runtime,
             &self.catalog_tools,
+            &self.state_slots,
         )
     }
 
@@ -8929,6 +8984,7 @@ impl ChatSession {
             ));
         }
         self.replace_memory_runtime();
+        self.refresh_state_slots();
     }
 
     /// Last-resort restore path: materialize the exact pre-restore
@@ -9031,6 +9087,7 @@ impl ChatSession {
             self.builtins.clone(),
             &self.memory_runtime,
             &self.catalog_tools,
+            &self.state_slots,
         ) {
             Ok(loop_) => Ok((root, loop_, queue)),
             Err(error) => {
@@ -9064,6 +9121,7 @@ impl ChatSession {
         builtins: BuiltinFlags,
         memory: &crate::memory_slots::SharedMemory,
         catalog_tools: &crate::catalog_tools::SharedCatalogTools,
+        state_slots: &crate::state_slots::SharedState,
     ) -> Result<AgentLoop<QueueProvider, ChatExecutor>, String> {
         use corelib::segments::AdmissionConfig;
         // The session a root journals into is the one the first
@@ -9124,6 +9182,7 @@ impl ChatSession {
             builtins.agent,
             builtins.sleep,
             builtins.code,
+            builtins.state,
         )
         .merge(&loadout_catalog)
         .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
@@ -9193,6 +9252,7 @@ impl ChatSession {
                 edit_receipt: RefCell::new(None),
                 sandbox: Rc::clone(sandbox),
                 memory: Rc::clone(memory),
+                state_slots: Rc::clone(state_slots),
                 catalog_tools: Rc::clone(catalog_tools),
                 loadout_catalog: loadout_catalog.clone(),
                 loadout,
@@ -13825,8 +13885,29 @@ impl ChatSession {
                 took: call.took,
             });
         }
+        self.drain_state_facts();
         self.drain_run_facts();
         self.drain_sandbox_lifecycle();
+    }
+
+    /// Appends the pending durable state-slot facts. Each successful
+    /// `set`/`update` produced one `eve/state-set-v0` fact; a journal
+    /// refusal rolls the slot back to its last journaled value and
+    /// surfaces the error, so an unjournaled value is never the truth.
+    fn drain_state_facts(&mut self) {
+        let pending = self.state_slots.borrow_mut().take_pending();
+        for fact in pending {
+            match self.agent_loop.append_state_set(fact.payload.as_bytes()) {
+                Ok(_) => self.state_slots.borrow_mut().confirm_fact(&fact),
+                Err(error) => {
+                    self.state_slots.borrow_mut().rollback_fact(&fact);
+                    self.view.show_error(&format!(
+                        "state fact not journaled for slot {:?}: {error}",
+                        fact.slot
+                    ));
+                }
+            }
+        }
     }
 
     /// Runs one slash line. Returns [`KeyResult::QUIT`] for the
@@ -15462,6 +15543,7 @@ impl ChatSession {
             self.builtins.clone(),
             &self.memory_runtime,
             &self.catalog_tools,
+            &self.state_slots,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -15529,6 +15611,7 @@ impl ChatSession {
             root = plan.root.display()
         ));
         self.replace_memory_runtime();
+        self.refresh_state_slots();
     }
 
     /// `/name [name]`: set or echo the session display name.
@@ -19289,6 +19372,7 @@ impl ChatSession {
             self.builtins.clone(),
             &self.memory_runtime,
             &self.catalog_tools,
+            &self.state_slots,
         );
         let parked = match parked {
             Ok(parked) => parked,
@@ -19604,6 +19688,7 @@ impl ChatSession {
             self.builtins.clone(),
             &self.memory_runtime,
             &self.catalog_tools,
+            &self.state_slots,
         ) {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -19733,6 +19818,7 @@ impl ChatSession {
                 ));
             }
         }
+        self.refresh_state_slots();
     }
 
     /// View-vs-journal divergence over assistant text, in order,
@@ -24311,6 +24397,72 @@ pub(crate) mod tests {
                 Err(error) => panic!("session opens: {error}"),
             }
         }
+    }
+
+    /// Opens a session with the opt-in `tool/state` built-in enabled.
+    fn test_session_state(dir: &Path, live: Option<LiveProvider>) -> ChatSession {
+        let start = std::time::Instant::now();
+        loop {
+            match ChatSession::open_with_policy_builtins(
+                dir,
+                live.clone(),
+                BTreeSet::new(),
+                None,
+                config::ApprovalShapes::default(),
+                Some(crate::diagnostics::BuiltinSetting {
+                    state: true,
+                    ..crate::diagnostics::BuiltinSetting::default()
+                }),
+                None,
+            ) {
+                Ok(session) => return session,
+                Err(error)
+                    if error.contains("lock held")
+                        && start.elapsed() < std::time::Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("session opens: {error}"),
+            }
+        }
+    }
+
+    /// Writes one `progress` state slot declaration into a project.
+    fn write_progress_slot(project: &Path) {
+        let dir = project.join(crate::state_slots::STATE_DIR);
+        std::fs::create_dir_all(&dir).expect("state dir");
+        std::fs::write(
+            dir.join("progress.md"),
+            "---\nname: progress\ninitial: {\"step\":0}\nmax_bytes: 128\n---\n",
+        )
+        .expect("slot writes");
+    }
+
+    /// Counts the `eve/state-set-v0` facts in a session journal.
+    fn state_journal_facts(dir: &Path) -> Vec<String> {
+        let session = corelib::segments::existing_session_in_dir(&dir.join("segments"))
+            .unwrap_or_else(|| {
+                corelib::SessionId::new(INITIAL_SESSION_ID).expect("static session id")
+            });
+        let mut facts = Vec::new();
+        let _ = corelib::segments::replay_session_dir(&dir.join("segments"), &session, |item| {
+            let corelib::journal::ReplayItem::Record(record) = item else {
+                return true;
+            };
+            let event = record.event();
+            if event.kind != corelib::EventKind::Custom {
+                return true;
+            }
+            let text = String::from_utf8_lossy(&event.payload);
+            if let Some(body) = text
+                .strip_prefix(looplib::STATE_SET_SCHEMA)
+                .and_then(|body| body.strip_prefix('\n'))
+            {
+                facts.push(body.to_string());
+            }
+            true
+        });
+        facts
     }
 
     /// Counts the code-start and code-terminal facts naming one outer
@@ -37771,6 +37923,7 @@ pub(crate) mod tests {
                 dir.to_path_buf(),
             ))),
             memory: Rc::new(RefCell::new(memlib::MemoryRuntime::disabled())),
+            state_slots: Rc::new(RefCell::new(crate::state_slots::StateRuntime::default())),
             catalog_tools: crate::catalog_tools::inert_for_tests(&dir),
             loadout_catalog: ToolCatalog::default(),
             loadout: None,
@@ -49620,6 +49773,160 @@ pub(crate) mod tests {
             scripted.calls().len(),
             after,
             "a second session-end delete is a no-op"
+        );
+    }
+
+    #[test]
+    fn state_slot_declares_get_set_journals_and_reconstructs_after_reopen() {
+        let dir = scratch();
+        let project = scratch();
+        write_progress_slot(&project);
+        let turns = vec![
+            sse_tool_turn(
+                "",
+                "call-state-get",
+                "tool/state",
+                r#"{"op":"get","slot":"progress"}"#,
+            ),
+            sse_tool_turn(
+                "",
+                "call-state-set",
+                "tool/state",
+                r#"{"op":"set","slot":"progress","value":{"step":1}}"#,
+            ),
+            sse_text_turn("state done"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session_state(&dir, Some(mock_live_on("m1", &base_url)));
+        session.project_dir = project.to_path_buf();
+        session.refresh_state_slots();
+        let reply = session.exec_turn("state");
+        server.join().expect("server drains");
+        assert!(reply.is_ok(), "{reply:?}");
+        let sent = bodies.lock().expect("bodies").clone();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(
+            sent[1].contains("\\\"revision\\\":0") && sent[1].contains("\\\"step\\\":0"),
+            "the first get returns the declared default: {}",
+            sent[1]
+        );
+        assert!(
+            sent[2].contains("\\\"revision\\\":1") && sent[2].contains("\\\"step\\\":1"),
+            "the set returns the new revision and value: {}",
+            sent[2]
+        );
+        let facts = state_journal_facts(&dir);
+        assert_eq!(facts.len(), 1, "{facts:?}");
+        assert!(facts[0].contains("\"slot\":\"progress\""), "{facts:?}");
+        assert!(facts[0].contains("\"revision\":1"), "{facts:?}");
+        drop(session);
+
+        let turns = vec![
+            sse_tool_turn(
+                "",
+                "call-state-reopen-get",
+                "tool/state",
+                r#"{"op":"get","slot":"progress"}"#,
+            ),
+            sse_text_turn("resumed"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut reopened = test_session_state(&dir, Some(mock_live_on("m1", &base_url)));
+        reopened.project_dir = project.to_path_buf();
+        reopened.refresh_state_slots();
+        let reply = reopened.exec_turn("state again");
+        server.join().expect("server drains");
+        assert!(reply.is_ok(), "{reply:?}");
+        let sent = bodies.lock().expect("bodies").clone();
+        assert!(
+            sent[1].contains("\\\"step\\\":1") && sent[1].contains("\\\"revision\\\":1"),
+            "the reopened session reconstructs the journaled value: {}",
+            sent[1]
+        );
+    }
+
+    #[test]
+    fn state_slot_tool_goes_through_the_approval_gate() {
+        let dir = scratch();
+        let project = scratch();
+        write_progress_slot(&project);
+        let turns = vec![
+            sse_tool_turn(
+                "",
+                "call-state-ask",
+                "tool/state",
+                r#"{"op":"set","slot":"progress","value":{"step":2}}"#,
+            ),
+            sse_text_turn("approved state"),
+        ];
+        let (base_url, _bodies, server) = script_server(turns);
+        let mut session = test_session_state(&dir, Some(mock_live_on("m1", &base_url)));
+        session.project_dir = project.to_path_buf();
+        session.refresh_state_slots();
+        session.apply_policy_rule(PolicyRule::Ask);
+        let mut approvals = 0usize;
+        let reply = session
+            .prompt_turn(
+                "state gated",
+                &mut NullPump,
+                &mut |_id: &str, kind: PromptKind, _body: &str| {
+                    if matches!(kind, PromptKind::Approval) {
+                        approvals += 1;
+                    }
+                    Ok(PromptAnswer::approved(true))
+                },
+            )
+            .expect("gated state turn settles");
+        server.join().expect("server drains");
+        assert_eq!(approvals, 1, "the tool call was prompted once");
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("approved state")),
+            "{reply:?}"
+        );
+        assert_eq!(state_journal_facts(&dir).len(), 1);
+    }
+
+    #[test]
+    fn state_slot_refuses_unknown_and_oversized_without_journaling() {
+        let dir = scratch();
+        let project = scratch();
+        write_progress_slot(&project);
+        let turns = vec![
+            sse_tool_turn(
+                "",
+                "call-state-unknown",
+                "tool/state",
+                r#"{"op":"get","slot":"missing"}"#,
+            ),
+            sse_tool_turn(
+                "",
+                "call-state-big",
+                "tool/state",
+                r#"{"op":"set","slot":"progress","value":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}"#,
+            ),
+            sse_text_turn("refused"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session_state(&dir, Some(mock_live_on("m1", &base_url)));
+        session.project_dir = project.to_path_buf();
+        session.refresh_state_slots();
+        let reply = session.exec_turn("refuse state");
+        server.join().expect("server drains");
+        assert!(reply.is_ok(), "{reply:?}");
+        let sent = bodies.lock().expect("bodies").clone();
+        assert!(
+            sent.iter().any(|body| body.contains("unknown state slot")),
+            "{sent:?}"
+        );
+        assert!(
+            sent.iter().any(|body| body.contains("max_bytes")),
+            "{sent:?}"
+        );
+        assert!(
+            state_journal_facts(&dir).is_empty(),
+            "a refused mutation journals no state fact"
         );
     }
 }

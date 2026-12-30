@@ -876,15 +876,24 @@ mod tests {
             "model: mock/other-model\n",
         );
         assert_eq!(
-            resolve(&[rule], &[], &context),
+            resolve(std::slice::from_ref(&rule), &[], &context),
             Decision::Matched(rule.clone())
         );
         let wrong_session = inputs(text, "tenant-b", "mock", "base-model", "slack:channel:eng");
-        assert_eq!(resolve(&[rule], &[], &wrong_session), Decision::NoMatch);
+        assert_eq!(
+            resolve(std::slice::from_ref(&rule), &[], &wrong_session),
+            Decision::NoMatch
+        );
         let wrong_channel = inputs(text, "tenant-a", "mock", "base-model", "discord:dm:1");
-        assert_eq!(resolve(&[rule], &[], &wrong_channel), Decision::NoMatch);
+        assert_eq!(
+            resolve(std::slice::from_ref(&rule), &[], &wrong_channel),
+            Decision::NoMatch
+        );
         let wrong_size = inputs("hi", "tenant-a", "mock", "base-model", "slack:channel:eng");
-        assert_eq!(resolve(&[rule], &[], &wrong_size), Decision::NoMatch);
+        assert_eq!(
+            resolve(std::slice::from_ref(&rule), &[], &wrong_size),
+            Decision::NoMatch
+        );
     }
 
     #[test]

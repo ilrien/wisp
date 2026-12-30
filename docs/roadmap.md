@@ -689,6 +689,14 @@ core is hardened (workspace lints, O_EXCL placement, bounded reads,
   (`tools.builtins = diagnostics`) that is explicitly not compiler or
   language-server parity and adds no LSP/DAP protocol client; LSP/DAP
   support remains future work.
+- **OTel instrumentation v0 (done, Phase 4.1 parity slice).** Opt-in
+  OTLP/HTTP JSON trace export from the hooks-v1 lifecycle facts; off by
+  default unless the operator sets `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+  or `OTEL_EXPORTER_OTLP_ENDPOINT`, bounded batching, and export
+  failures never fail a turn. Not shipped: OTel SDK/collector, OTLP
+  gRPC or protobuf bodies, logs/metrics pipelines, per-audience
+  input/output capture, and a local trace UI.
+  [OTel contract](design/otel-instrumentation-v0.md)
 - Guardrail (standing): any hosted marketplace, registry/index/upload,
   or network-distribution work stays out of scope and needs separate
   authorization plus a provenance, revocation, licensing, and offline

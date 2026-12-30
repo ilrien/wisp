@@ -158,6 +158,19 @@ scaffolds a bundle. Not shipped: npm/monorepo install, a registry or
 marketplace, executable extension payloads, and bundled stock extensions.
 The contract is [`docs/design/extensions-v0.md`](docs/design/extensions-v0.md).
 
+OpenTelemetry trace export is opt-in and off by default: with neither
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` nor `OTEL_EXPORTER_OTLP_ENDPOINT`
+set, wisp records nothing and opens no socket. When the operator sets
+one of those variables, the hooks-v1 lifecycle facts (session, turn,
+tool call admission/settlement, approval, channel delivery) and memory
+operations become OTLP/HTTP JSON spans POSTed to that endpoint in
+bounded batches, with failures counted and dropped so an unreachable
+endpoint never fails a turn. No analytics or telemetry is sent without
+the operator setting the environment variable; there is no SDK,
+collector, gRPC, log/metric pipeline, per-audience content capture, or
+local trace UI. The contract is
+[`docs/design/otel-instrumentation-v0.md`](docs/design/otel-instrumentation-v0.md).
+
 `wisp eval run <fixtures-dir>` replays recorded provider fixtures through
 the loop; `wisp eval behavior <cases-dir> --url <url>` runs behavioral
 cases against a running loopback `wisp serve` session API. Cases are

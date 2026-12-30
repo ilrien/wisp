@@ -38,6 +38,7 @@ pub(crate) struct TurnRequest {
     pub(crate) session_id: String,
     pub(crate) prompt: String,
     pub(crate) demo: bool,
+    pub(crate) conversation: String,
 }
 
 /// What one settled turn child produced as reply text.
@@ -82,6 +83,7 @@ impl TurnRunner for ExecRunner {
         }
         command.arg("--").arg(&request.prompt);
         command.env("WISP_SESSION_ID", &request.session_id);
+        command.env("WISP_CHANNEL_CONVERSATION", &request.conversation);
         // Park an approval on the UI outbox/answer file instead of failing
         // headless: the host's `decide` settles the same file `wisp answer`
         // writes.
@@ -527,6 +529,7 @@ impl SessionSink for ChannelHost {
             session_id: turn.session_id.clone(),
             prompt,
             demo: self.inner.demo,
+            conversation: turn.conversation.clone(),
         };
         let handle = self.inner.runner.spawn(&request)?;
         let thread_route = route;

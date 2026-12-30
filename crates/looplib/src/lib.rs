@@ -101,6 +101,11 @@ pub const CODE_START_SCHEMA: &str = "eve/code-start-v0";
 /// payload is the tool's own JSON terminal record (outer call id,
 /// outcome word, executed step count).
 pub const CODE_TERMINAL_SCHEMA: &str = "eve/code-terminal-v0";
+/// Journal/wire schema tag for one declarative dynamic-capability
+/// resolution decision (`docs/design/dynamic-capabilities-v0.md`). The
+/// payload is the rule name and chosen targets, or the fail-closed
+/// reason.
+pub const DYNAMIC_RESOLUTION_SCHEMA: &str = "eve/dynamic-resolution-v0";
 
 /// Journal/wire schema tag for a **run fact**: one settled call, or
 /// one approval the gate decided.
@@ -3101,6 +3106,16 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
     /// Appends and commits one finished `tool/code` script fact.
     pub fn append_code_terminal(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
         let sequence = self.append_custom(CODE_TERMINAL_SCHEMA, payload.to_vec())?;
+        self.writer.commit()?;
+        Ok(sequence)
+    }
+
+    /// Appends and commits one dynamic-capability resolution decision fact.
+    pub fn append_dynamic_resolution(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
+        if payload.len() > 4096 {
+            return Err(WriterError::InvalidMetadata);
+        }
+        let sequence = self.append_custom(DYNAMIC_RESOLUTION_SCHEMA, payload.to_vec())?;
         self.writer.commit()?;
         Ok(sequence)
     }

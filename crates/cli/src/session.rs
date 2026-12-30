@@ -3819,6 +3819,11 @@ impl ChatSession {
         self.agent_loop.reset_cancel();
         self.agent_loop.clear_approval_steered();
         self.turn_provider_failure = None;
+        if let Some(base) = self.dynamic_skills_restore.take() {
+            self.catalog_tools.borrow_mut().allowed_skills = base;
+        }
+        self.dynamic_turn_model = None;
+        self.dynamic_turn_tools = None;
     }
 
     /// The session's live provider, and the compaction policy's share
@@ -5313,6 +5318,21 @@ pub(crate) struct ChatSession {
     /// loaded at open (project trust `never` keeps this empty) and
     /// carried across every loop reopen beside the config hooks.
     declared_hooks: Vec<hooks::HookDeclaration>,
+    /// Declarative dynamic capability rules under `.wisp-chat/dynamics/`
+    /// (`docs/design/dynamic-capabilities-v0.md`), loaded at open. Empty
+    /// means every turn is unchanged.
+    dynamics: Vec<crate::dynamics::DynamicRule>,
+    /// Invalid dynamic declaration files discovered at open; a non-empty
+    /// list fails resolution closed with the reason journaled.
+    dynamics_invalid: Vec<String>,
+    /// Model override chosen for the current turn, if a dynamic rule
+    /// selected one. Cleared at the start of every turn.
+    dynamic_turn_model: Option<(String, String)>,
+    /// Effective advertised tool schemas chosen for the current turn.
+    dynamic_turn_tools: Option<Vec<provider::ToolDef>>,
+    /// Baseline skill allowlist to restore at the next turn start after a
+    /// dynamic skill-set rule changed it.
+    dynamic_skills_restore: Option<Option<BTreeSet<String>>>,
     /// The resolved chord map the line editor reads with. Loaded
     /// from `keybindings.json` at open, replaced by `/reload`;
     /// the editor borrows it fresh for every line.
@@ -5796,6 +5816,7 @@ impl ChatSession {
         } else {
             Self::load_declared_hooks(&project_dir, project_trust)?
         };
+        let (dynamics, dynamics_invalid) = Self::load_dynamics(&project_dir, project_trust);
         let (_extensions, extensions_notice) = if cfg!(test) {
             (Vec::new(), None)
         } else {
@@ -5937,6 +5958,11 @@ impl ChatSession {
             answer_from_supervisor: false,
             hooks,
             declared_hooks,
+            dynamics,
+            dynamics_invalid,
+            dynamic_turn_model: None,
+            dynamic_turn_tools: None,
+            dynamic_skills_restore: None,
             keybindings,
             trust: None,
             connections,
@@ -6299,6 +6325,178 @@ impl ChatSession {
             ))
         };
         Ok((declared, notice))
+    }
+
+    /// Loads the project's declarative dynamic capability rules, honoring
+    /// the project trust gate: `never` skips the whole set. A malformed
+    /// file is kept in `invalid` so a later resolution fails closed with
+    /// the reason journaled instead of running a partial rule set.
+    fn load_dynamics(
+        project_dir: &Path,
+        trust: Option<config::trust::Trust>,
+    ) -> (Vec<crate::dynamics::DynamicRule>, Vec<String>) {
+        if trust == Some(config::trust::Trust::Never) {
+            return (Vec::new(), Vec::new());
+        }
+        let discovery = crate::dynamics::discover_all(project_dir);
+        (discovery.rules, discovery.invalid)
+    }
+
+    fn journal_dynamic_resolution(&mut self, payload: &str) {
+        if let Err(error) = self
+            .agent_loop
+            .append_dynamic_resolution(payload.as_bytes())
+        {
+            self.view
+                .push_system(&format!("Could not journal dynamic resolution: {error}"));
+        }
+    }
+
+    /// Evaluates the declared dynamic rules for one submitted turn before
+    /// its model call. Returns the instruction fragment to append, if a
+    /// matched rule chose one. A matched rule's targets are validated
+    /// before any of them is applied; an error leaves the session
+    /// unchanged and journals the reason.
+    fn resolve_dynamics(&mut self, request: &str) -> Option<String> {
+        if self.dynamics.is_empty() && self.dynamics_invalid.is_empty() {
+            return None;
+        }
+        let provider = self
+            .live
+            .as_ref()
+            .map(|live| live.name.clone())
+            .unwrap_or_default();
+        let model = self
+            .live
+            .as_ref()
+            .map(|live| live.model.clone())
+            .unwrap_or_default();
+        let project_name = self
+            .project_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let caller_channel = std::env::var("WISP_CHANNEL_CONVERSATION").unwrap_or_default();
+        let inputs = crate::dynamics::ResolutionInputs {
+            turn_text: request,
+            session_id: self.agent_loop.session_id().as_str(),
+            project_name: &project_name,
+            model_provider: &provider,
+            model_model: &model,
+            caller_channel: &caller_channel,
+        };
+        let decision = crate::dynamics::resolve(&self.dynamics, &self.dynamics_invalid, &inputs);
+        match decision {
+            crate::dynamics::Decision::Error(reason) => {
+                let payload = crate::dynamics::fact_error(&reason);
+                self.journal_dynamic_resolution(&payload);
+                None
+            }
+            crate::dynamics::Decision::NoMatch => {
+                let payload = crate::dynamics::fact_no_match();
+                self.journal_dynamic_resolution(&payload);
+                None
+            }
+            crate::dynamics::Decision::Matched(rule) => match self.apply_dynamic_rule(&rule) {
+                Ok(instruction) => {
+                    let payload = crate::dynamics::fact_matched(&rule);
+                    self.journal_dynamic_resolution(&payload);
+                    instruction
+                }
+                Err(reason) => {
+                    let payload = crate::dynamics::fact_error(&reason);
+                    self.journal_dynamic_resolution(&payload);
+                    None
+                }
+            },
+        }
+    }
+
+    fn apply_dynamic_rule(
+        &mut self,
+        rule: &crate::dynamics::DynamicRule,
+    ) -> Result<Option<String>, String> {
+        let model_pair = match &rule.model {
+            Some(target) => {
+                let provider = match &target.provider {
+                    Some(provider) => provider.clone(),
+                    None => self
+                        .live
+                        .as_ref()
+                        .map(|live| live.name.clone())
+                        .ok_or_else(|| {
+                            "model target needs a live provider selection".to_string()
+                        })?,
+                };
+                if Self::source_for(&self.providers, &provider).is_err() {
+                    return Err(format!("model target provider {provider:?} is unavailable"));
+                }
+                Some((provider, target.model.clone()))
+            }
+            None => None,
+        };
+        if !rule.tools_allow.is_empty() || !rule.tools_deny.is_empty() {
+            let catalog = self.agent_loop.catalog();
+            for name in rule.tools_allow.iter().chain(rule.tools_deny.iter()) {
+                if catalog.get(name).is_none() {
+                    return Err(format!("tool target {name:?} is not in the tool catalog"));
+                }
+            }
+        }
+        if let Some(skills) = &rule.skills {
+            let state = self.catalog_tools.borrow();
+            for name in skills {
+                if state.skills.get(name).is_none() {
+                    return Err(format!(
+                        "skill target {name:?} is not in the discovered skill catalog"
+                    ));
+                }
+            }
+        }
+        if let Some(pair) = model_pair {
+            self.dynamic_turn_model = Some(pair);
+        }
+        if !rule.tools_allow.is_empty() || !rule.tools_deny.is_empty() {
+            let deny: BTreeSet<&str> = rule.tools_deny.iter().map(String::as_str).collect();
+            let allow: BTreeSet<&str> = rule.tools_allow.iter().map(String::as_str).collect();
+            let mut effective: Vec<provider::ToolDef> = Vec::new();
+            for def in &self.tool_defs {
+                if !deny.contains(def.name.as_str()) {
+                    effective.push(def.clone());
+                }
+            }
+            if !allow.is_empty() {
+                let mut surfaced = self.surfaced_tools.clone();
+                for name in &rule.tools_allow {
+                    surfaced.insert(name.clone());
+                }
+                let additions = {
+                    let catalog = self.agent_loop.catalog();
+                    provider_tools(
+                        catalog,
+                        &|name: &str| self.agent_loop.approval_rule(name) == PolicyRule::Deny,
+                        &surfaced,
+                    )
+                };
+                for def in additions {
+                    if allow.contains(def.name.as_str())
+                        && !effective.iter().any(|existing| existing.name == def.name)
+                    {
+                        effective.push(def);
+                    }
+                }
+            }
+            self.dynamic_turn_tools = Some(effective);
+        }
+        if let Some(skills) = &rule.skills {
+            let allowed: BTreeSet<String> = skills.iter().cloned().collect();
+            if self.dynamic_skills_restore.is_none() {
+                let base = self.catalog_tools.borrow().allowed_skills.clone();
+                self.dynamic_skills_restore = Some(base);
+            }
+            self.catalog_tools.borrow_mut().allowed_skills = Some(allowed);
+        }
+        Ok(rule.instructions.clone())
     }
 
     fn hook_subscriptions_from_files(
@@ -10250,7 +10448,12 @@ impl ChatSession {
         Some(self.capability_view().message())
     }
 
-    fn conversation_room(&self, provider: &LiveProvider, context: &str) -> usize {
+    fn conversation_room(
+        &self,
+        provider: &LiveProvider,
+        context: &str,
+        tool_defs: &[provider::ToolDef],
+    ) -> usize {
         let request = provider::ChatMessage {
             role: provider::ChatRole::User,
             content: context.to_string(),
@@ -10272,7 +10475,7 @@ impl ChatSession {
         super::turn::history_budget(
             super::turn::context_budget(&provider.model),
             &priced,
-            &self.tool_defs,
+            tool_defs,
         )
     }
 
@@ -10498,6 +10701,12 @@ impl ChatSession {
         // provider in full. The transcript is a conversation, not an
         // inventory of what Wisp put in the request.
         let request = expanded.text;
+        let dynamic_instruction = if self.live.is_some() {
+            self.resolve_dynamics(&request)
+        } else {
+            None
+        };
+        let dynamic_tool_defs = self.dynamic_turn_tools.clone();
         // The note about the branch the session left rides this turn:
         // a fork is not a thing that happened to the transcript, it is
         // what the session continues from, and the model is the one
@@ -10537,6 +10746,66 @@ impl ChatSession {
             &branch,
             &request,
         );
+        let context = match dynamic_instruction.as_deref() {
+            Some(fragment) => {
+                format!("{context}\n\n<dynamic-instructions>\n{fragment}\n</dynamic-instructions>")
+            }
+            None => context,
+        };
+        let mut turn_provider = match early_provider {
+            Some(resolved) => Some(resolved),
+            None if self.live.is_some() => match self.resolve_turn_provider() {
+                Ok(resolved) => Some(resolved),
+                Err(error) => {
+                    self.view.show_error(&error);
+                    self.update_status("provider", "failed");
+                    self.clear_activity();
+                    self.persist_ui_state();
+                    return false;
+                }
+            },
+            None => None,
+        };
+        if let Some((override_provider, override_model)) = self.dynamic_turn_model.clone() {
+            if let Some((provider, via)) = turn_provider.as_mut() {
+                if provider.name != override_provider {
+                    match Self::source_for(&self.providers, &override_provider) {
+                        Ok(source) => {
+                            *provider = LiveProvider {
+                                name: override_provider,
+                                model: override_model,
+                                source,
+                            };
+                            *via = None;
+                        }
+                        Err(error) => {
+                            self.view.show_error(&format!(
+                                "dynamic model target {override_provider:?} unavailable: {error}"
+                            ));
+                            self.update_status("provider", "failed");
+                            self.clear_activity();
+                            self.persist_ui_state();
+                            return false;
+                        }
+                    }
+                } else {
+                    provider.model = override_model;
+                }
+                self.exec_provider = Some((provider.name.clone(), provider.model.clone()));
+            }
+        }
+        if let Some((provider, _)) = &turn_provider {
+            if let Err(error) = self
+                .agent_loop
+                .append_turn_provider(&provider.name, &provider.model)
+            {
+                self.view
+                    .push_system(&format!("Could not journal turn provider: {error}"));
+            }
+        }
+        let active_tool_defs: Vec<provider::ToolDef> = dynamic_tool_defs
+            .clone()
+            .unwrap_or_else(|| self.tool_defs.clone());
         // Draw here: the provider's first token can be seconds away,
         // and until it arrives the frame would still show the draft in
         // the composer — as if the line had never been sent.
@@ -10546,10 +10815,13 @@ impl ChatSession {
         }
         // The conversation the model is given: the turns before this
         // one, bounded so the request still fits the model's window.
-        let earlier = match (self.live.as_ref(), conversation.as_ref()) {
+        let earlier = match (
+            turn_provider.as_ref().map(|(provider, _)| provider),
+            conversation.as_ref(),
+        ) {
             (Some(provider), Some(conversation)) => {
                 let provider = provider.clone();
-                let room = self.conversation_room(&provider, &context);
+                let room = self.conversation_room(&provider, &context, &active_tool_defs);
                 let bound = conversation.bounded(room);
                 match bound.dropped {
                     // The model would lose turns: the account that
@@ -10567,7 +10839,7 @@ impl ChatSession {
                         // A summary makes the capability state due for
                         // this same request, so room is priced again
                         // with it included.
-                        let room = self.conversation_room(&provider, &context);
+                        let room = self.conversation_room(&provider, &context, &active_tool_defs);
                         let conversation = self.model_conversation();
                         conversation.bounded(room).messages
                     }
@@ -10591,29 +10863,6 @@ impl ChatSession {
         crate::context::prepend_context(&mut earlier, capability, agent_brief);
         if live_selected {
             crate::memory_slots::inject_recalled(&mut earlier, &self.memory_runtime);
-        }
-        let mut turn_provider = match early_provider {
-            Some(resolved) => Some(resolved),
-            None if self.live.is_some() => match self.resolve_turn_provider() {
-                Ok(resolved) => Some(resolved),
-                Err(error) => {
-                    self.view.show_error(&error);
-                    self.update_status("provider", "failed");
-                    self.clear_activity();
-                    self.persist_ui_state();
-                    return false;
-                }
-            },
-            None => None,
-        };
-        if let Some((provider, _)) = &turn_provider {
-            if let Err(error) = self
-                .agent_loop
-                .append_turn_provider(&provider.name, &provider.model)
-            {
-                self.view
-                    .push_system(&format!("Could not journal turn provider: {error}"));
-            }
         }
         // The level clamps to the landing (Pi's rule: the level is
         // an input, the routed pair decides). Direct turns
@@ -10732,7 +10981,7 @@ impl ChatSession {
                     &provider.model,
                     messages,
                     super::turn::context_budget(&provider.model),
-                    &self.tool_defs,
+                    &active_tool_defs,
                     thinking,
                     if self.spend_limit.is_some() {
                         1
@@ -13119,6 +13368,31 @@ impl ChatSession {
                     }
                 }
             }
+            if landed.is_none() {
+                if let Some((override_provider, override_model)) = self.dynamic_turn_model.clone() {
+                    let differs = self.live.as_ref().is_none_or(|live| {
+                        live.name != override_provider || live.model != override_model
+                    });
+                    if differs {
+                        match Self::source_for(&self.providers, &override_provider) {
+                            Ok(source) => {
+                                landed = Some(LiveProvider {
+                                    name: override_provider,
+                                    model: override_model,
+                                    source,
+                                });
+                            }
+                            Err(error) => {
+                                self.view.show_error(&format!(
+                                    "follow-up ended: {override_provider} unavailable mid-chain: {error}"
+                                ));
+                                self.end_chain();
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
             let physical = landed
                 .as_ref()
                 .or(self.live.as_ref())
@@ -13181,12 +13455,16 @@ impl ChatSession {
                 Some(physical) => (&mut physical.source, physical.model.clone()),
                 None => (&mut live.source, live.model.clone()),
             };
+            let followup_tool_defs = self
+                .dynamic_turn_tools
+                .clone()
+                .unwrap_or_else(|| self.tool_defs.clone());
             let outcome = super::turn::stream_turn_with_history(
                 source,
                 &wire_model,
                 history,
                 super::turn::context_budget(&wire_model),
-                &self.tool_defs,
+                &followup_tool_defs,
                 thinking,
                 if self.spend_limit.is_some() {
                     1
@@ -25922,7 +26200,7 @@ pub(crate) mod tests {
         // much room there is and fills it: one exchange of that size
         // fits, two do not.
         let provider = chat.live.clone().expect("the session has a provider");
-        let room = chat.conversation_room(&provider, "a question");
+        let room = chat.conversation_room(&provider, "a question", &chat.tool_defs);
         let big = room * 2 / 5;
         let first = "a".repeat(big);
         let second = "b".repeat(big);
@@ -25990,7 +26268,7 @@ pub(crate) mod tests {
         ]);
         let mut chat = session(&dir, Some(mock_live_on("m1", &url)));
         let provider = chat.live.clone().expect("the session has a provider");
-        let room = chat.conversation_room(&provider, "a question");
+        let room = chat.conversation_room(&provider, "a question", &chat.tool_defs);
         let big = room * 2 / 5;
         let first = "a".repeat(big);
         let second = "b".repeat(big);
@@ -48227,6 +48505,46 @@ pub(crate) mod tests {
             recorded.last().expect("request").contains("tool/big"),
             "the surfaced tool is advertised: {:?}",
             recorded.last()
+        );
+    }
+
+    /// A dynamic rule's `tools_allow` surfaces a deferred tool for the
+    /// resolved turn while `tools_deny` hides a base tool; no session
+    /// state changes outlive the turn (`docs/design/dynamic-capabilities-v0.md`).
+    #[test]
+    fn dynamic_rule_surfaces_deferred_tool_and_hides_denied_tool_for_the_turn() {
+        let _guard = ENV_SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = scratch();
+        let turns = vec![sse_silent_turn()];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = session(&dir, Some(mock_live_on("m1", &base_url)));
+        session.apply_policy_rule(PolicyRule::Allow);
+        session
+            .agent_loop
+            .merge_catalog(&shaping_fixture_catalog(pluginapi::approval::ToolShaping {
+                deferred: true,
+                ..pluginapi::approval::ToolShaping::default()
+            }))
+            .expect("fixture merges");
+        session.sync_agent_profile();
+        let rule = crate::dynamics::parse_rule(
+            std::path::Path::new("dynamic.md"),
+            "---\nname: advertise\nwhen: turn.text contains hidden\ntools_allow: tool/big\ntools_deny: tool/shell\n---\n",
+        )
+        .expect("dynamic rule parses");
+        session.dynamics = vec![rule];
+        let mut noop = |_: &ChatView| {};
+        session.submit_with_pump("call the hidden tool", &mut noop, &mut NullPump);
+        server.join().expect("the scripted turns drain");
+        let recorded = bodies.lock().expect("bodies");
+        let body = recorded.last().expect("request");
+        assert!(
+            body.contains("\"name\":\"tool/big\""),
+            "tools_allow advertises the deferred tool: {body}"
+        );
+        assert!(
+            !body.contains("\"name\":\"tool/shell\""),
+            "tools_deny hides the base tool: {body}"
         );
     }
 

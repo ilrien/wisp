@@ -35,6 +35,7 @@ mod context;
 mod diagnostics;
 mod docker_sandbox;
 mod doctor;
+mod dynamics;
 mod eval_cli;
 mod events;
 mod export_html;

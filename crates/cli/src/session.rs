@@ -23943,6 +23943,131 @@ pub(crate) mod tests {
         }
     }
 
+    /// Opens a session with the opt-in `tool/code` built-in enabled.
+    fn test_session_code(dir: &Path, live: Option<LiveProvider>) -> ChatSession {
+        let start = std::time::Instant::now();
+        loop {
+            match ChatSession::open_with_policy_builtins(
+                dir,
+                live.clone(),
+                BTreeSet::new(),
+                None,
+                config::ApprovalShapes::default(),
+                Some(crate::diagnostics::BuiltinSetting {
+                    code: true,
+                    ..crate::diagnostics::BuiltinSetting::default()
+                }),
+                None,
+            ) {
+                Ok(session) => return session,
+                Err(error)
+                    if error.contains("lock held")
+                        && start.elapsed() < std::time::Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("session opens: {error}"),
+            }
+        }
+    }
+
+    /// Counts the code-start and code-terminal facts naming one outer
+    /// call id in the session journal.
+    fn code_journal_counts(dir: &Path, call: &str) -> (usize, usize) {
+        let session = corelib::segments::existing_session_in_dir(&dir.join("segments"))
+            .unwrap_or_else(|| {
+                corelib::SessionId::new(INITIAL_SESSION_ID).expect("static session id")
+            });
+        let mut starts = 0;
+        let mut terminals = 0;
+        let needle = format!("\"call\":{}", provider::esc(call));
+        let _ = corelib::segments::replay_session_dir(&dir.join("segments"), &session, |item| {
+            let corelib::journal::ReplayItem::Record(record) = item else {
+                return true;
+            };
+            let event = record.event();
+            if event.kind != corelib::EventKind::Custom {
+                return true;
+            }
+            let text = String::from_utf8_lossy(&event.payload);
+            if let Some(body) = text
+                .strip_prefix(crate::code_mode::START_SCHEMA)
+                .and_then(|body| body.strip_prefix('\n'))
+            {
+                if body.contains(&needle) {
+                    starts += 1;
+                }
+            } else if let Some(body) = text
+                .strip_prefix(crate::code_mode::TERMINAL_SCHEMA)
+                .and_then(|body| body.strip_prefix('\n'))
+            {
+                if body.contains(&needle) {
+                    terminals += 1;
+                }
+            }
+            true
+        });
+        (starts, terminals)
+    }
+
+    /// Counts the admitted and settled call frames for one call id and
+    /// returns the concatenated admitted payloads (tool name + args).
+    fn journal_call_frames(dir: &Path, call: &str) -> (usize, String) {
+        let session = corelib::segments::existing_session_in_dir(&dir.join("segments"))
+            .unwrap_or_else(|| {
+                corelib::SessionId::new(INITIAL_SESSION_ID).expect("static session id")
+            });
+        let mut frames = 0;
+        let mut admitted = String::new();
+        let _ = corelib::segments::replay_session_dir(&dir.join("segments"), &session, |item| {
+            let corelib::journal::ReplayItem::Record(record) = item else {
+                return true;
+            };
+            let event = record.event();
+            if !event
+                .call
+                .as_ref()
+                .is_some_and(|owner| owner.as_str() == call)
+            {
+                return true;
+            }
+            match event.kind {
+                corelib::EventKind::CallAdmitted => {
+                    frames += 1;
+                    admitted.push_str(&String::from_utf8_lossy(&event.payload));
+                }
+                corelib::EventKind::CallSettled => frames += 1,
+                _ => {}
+            }
+            true
+        });
+        (frames, admitted)
+    }
+
+    /// Runs one scripted `tool/code` turn and returns the final reply
+    /// plus the provider request bodies.
+    fn run_code_turn(
+        dir: &Path,
+        call: &str,
+        args: &str,
+        final_text: &str,
+    ) -> (String, Vec<String>) {
+        let turns = vec![
+            sse_tool_turn("", call, "tool/code", args),
+            sse_text_turn(final_text),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session_code(dir, Some(mock_live_on("m1", &base_url)));
+        let _project = bare_project(&mut session);
+        let reply = match session.exec_turn("compose") {
+            Ok(reply) => reply,
+            Err(error) => panic!("the code turn settles: {error}"),
+        };
+        server.join().expect("server drains");
+        let sent = bodies.lock().expect("bodies").clone();
+        (reply, sent)
+    }
+
     /// Counts the sleep park facts, settle facts, and call frames for one
     /// call id in the session journal.
     fn sleep_journal_counts(dir: &Path, call: &str) -> (usize, usize, usize) {
@@ -47207,6 +47332,240 @@ pub(crate) mod tests {
                 .get(crate::sleep_tool::TOOL)
                 .is_none(),
             "tool/sleep is opt-in"
+        );
+    }
+
+    #[test]
+    fn code_script_runs_two_steps_with_a_value_between_them() {
+        let dir = scratch();
+        let script = "let found = eve__search {\"query\":\"shell\",\"limit\":1}\nlet again = eve__search {\"query\":\"$found.results.0.tool\",\"limit\":1}";
+        let args = format!(
+            "{{\"name\":\"two-step\",\"script\":{}}}",
+            provider::esc(script)
+        );
+        let (reply, sent) = run_code_turn(&dir, "call-code", &args, "code done");
+        assert!(reply.contains("code done"), "{reply:?}");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("\\\"status\\\":\\\"ok\\\"") && sent[1].contains("\\\"steps\\\":2"),
+            "the code result reaches the model: {}",
+            sent[1]
+        );
+        let (starts, terminals) = code_journal_counts(&dir, "call-code");
+        assert_eq!((starts, terminals), (1, 1));
+        assert!(
+            journal_call_frames(&dir, "call-code").0 >= 2,
+            "the outer call frames reached the journal"
+        );
+        let (step1_frames, step1_admitted) = journal_call_frames(&dir, "call-code-s1");
+        let (step2_frames, step2_admitted) = journal_call_frames(&dir, "call-code-s2");
+        assert!(step1_frames >= 2, "step 1 frames: {step1_frames}");
+        assert!(step2_frames >= 2, "step 2 frames: {step2_frames}");
+        assert!(
+            step1_admitted.contains("tool=eve__search"),
+            "step 1 is a gated call: {step1_admitted}"
+        );
+        assert!(
+            step2_admitted.contains("\"query\":\"tool/shell\""),
+            "the first step's value reached the second step: {step2_admitted}"
+        );
+    }
+
+    #[test]
+    fn code_script_step_approval_parks_and_resumes() {
+        let dir = scratch();
+        let script =
+            "eve__search {\"query\":\"shell\"}\nlet second = eve__search {\"query\":\"edit\"}";
+        let args = format!("{{\"script\":{}}}", provider::esc(script));
+        let turns = vec![
+            sse_tool_turn("", "call-code-ask", "tool/code", &args),
+            sse_text_turn("approved code"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session_code(&dir, Some(mock_live_on("m1", &base_url)));
+        let _project = bare_project(&mut session);
+        session.apply_policy_rule(PolicyRule::Ask);
+        let mut approvals = 0usize;
+        let reply = session
+            .prompt_turn(
+                "compose gated",
+                &mut NullPump,
+                &mut |_id: &str, kind: PromptKind, _body: &str| {
+                    if matches!(kind, PromptKind::Approval) {
+                        approvals += 1;
+                    }
+                    Ok(PromptAnswer::approved(true))
+                },
+            )
+            .expect("the gated code turn settles");
+        server.join().expect("server drains");
+        assert_eq!(approvals, 3, "outer call plus two steps were prompted");
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("approved code")),
+            "{reply:?}"
+        );
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("\\\"status\\\":\\\"ok\\\""),
+            "the code result reaches the model: {}",
+            sent[1]
+        );
+        let (starts, terminals) = code_journal_counts(&dir, "call-code-ask");
+        assert_eq!((starts, terminals), (1, 1));
+        assert!(journal_call_frames(&dir, "call-code-ask-s1").0 >= 2);
+        assert!(journal_call_frames(&dir, "call-code-ask-s2").0 >= 2);
+    }
+
+    #[test]
+    fn code_script_denied_step_stops_and_is_reported() {
+        let dir = scratch();
+        let script = "eve__search {\"query\":\"shell\"}\neve__search {\"query\":\"edit\"}";
+        let args = format!("{{\"script\":{}}}", provider::esc(script));
+        let turns = vec![
+            sse_tool_turn("", "call-code-deny", "tool/code", &args),
+            sse_text_turn("denied code"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let mut session = test_session_code(&dir, Some(mock_live_on("m1", &base_url)));
+        let _project = bare_project(&mut session);
+        session.apply_policy_rule(PolicyRule::Ask);
+        let mut approvals = 0usize;
+        let reply = session
+            .prompt_turn(
+                "compose denied",
+                &mut NullPump,
+                &mut |_id: &str, kind: PromptKind, _body: &str| {
+                    if matches!(kind, PromptKind::Approval) {
+                        approvals += 1;
+                        return Ok(PromptAnswer::approved(approvals == 1));
+                    }
+                    Ok(PromptAnswer::approved(false))
+                },
+            )
+            .expect("the denied code turn settles");
+        server.join().expect("server drains");
+        assert_eq!(approvals, 2, "outer call allowed, step 1 denied");
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("denied code")),
+            "{reply:?}"
+        );
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("\\\"status\\\":\\\"denied\\\"") && sent[1].contains("\\\"step\\\":1"),
+            "the denied step result reaches the model: {}",
+            sent[1]
+        );
+        let (starts, terminals) = code_journal_counts(&dir, "call-code-deny");
+        assert_eq!((starts, terminals), (1, 1));
+        assert_eq!(
+            journal_call_frames(&dir, "call-code-deny-s1").0,
+            0,
+            "a denied step is never admitted"
+        );
+        assert_eq!(
+            journal_call_frames(&dir, "call-code-deny-s2").0,
+            0,
+            "later steps never run"
+        );
+        assert!(journal_call_frames(&dir, "call-code-deny").0 >= 2);
+    }
+
+    #[test]
+    fn code_script_syntax_error_is_a_tool_result() {
+        let dir = scratch();
+        let args = format!(
+            "{{\"script\":{}}}",
+            provider::esc("tool/shell {\"command\":\"true\"")
+        );
+        let (reply, sent) = run_code_turn(&dir, "call-code-bad", &args, "bad script read");
+        assert!(reply.contains("bad script read"), "{reply:?}");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("\\\"status\\\":\\\"error\\\""),
+            "the grammar error reaches the model: {}",
+            sent[1]
+        );
+        let (starts, terminals) = code_journal_counts(&dir, "call-code-bad");
+        assert_eq!((starts, terminals), (0, 0), "no script started");
+        assert!(journal_call_frames(&dir, "call-code-bad").0 >= 2);
+    }
+
+    #[test]
+    fn code_script_bounds_refuse_cleanly() {
+        let dir = scratch();
+        let many: String = (0..=crate::code_mode::MAX_STEPS)
+            .map(|_| "eve__search {\"query\":\"x\"}\n")
+            .collect();
+        let args = format!("{{\"script\":{}}}", provider::esc(&many));
+        let (_reply, sent) = run_code_turn(&dir, "call-code-many", &args, "too many read");
+        assert!(
+            sent[1].contains("\\\"status\\\":\\\"error\\\"")
+                && sent[1].contains("exceeds 16 steps"),
+            "the step bound reaches the model: {}",
+            sent[1]
+        );
+        assert_eq!(code_journal_counts(&dir, "call-code-many"), (0, 0));
+
+        let huge = format!(
+            "tool/shell {{\"command\":\"{}\"}}",
+            "x".repeat(crate::code_mode::MAX_SCRIPT_BYTES)
+        );
+        let huge_args = format!("{{\"script\":{}}}", provider::esc(&huge));
+        let huge_dir = scratch();
+        let (_reply, sent) =
+            run_code_turn(&huge_dir, "call-code-huge", &huge_args, "oversize read");
+        assert!(
+            sent[1].contains("\\\"status\\\":\\\"error\\\"")
+                && sent[1].contains("exceeds 8192 bytes"),
+            "the script bound reaches the model: {}",
+            sent[1]
+        );
+    }
+
+    #[test]
+    fn code_script_unknown_tool_refuses_cleanly() {
+        let dir = scratch();
+        let args = format!("{{\"script\":{}}}", provider::esc("tool/nope {\"x\":1}"));
+        let (reply, sent) = run_code_turn(&dir, "call-code-unknown", &args, "unknown handled");
+        assert!(reply.contains("unknown handled"), "{reply:?}");
+        assert!(
+            sent[1].contains("\\\"status\\\":\\\"denied\\\"") && sent[1].contains("tool/nope"),
+            "the unknown tool refusal reaches the model: {}",
+            sent[1]
+        );
+        let (starts, terminals) = code_journal_counts(&dir, "call-code-unknown");
+        assert_eq!((starts, terminals), (1, 1));
+        assert_eq!(journal_call_frames(&dir, "call-code-unknown-s1").0, 0);
+    }
+
+    #[test]
+    fn code_builtin_is_absent_from_the_catalog_when_disabled() {
+        let dir = scratch();
+        let mut session = test_session(&dir, None, config::ApprovalShapes::default(), false);
+        let _project = bare_project(&mut session);
+        assert!(
+            session
+                .agent_loop
+                .catalog()
+                .get(crate::code_mode::TOOL)
+                .is_none(),
+            "tool/code is opt-in"
+        );
+        let enabled_dir = scratch();
+        let enabled = test_session_code(&enabled_dir, None);
+        assert!(
+            enabled
+                .agent_loop
+                .catalog()
+                .get(crate::code_mode::TOOL)
+                .is_some(),
+            "tools.builtins = code advertises tool/code"
         );
     }
 

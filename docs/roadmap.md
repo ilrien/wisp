@@ -337,7 +337,7 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 | Dynamic capabilities | missing | none | runtime `defineDynamic`, `ctx.memo` |
 | Skills | partial | `crates/skills`, `docs/design/skills-v0.md`; catalog discovery `eve__search`/`eve__skill` (`crates/cli/src/catalog_tools.rs`, `docs/design/catalog-tools-v0.md`) | Agent Skills standard interop proof, MCP SEP-2640 skill discovery, custom-skills extension |
 | Tools + approval gating | have (v0) | approval shapes/`ask_question` (`docs/design/tool-approval-shapes-v0.md`, `crates/cli/src/ask_question.rs`), result shaping (`tool-result-shaping-v0.md`, `crates/cli/src/tool_result.rs`), `web_fetch`/`web_search` (`web-tools-v0.md`, `crates/cli/src/ssrf.rs`), `catalog-tools-v0.md`, `sleep-tool-v0.md`, `crates/pluginapi/src/approval.rs` | root-copy `agent` tool (specialist delegation ships instead), `eve__subscribe`/`eve__subscription_stop`, `glob`/`grep` built-ins, read_file image/PDF cap parity unverified |
-| Code mode | missing | none | a JS or Rust-native plan/script tool composing tools across pauses; owner decision (Rust-native vs WASM EVE-82 tier) |
+| Code mode | partial (v0) | Rust-native opt-in `tool/code` small-grammar script (`docs/design/code-mode-v0.md`, `crates/cli/src/code_mode.rs`, `crates/cli/src/session.rs`, `crates/looplib/src/lib.rs`): sequential steps through the one approval/admission/journal path, `$name` references, approval park+resume, `eve/code-start-v0` / `eve/code-terminal-v0` facts | bounded repeat/if control flow, parallel steps, durable resume of a mid-script approval wait, nested `ask_question`/`sleep` steps; owner decision taken 2026-12-30: Rust-native small grammar (no JS/WASM runtime) |
 | Connections MCP/OpenAPI | partial | MCP client `crates/mcps` (`wisp mcp probe`); OpenAPI connections `docs/design/openapi-connections-v0.md`, `crates/mcps`, `crates/cli/src/connections.rs` | per-connection OAuth / async-of-ctx tenant credentials, connection events, SEP-2640 skills, YAML/Swagger 2.0, response mapping, `nextCursor` pagination parity |
 | Sandbox | partial (opt-in) | ladder + Docker provider `docs/design/exec-sandbox-v0.md`, `docker-sandbox-v0.md`, `crates/cli/src/docker_sandbox.rs`, journaled lifecycles `eve/sandbox-lifecycle-v0` | idle stop, `prepare` templates, delete/onSessionEnd, network policy and credential brokering, Vercel/just-bash/host providers, `eve build` prep; a deny-by-default carve-out needs an owner decision |
 | Memory | have (v0) | `docs/design/memory-v0.md`, `crates/memory`, `crates/cli/src/memory_slots.rs`; provenance receipts and OTel spans | function-valued tenant `scope(ctx)`, hosted providers, out-of-process custom providers |
@@ -361,9 +361,10 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 
 ### Rows still open — what each would take
 
-- **Code mode** — needs an owner decision first: a Rust-native bounded
-  plan/script tool (keeps the std-only tree) or the WASM authoring tier
-  (EVE-82). No JavaScript runtime is embedded.
+- **Code mode v0 follow-ups** — the owner decision is the Rust-native
+  small-grammar `tool/code` (no JavaScript runtime, no WASM guest), and
+  its v0 slice ships (`docs/design/code-mode-v0.md`). Bounded repeat/if,
+  parallel steps, and durable resume of a mid-script approval wait remain.
 - **Dynamic capabilities, durable state, session context** — authored-code
   contracts (`defineDynamic`, `defineState`, `ctx`) wait on the same
   TS-vs-Rust direction decision recorded for the roadmap; nothing in the

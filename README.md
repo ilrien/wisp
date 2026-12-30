@@ -241,6 +241,20 @@ immediately; the wait holds the foreground process (there is no
 background scheduler or webhook wait) and every call is bounded by
 `tools.sleep_max_seconds` (default 300, ceiling 3600). The contract is
 in [`docs/design/sleep-tool-v0.md`](docs/design/sleep-tool-v0.md).
+The optional `tools.builtins = code` built-in exposes `tool/code`, a
+host-executed tool-composition script in Wisp's own small grammar
+(ordered `let name = tool/name {...}` or `tool/name {...}` steps with
+`$name` / `$name.path` references to earlier results; no loops or
+conditionals). The host parses the script and runs each step through the
+same approval gate, admission, executor, and journal path as a direct
+call, so an approval inside a script parks the turn and resumes after
+the answer; `eve/code-start-v0` and `eve/code-terminal-v0` journal the
+run and every step leaves its own call frames. It is opt-in,
+user-layer only, bounded (8192-byte script, 16 steps, 120 s before no
+further step starts, 16384-byte result), and computes nothing of its
+own: every effect is a cataloged tool call under the session's ambient
+user authority. The contract is in
+[`docs/design/code-mode-v0.md`](docs/design/code-mode-v0.md).
 `tool/web_fetch` is an in-process,
 text-only HTTP client with a per-hop SSRF address guard, redirect and body
 caps, and an optional `web.url_policy = seen-only` admission set.

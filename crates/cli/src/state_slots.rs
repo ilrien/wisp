@@ -175,11 +175,6 @@ impl StateRuntime {
         Ok(())
     }
 
-    /// Whether any declaration file exists (valid or invalid).
-    pub(crate) fn has_declarations(&self) -> bool {
-        !self.slots.is_empty() || !self.invalid.is_empty()
-    }
-
     /// The pending journal facts the session has not appended yet.
     pub(crate) fn take_pending(&mut self) -> Vec<PendingStateFact> {
         std::mem::take(&mut self.pending)

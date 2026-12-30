@@ -3503,7 +3503,10 @@ fn http_basic_verifier_accepts_its_configured_secret_and_never_echoes_it() {
         &serve,
         "GET",
         "/eve/v1/info",
-        &[("Host", serve.addr.as_str()), ("Authorization", &good)],
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", good.as_str()),
+        ],
         None,
     );
     expect_status(&accepted, 200);
@@ -3515,7 +3518,7 @@ fn http_basic_verifier_accepts_its_configured_secret_and_never_echoes_it() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &wrong_password),
+            ("Authorization", wrong_password.as_str()),
         ],
         None,
     );
@@ -3533,7 +3536,7 @@ fn http_basic_verifier_accepts_its_configured_secret_and_never_echoes_it() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &wrong_user),
+            ("Authorization", wrong_user.as_str()),
         ],
         None,
     );
@@ -3557,7 +3560,7 @@ fn http_basic_verifier_accepts_its_configured_secret_and_never_echoes_it() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &format!("Bearer {}", serve.token)),
+            ("Authorization", format!("Bearer {}", serve.token).as_str()),
         ],
         None,
     );
@@ -3644,7 +3647,7 @@ fn placeholder_verifier_rejects_every_authenticated_route() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &format!("Bearer {}", serve.token)),
+            ("Authorization", format!("Bearer {}", serve.token).as_str()),
         ],
         None,
     );
@@ -3718,7 +3721,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &format!("Bearer {valid}")),
+            ("Authorization", format!("Bearer {valid}").as_str()),
         ],
         None,
     );
@@ -3732,7 +3735,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &format!("Bearer {no_kid}")),
+            ("Authorization", format!("Bearer {no_kid}").as_str()),
         ],
         None,
     );
@@ -3750,7 +3753,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
             ("Host", serve.addr.as_str()),
             (
                 "Authorization",
-                &format!("Bearer {}", jwt_token(&key, header, &array_audience)),
+                format!("Bearer {}", jwt_token(&key, header, &array_audience)).as_str(),
             ),
         ],
         None,
@@ -3764,7 +3767,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &format!("Bearer {bad_signature}")),
+            ("Authorization", format!("Bearer {bad_signature}").as_str()),
         ],
         None,
     );
@@ -3788,7 +3791,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &format!("Bearer {expired}")),
+            ("Authorization", format!("Bearer {expired}").as_str()),
         ],
         None,
     );
@@ -3807,7 +3810,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
             ("Host", serve.addr.as_str()),
             (
                 "Authorization",
-                &format!("Bearer {}", jwt_token(&key, header, &future_nbf)),
+                format!("Bearer {}", jwt_token(&key, header, &future_nbf)).as_str(),
             ),
         ],
         None,
@@ -3826,7 +3829,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
             ("Host", serve.addr.as_str()),
             (
                 "Authorization",
-                &format!("Bearer {}", jwt_token(&key, header, &wrong_audience)),
+                format!("Bearer {}", jwt_token(&key, header, &wrong_audience)).as_str(),
             ),
         ],
         None,
@@ -3845,7 +3848,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
             ("Host", serve.addr.as_str()),
             (
                 "Authorization",
-                &format!("Bearer {}", jwt_token(&key, header, &wrong_issuer_payload)),
+                format!("Bearer {}", jwt_token(&key, header, &wrong_issuer_payload)).as_str(),
             ),
         ],
         None,
@@ -3861,7 +3864,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
             ("Host", serve.addr.as_str()),
             (
                 "Authorization",
-                &format!("Bearer {}", jwt_token(&key, hs256_header, &payload)),
+                format!("Bearer {}", jwt_token(&key, hs256_header, &payload)).as_str(),
             ),
         ],
         None,
@@ -3878,7 +3881,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
             ("Host", serve.addr.as_str()),
             (
                 "Authorization",
-                &format!("Bearer {none_header}.{none_payload}."),
+                format!("Bearer {none_header}.{none_payload}.").as_str(),
             ),
         ],
         None,
@@ -3894,7 +3897,7 @@ fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
             ("Host", serve.addr.as_str()),
             (
                 "Authorization",
-                &format!("Bearer {}", jwt_token(&key, unknown_kid_header, &payload)),
+                format!("Bearer {}", jwt_token(&key, unknown_kid_header, &payload)).as_str(),
             ),
         ],
         None,
@@ -3941,7 +3944,7 @@ fn issuer_jwt_verifier_fetches_jwks_from_the_issuer_well_known_endpoint() {
             "--auth",
             "issuer",
             "--auth-issuer",
-            &base,
+            base.as_str(),
             "--auth-audience",
             "wisp-api",
         ],
@@ -3961,7 +3964,7 @@ fn issuer_jwt_verifier_fetches_jwks_from_the_issuer_well_known_endpoint() {
         "/eve/v1/info",
         &[
             ("Host", serve.addr.as_str()),
-            ("Authorization", &format!("Bearer {token}")),
+            ("Authorization", format!("Bearer {token}").as_str()),
         ],
         None,
     );

@@ -24,6 +24,7 @@
 //! - **No session policy.** This crate holds no `corelib` dependency and
 //!   allocates no session root. Delivery is the host's `SessionSink`.
 pub mod address;
+pub mod board;
 pub mod chatsdk;
 pub mod gateway;
 pub mod github;
@@ -1761,6 +1762,207 @@ pub fn imessage_send(
     if !response.ok() {
         return Err(format!(
             "imessage send refused with status {}",
+            response.status
+        ));
+    }
+    Ok(())
+}
+
+/// The Board (Vercel Board-shaped) webhook adapter as the host holds it.
+pub struct BoardChannel {
+    pub secret_env: String,
+    pub owner_id_env: String,
+    pub token_env: String,
+    pub api_base_env: String,
+    /// An explicit API base override (the host's `--api-base`); `None`
+    /// reads the env variable and falls back to the documented default.
+    pub api_base: Option<String>,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<board::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for BoardChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BoardChannel")
+            .field("secret_env", &self.secret_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("token_env", &self.token_env)
+            .field("api_base_env", &self.api_base_env)
+            .field("api_base", &self.api_base)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl BoardChannel {
+    pub fn new() -> Self {
+        Self {
+            secret_env: "WISP_BOARD_SECRET".to_string(),
+            owner_id_env: "WISP_BOARD_OWNER_ID".to_string(),
+            token_env: "WISP_BOARD_TOKEN".to_string(),
+            api_base_env: "WISP_BOARD_API_BASE".to_string(),
+            api_base: None,
+            sink: None,
+            post: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+
+    fn resolve_api_base(&self) -> Result<String, String> {
+        let (base, name) = match &self.api_base {
+            Some(base) => (base.clone(), "api base".to_string()),
+            None => match env_value(&self.api_base_env)? {
+                Some(base) => (base, self.api_base_env.clone()),
+                None => (DEFAULT_BOARD_API.to_string(), String::new()),
+            },
+        };
+        if !board::is_api_base(&base) {
+            return Err(format!("{name} is not an absolute http:// or https:// URL"));
+        }
+        Ok(base)
+    }
+}
+
+impl Default for BoardChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for BoardChannel {
+    fn describe(&self) -> String {
+        "board".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for BoardChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.secret_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unsigned requests",
+                self.secret_env
+            ));
+        };
+        if secret.is_empty() {
+            return Err(format!(
+                "{} is empty: the receiver refuses unsigned requests",
+                self.secret_env
+            ));
+        }
+        let Some(owner) = env_value(&self.owner_id_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        };
+        if env_value(&self.token_env)?.is_none() {
+            return Err(format!(
+                "{} unset: outbound Messages API has no token",
+                self.token_env
+            ));
+        }
+        self.resolve_api_base()?;
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let receiver = board::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = board::ReceiverConfig {
+            owner_id: owner,
+            secret,
+            sink,
+            log: self.log.clone(),
+            now: None,
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "board webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let base = self.resolve_api_base()?;
+        let token = std::env::var(&self.token_env).unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("{} unset", self.token_env));
+        }
+        board_send(post.as_ref(), &base, &token, reply)
+    }
+}
+
+/// The documented Vercel Board API audience, for a host that wants the default.
+pub const DEFAULT_BOARD_API: &str = "https://api.vercel.com/v1/messageboard";
+
+/// The reply text bound, in bytes. Longer replies are clipped on a
+/// character boundary and marked with the host's marker.
+const BOARD_TEXT_BYTES: usize = 8192;
+
+fn bound_board_text(text: &str) -> String {
+    if text.len() <= BOARD_TEXT_BYTES {
+        return text.to_string();
+    }
+    let marker = "\n…[truncated]";
+    let limit = BOARD_TEXT_BYTES.saturating_sub(marker.len());
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}", &text[..end], marker)
+}
+
+/// Posts one reply to the board's documented `POST /messages` route.
+///
+/// The body is `{"re":"<thread root id>","text":"..."}`; the board token
+/// goes in `Authorization` and is scrubbed from any transport error string
+/// returned here.
+pub fn board_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let root = board::parse_reply_route(&reply.route)
+        .ok_or_else(|| format!("route {:?} names no Board thread", reply.route))?;
+    let body = serde_json::json!({
+        "re": root,
+        "text": bound_board_text(&reply.text),
+    });
+    let url = format!("{}/messages", api_base.trim_end_matches('/'));
+    let headers = [http::Header::new(
+        "Authorization",
+        format!("Bearer {token}"),
+    )];
+    let response = post
+        .post_json(&url, &headers, &body.to_string())
+        .map_err(|error| format!("board send failed: {}", redact_token(&error, token)))?;
+    if !response.ok() {
+        return Err(format!(
+            "board send refused with status {}",
             response.status
         ));
     }

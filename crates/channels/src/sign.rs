@@ -334,6 +334,13 @@ pub fn chatsdk_signature(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), body)))
 }
 
+/// The Board webhook signature:
+/// `sha256=<lowercase hex HMAC-SHA256 over the raw body>` keyed by the
+/// shared secret (`X-Wisp-Signature`).
+pub fn board_signature(secret: &str, body: &[u8]) -> String {
+    format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), body)))
+}
+
 /// The Standard Webhooks signing key for Linq webhooks: the configured
 /// secret with its `whsec_` prefix stripped and the remainder Base64-decoded.
 /// `None` when the secret is empty or not valid Base64.
@@ -862,6 +869,23 @@ mod tests {
         assert_ne!(signed, chatsdk_signature("other", b"{}"));
         assert_ne!(signed, chatsdk_signature("secret", b"[]"));
         assert_eq!(signed, github_signature("secret", b"{}"));
+    }
+
+    #[test]
+    fn board_signature_is_prefixed_hex_hmac_sha256_of_the_raw_body() {
+        let signed = board_signature("secret", b"{}");
+        assert_eq!(
+            signed,
+            format!("sha256={}", hex(&hmac_sha256(b"secret", b"{}")))
+        );
+        assert_eq!(
+            signed,
+            "sha256=77325902caca812dc259733aacd046b73817372c777b8d95b402647474516e13"
+        );
+        assert_eq!(signed.len(), "sha256=".len() + 64);
+        assert_ne!(signed, board_signature("other", b"{}"));
+        assert_ne!(signed, board_signature("secret", b"[]"));
+        assert_eq!(signed, chatsdk_signature("secret", b"{}"));
     }
 
     #[test]

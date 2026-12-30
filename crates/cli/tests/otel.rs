@@ -55,7 +55,10 @@ fn listen(requests: usize) -> Capture {
                     Ok(n) => raw.extend_from_slice(&buf[..n]),
                 }
                 if complete.is_none() {
-                    if let Some(at) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                    if let Some(at) = raw
+                        .windows(4)
+                        .position(|window| window.iter().eq(b"\r\n\r\n".iter()))
+                    {
                         let head = String::from_utf8_lossy(&raw[..at]).to_string();
                         let length = head
                             .lines()

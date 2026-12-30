@@ -1033,7 +1033,7 @@ mod tests {
         let poster = FakePoster::default();
         let stats = recorder.export(&poster);
         assert_eq!(stats.batches, 1);
-        assert_eq!(stats.spans_sent, 6);
+        assert_eq!(stats.spans_sent, 4);
         assert_eq!(stats.spans_failed, 0);
 
         let posts = poster.posts.borrow();

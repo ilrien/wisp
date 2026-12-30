@@ -231,7 +231,16 @@ confine it. `eve__subscribe` and `eve__subscription_stop` are not shipped
 Optional built-in web tools are opt-in through user config
 `tools.builtins = web_fetch,web_search`, and the model-facing dynamic
 schedule creator is the optional built-in `tools.builtins = schedule`
-(`tool/schedule`, off by default and user-layer only).
+(`tool/schedule`, off by default and user-layer only). The optional
+`tools.builtins = sleep` built-in exposes `tool/sleep`, a durable
+bounded timer wait for the model: the call parks, the session commits an
+`eve/sleep-park-v0` journal fact with its deadline, and on expiry the
+call settles with an elapsed tool result. A session reopened mid-wait
+resumes an unexpired park until its deadline and settles an expired one
+immediately; the wait holds the foreground process (there is no
+background scheduler or webhook wait) and every call is bounded by
+`tools.sleep_max_seconds` (default 300, ceiling 3600). The contract is
+in [`docs/design/sleep-tool-v0.md`](docs/design/sleep-tool-v0.md).
 `tool/web_fetch` is an in-process,
 text-only HTTP client with a per-hop SSRF address guard, redirect and body
 caps, and an optional `web.url_policy = seen-only` admission set.

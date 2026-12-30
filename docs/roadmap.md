@@ -674,6 +674,17 @@ core is hardened (workspace lints, O_EXCL placement, bounded reads,
   the channel decision seam; see
   [approval shapes](design/tool-approval-shapes-v0.md).
   [Shipping approval policy](design/safety-yolo-v0.md)
+- **Durable timer wait v0 (done, Phase 2 parity slice).** Opt-in
+  `tools.builtins = sleep` exposes `tool/sleep`, a bounded wait whose
+  park is journaled as an `eve/sleep-park-v0` custom fact with its
+  wall-clock deadline and settles through the ordinary gate/journal with
+  an elapsed tool result. On reopen an unexpired park keeps waiting and
+  an expired one settles immediately, deduped by the journaled call
+  frames. Honest limits: the wait holds the foreground session process
+  (no background scheduler, detached park, webhook wait, or cron), one
+  park at a time, `Ask` policy confirms before parking, and
+  `tool/ask_question` / approval prompts keep their process-local wait.
+  [Sleep tool contract](design/sleep-tool-v0.md)
 - **Built-in web tools v0 (done, Phase 2 parity slice).** Opt-in
   `tool/web_fetch` (in-process text-only HTTP client with per-hop SSRF
   address guard, redirect/body caps, and optional seen-only URL policy)

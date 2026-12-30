@@ -259,7 +259,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
     };
     if !matches!(
         adapter,
-        "discord" | "slack" | "telegram" | "github" | "linear" | "twilio" | "teams"
+        "discord" | "slack" | "telegram" | "github" | "linear" | "twilio" | "teams" | "chatsdk"
     ) {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
@@ -1102,6 +1102,14 @@ mod tests {
                     .expect("key"),
                 "+15550001111.+15552223333",
             ),
+            (
+                ConversationKey::new(Adapter::ChatSdk, Scope::Dm, "chat-1").expect("key"),
+                "chat-1",
+            ),
+            (
+                ConversationKey::new(Adapter::ChatSdk, Scope::Channel, "room-1").expect("key"),
+                "room-1",
+            ),
         ];
         for (key, route) in cases {
             assert_eq!(
@@ -1125,6 +1133,8 @@ mod tests {
             "linear:thread:ENG/2174add1-f7c8-44e3-bbf3-2d60b5ea8bc9",
             "twilio:thread:+15550001111.+15552223333",
             "discord:channel:a:b",
+            "chatsdk:channel:a:b",
+            "chatsdk:channel:",
             "bogus:dm:C1",
             "slack:channel:C 1",
         ] {
@@ -1273,6 +1283,39 @@ mod tests {
         assert_eq!(reply.session_id, teams_key.session_id());
         assert_eq!(reply.text, "TEAMS");
         assert!(f.scratch.path().join(&teams_turn.session_id).is_dir());
+    }
+
+    #[test]
+    fn chatsdk_turns_start_sessions_and_queue_their_routes() {
+        let f = fixture("v4-chatsdk");
+        let conversation = "room-1";
+        let key =
+            ConversationKey::new(Adapter::ChatSdk, Scope::Channel, conversation).expect("key");
+        let turn = ChannelTurn {
+            conversation: format!("chatsdk:channel:{conversation}"),
+            session_id: key.session_id().to_string(),
+            receipt: "chatsdk:msg-1".to_string(),
+            prompt: "chatsdk prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&turn).expect("chatsdk starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(0).release(TurnOutcome {
+            reply: Some("CHATSDK".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("chatsdk reply queued");
+        assert_eq!(reply.route, conversation);
+        assert_eq!(
+            reply.conversation,
+            format!("chatsdk:channel:{conversation}")
+        );
+        assert_eq!(reply.session_id, key.session_id());
+        assert_eq!(reply.text, "CHATSDK");
+        assert!(f.scratch.path().join(&turn.session_id).is_dir());
     }
 
     #[test]

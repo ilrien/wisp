@@ -11,8 +11,8 @@
 use crate::channel_host::{ChannelHost, ExecRunner, LogFn, TurnRunner};
 use crate::channel_http::RealHttpTransport;
 use channels::{
-    DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel, TelegramChannel,
-    TwilioChannel,
+    ChatSdkChannel, DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel,
+    TelegramChannel, TwilioChannel,
 };
 use looplib::channel::{Channel, ChannelReply, SessionSink};
 use std::io::Write;
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const USAGE: &str = "usage: wisp channels list";
-pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServeAdapter {
@@ -34,6 +34,7 @@ pub(crate) enum ServeAdapter {
     Linear,
     Twilio,
     Teams,
+    ChatSdk,
 }
 
 impl ServeAdapter {
@@ -46,6 +47,7 @@ impl ServeAdapter {
             "linear" => Some(Self::Linear),
             "twilio" => Some(Self::Twilio),
             "teams" => Some(Self::Teams),
+            "chatsdk" => Some(Self::ChatSdk),
             _ => None,
         }
     }
@@ -59,6 +61,7 @@ impl ServeAdapter {
             Self::Linear => "linear",
             Self::Twilio => "twilio",
             Self::Teams => "teams",
+            Self::ChatSdk => "chatsdk",
         }
     }
 
@@ -95,6 +98,11 @@ impl ServeAdapter {
                 "WISP_TEAMS_OWNER_ID",
                 "WISP_TEAMS_SECRET",
                 "WISP_TEAMS_TOKEN",
+            ],
+            Self::ChatSdk => &[
+                "WISP_CHATSDK_OWNER_ID",
+                "WISP_CHATSDK_SECRET",
+                "WISP_CHATSDK_REPLY_URL",
             ],
         }
     }
@@ -153,7 +161,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
     };
     let Some(adapter) = ServeAdapter::parse(first) else {
         return Err(format!(
-            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, or teams; {SERVE_USAGE}"
+            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, teams, or chatsdk; {SERVE_USAGE}"
         ));
     };
     let mut dir: Option<PathBuf> = None;
@@ -189,7 +197,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
             "--port" => {
                 if adapter == ServeAdapter::Discord {
                     return Err(format!(
-                        "--port applies only to slack, telegram, github, linear, twilio, and teams; {SERVE_USAGE}"
+                        "--port applies only to slack, telegram, github, linear, twilio, teams, and chatsdk; {SERVE_USAGE}"
                     ));
                 }
                 index += 1;
@@ -214,6 +222,11 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
     let Some(dir) = dir else {
         return Err(format!("--dir is required; {SERVE_USAGE}"));
     };
+    if adapter == ServeAdapter::ChatSdk && api_base.is_some() {
+        return Err(format!(
+            "--api-base does not apply to chatsdk: the reply URL comes from WISP_CHATSDK_REPLY_URL; {SERVE_USAGE}"
+        ));
+    }
     Ok(ServeRequest::Plan(ServePlan {
         adapter,
         dir,
@@ -357,6 +370,17 @@ fn serve(plan: ServePlan) -> Result<(), String> {
             bound_port = Some(slot);
             Box::new(teams)
         }
+        ServeAdapter::ChatSdk => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut chatsdk = ChatSdkChannel::new();
+            chatsdk.port = port;
+            chatsdk.sink = Some(Arc::clone(&sink));
+            chatsdk.post = Some(Arc::clone(&post));
+            chatsdk.log = Some(Arc::clone(&log));
+            chatsdk.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(chatsdk)
+        }
     };
     adapter
         .start(stop.shared())
@@ -370,7 +394,8 @@ fn serve(plan: ServePlan) -> Result<(), String> {
         | ServeAdapter::Github
         | ServeAdapter::Linear
         | ServeAdapter::Twilio
-        | ServeAdapter::Teams => {
+        | ServeAdapter::Teams
+        | ServeAdapter::ChatSdk => {
             let Some(slot) = bound_port else {
                 return Err(format!("{} receiver bound no port", kind.word()));
             };
@@ -404,6 +429,11 @@ fn serve(plan: ServePlan) -> Result<(), String> {
                 }
                 ServeAdapter::Teams => {
                     println!("Teams receiver listening at http://127.0.0.1:{actual}/teams/webhook");
+                }
+                ServeAdapter::ChatSdk => {
+                    println!(
+                        "Chat SDK receiver listening at http://127.0.0.1:{actual}/chatsdk/webhook"
+                    );
                 }
                 ServeAdapter::Discord => {}
             }
@@ -451,6 +481,7 @@ fn adapters() -> Vec<AdapterLine> {
     let linear = LinearChannel::new();
     let twilio = TwilioChannel::new();
     let teams = TeamsChannel::new();
+    let chatsdk = ChatSdkChannel::new();
     vec![
         AdapterLine {
             name: "discord",
@@ -519,6 +550,16 @@ fn adapters() -> Vec<AdapterLine> {
                 ("token", teams.token_env),
                 ("owner", teams.owner_id_env),
                 ("bot_name", teams.bot_name_env),
+            ],
+        },
+        AdapterLine {
+            name: "chatsdk",
+            describe: Channel::describe(&chatsdk),
+            vars: vec![
+                ("secret", chatsdk.secret_env),
+                ("owner", chatsdk.owner_id_env),
+                ("reply_url", chatsdk.reply_url_env),
+                ("reply_token", chatsdk.reply_token_env),
             ],
         },
     ]
@@ -612,7 +653,7 @@ mod tests {
     #[test]
     fn the_listing_names_each_adapter_its_env_vars_and_no_values() {
         let lines = render_list(&|name| name == "WISP_DISCORD_TOKEN");
-        assert_eq!(lines.len(), 7, "{lines:?}");
+        assert_eq!(lines.len(), 8, "{lines:?}");
         assert!(lines[0].contains("discord gateway channel"), "{lines:?}");
         assert!(
             lines[0].contains("token=WISP_DISCORD_TOKEN:set"),
@@ -700,6 +741,23 @@ mod tests {
             lines[6].contains("bot_name=WISP_TEAMS_BOT_NAME:unset"),
             "{lines:?}"
         );
+        assert!(lines[7].contains("chatsdk webhook channel"), "{lines:?}");
+        assert!(
+            lines[7].contains("secret=WISP_CHATSDK_SECRET:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[7].contains("owner=WISP_CHATSDK_OWNER_ID:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[7].contains("reply_url=WISP_CHATSDK_REPLY_URL:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[7].contains("reply_token=WISP_CHATSDK_REPLY_TOKEN:unset"),
+            "{lines:?}"
+        );
         let joined = lines.join("\n");
         assert!(!joined.contains("Bearer"), "{joined}");
     }
@@ -713,6 +771,7 @@ mod tests {
         let linear = LinearChannel::new();
         let twilio = TwilioChannel::new();
         let teams = TeamsChannel::new();
+        let chatsdk = ChatSdkChannel::new();
         let lines = render_list(&|_| false);
         assert!(lines[0].contains(&discord.token_env), "{lines:?}");
         assert!(lines[0].contains(&discord.owner_id_env), "{lines:?}");
@@ -739,6 +798,10 @@ mod tests {
         assert!(lines[6].contains(&teams.token_env), "{lines:?}");
         assert!(lines[6].contains(&teams.owner_id_env), "{lines:?}");
         assert!(lines[6].contains(&teams.bot_name_env), "{lines:?}");
+        assert!(lines[7].contains(&chatsdk.secret_env), "{lines:?}");
+        assert!(lines[7].contains(&chatsdk.owner_id_env), "{lines:?}");
+        assert!(lines[7].contains(&chatsdk.reply_url_env), "{lines:?}");
+        assert!(lines[7].contains(&chatsdk.reply_token_env), "{lines:?}");
     }
 
     #[test]
@@ -782,6 +845,7 @@ mod tests {
             ("linear", ServeAdapter::Linear),
             ("twilio", ServeAdapter::Twilio),
             ("teams", ServeAdapter::Teams),
+            ("chatsdk", ServeAdapter::ChatSdk),
         ] {
             let request = parse_serve(&strings(&[word, "--dir", "/tmp/channels", "--port", "0"]))
                 .expect("receiver plan");
@@ -831,6 +895,14 @@ mod tests {
             &["linear", "--dir", "/a", "--port", "70000"],
             &["twilio", "--dir", "/a", "--port", "not-a-port"],
             &["teams", "--dir", "/a", "--port", "70000"],
+            &["chatsdk", "--dir", "/a", "--port", "70000"],
+            &[
+                "chatsdk",
+                "--dir",
+                "/a",
+                "--api-base",
+                "http://127.0.0.1:9999",
+            ],
         ];
         for case in cases {
             assert!(
@@ -921,6 +993,18 @@ mod tests {
             "satisfied variables are not named as missing: {teams}"
         );
         assert!(check_required_env(ServeAdapter::Teams, &|_: &str| true).is_ok());
+
+        let chatsdk = check_required_env(ServeAdapter::ChatSdk, &|name| {
+            name == "WISP_CHATSDK_OWNER_ID"
+        })
+        .expect_err("chatsdk needs the rest");
+        assert!(chatsdk.contains("WISP_CHATSDK_SECRET"), "{chatsdk}");
+        assert!(chatsdk.contains("WISP_CHATSDK_REPLY_URL"), "{chatsdk}");
+        assert!(
+            !chatsdk.contains("WISP_CHATSDK_OWNER_ID"),
+            "satisfied variables are not named as missing: {chatsdk}"
+        );
+        assert!(check_required_env(ServeAdapter::ChatSdk, &|_: &str| true).is_ok());
     }
 
     #[test]
@@ -964,5 +1048,11 @@ mod tests {
         assert!(vars.contains(&teams.secret_env.as_str()));
         assert!(vars.contains(&teams.token_env.as_str()));
         assert!(!vars.contains(&teams.bot_name_env.as_str()));
+        let chatsdk = ChatSdkChannel::new();
+        let vars = ServeAdapter::ChatSdk.required_vars();
+        assert!(vars.contains(&chatsdk.owner_id_env.as_str()));
+        assert!(vars.contains(&chatsdk.secret_env.as_str()));
+        assert!(vars.contains(&chatsdk.reply_url_env.as_str()));
+        assert!(!vars.contains(&chatsdk.reply_token_env.as_str()));
     }
 }

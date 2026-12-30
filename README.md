@@ -316,20 +316,28 @@ non-goal); the contract is in
 
 OpenAPI connections are declared per project under
 `.wisp-chat/connections/<name>.json` (strict JSON: `description`, exactly
-one of `spec_path` or `spec_url`, optional `base_url`, env-named `auth`,
-static non-secret `headers`, `timeout_ms`, and `operations` allow/block
-filters) and load at session open unless project trust is `never`. Each
-OpenAPI 3.0.x/3.1.x JSON operation becomes a cataloged
-`<connection>__<operation>` tool that goes through the ordinary approval
-gate, catalog tools, and executor dispatch; calls use the shared bounded
-std+rustls HTTP client with no redirects, retries, or streaming, and
-`auth.env` is read at call time and never logged. Operator-configured
-`base_url`/`spec_url` endpoints are not passed through the public-only
-web-tool SSRF address guard, connection tools run with the session's
-ambient user authority, and a connection holds whatever its environment
-variable holds. YAML specs, Swagger 2.0, cookie parameters, OAuth, and
-response type mapping are not shipped. The contract is in
-[`docs/design/openapi-connections-v0.md`](docs/design/openapi-connections-v0.md).
+one of `spec_path` or `spec_url`, optional `base_url`, `auth` as an
+env-named header, HTTP basic from env names, or OAuth2 client credentials
+with a cached token refreshed before expiry, static non-secret `headers`,
+`timeout_ms`, `operations` allow/block filters, and an optional
+`response.pick` body projection) and load at session open unless project
+trust is `never`. Each OpenAPI 3.0.x/3.1.x JSON operation becomes a
+cataloged `<connection>__<operation>` tool that goes through the ordinary
+approval gate, catalog tools, and executor dispatch; calls use the shared
+bounded std+rustls HTTP client with no redirects, retries, or streaming,
+and credentials are read from the named environment at call time and
+never logged. Response bodies pass through unchanged (including
+`nextCursor`) and one call is one request — pagination is caller-driven,
+not auto-followed. Operator-configured `base_url`/`spec_url`/`token_url`
+endpoints are not passed through the public-only web-tool SSRF address
+guard, connection tools run with the session's ambient user authority,
+and a connection holds whatever its environment variables hold. YAML
+specs, Swagger 2.0, cookie parameters, interactive OAuth/sign-in,
+per-caller tenant credentials, and connection events are not shipped.
+The contracts are in
+[`docs/design/openapi-connections-v0.md`](docs/design/openapi-connections-v0.md)
+and
+[`docs/design/connection-auth-v0.md`](docs/design/connection-auth-v0.md).
 
 Declared subagent specialists extend `.wisp-chat/agents/<name>.md` with
 one `> @specialist: {...}` header (`description` required; optional

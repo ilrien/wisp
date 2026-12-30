@@ -338,7 +338,7 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 | Skills | partial | `crates/skills`, `docs/design/skills-v0.md`; catalog discovery `eve__search`/`eve__skill` (`crates/cli/src/catalog_tools.rs`, `docs/design/catalog-tools-v0.md`) | Agent Skills standard interop proof, MCP SEP-2640 skill discovery, custom-skills extension |
 | Tools + approval gating | have (v0) | approval shapes/`ask_question` (`docs/design/tool-approval-shapes-v0.md`, `crates/cli/src/ask_question.rs`), result shaping (`tool-result-shaping-v0.md`, `crates/cli/src/tool_result.rs`), `web_fetch`/`web_search` (`web-tools-v0.md`, `crates/cli/src/ssrf.rs`), `catalog-tools-v0.md`, `sleep-tool-v0.md`, `crates/pluginapi/src/approval.rs` | root-copy `agent` tool (specialist delegation ships instead), `eve__subscribe`/`eve__subscription_stop`, `glob`/`grep` built-ins, read_file image/PDF cap parity unverified |
 | Code mode | partial (v0) | Rust-native opt-in `tool/code` small-grammar script (`docs/design/code-mode-v0.md`, `crates/cli/src/code_mode.rs`, `crates/cli/src/session.rs`, `crates/looplib/src/lib.rs`): sequential steps through the one approval/admission/journal path, `$name` references, approval park+resume, `eve/code-start-v0` / `eve/code-terminal-v0` facts | bounded repeat/if control flow, parallel steps, durable resume of a mid-script approval wait, nested `ask_question`/`sleep` steps; owner decision taken 2026-12-30: Rust-native small grammar (no JS/WASM runtime) |
-| Connections MCP/OpenAPI | partial | MCP client `crates/mcps` (`wisp mcp probe`); OpenAPI connections `docs/design/openapi-connections-v0.md`, `crates/mcps`, `crates/cli/src/connections.rs` | per-connection OAuth / async-of-ctx tenant credentials, connection events, SEP-2640 skills, YAML/Swagger 2.0, response mapping, `nextCursor` pagination parity |
+| Connections MCP/OpenAPI | partial | MCP client `crates/mcps` (`wisp mcp probe`); OpenAPI connections `docs/design/openapi-connections-v0.md`, `connection-auth-v0.md`, `crates/mcps`, `crates/cli/src/connections.rs`: env-header, basic-from-env, and OAuth2 client-credentials auth (cached token refreshed before expiry, never logged), `response.pick` body projection, `nextCursor` pass-through | interactive OAuth/sign-in and async-of-ctx tenant credentials, connection events, SEP-2640 skills, YAML/Swagger 2.0, automatic `nextCursor` following |
 | Sandbox | partial (opt-in) | ladder + Docker provider `docs/design/exec-sandbox-v0.md`, `docker-sandbox-v0.md`, `crates/cli/src/docker_sandbox.rs`: session-open `prepare` (local image check, journaled `prepared`), idle stop/resume (`WISP_SANDBOX_IDLE_SECS`, journaled `idle_stopped`/`resumed`), session-end delete incl. abnormal exits, `WISP_SANDBOX_NETWORK` deny-all-only parsing; journaled lifecycles `eve/sandbox-lifecycle-v0` | credential brokering (env injection/proxy), configurable network allow-lists, image build/pull and `eve build` prep, Vercel/just-bash/host providers (hosted is a standing non-goal); owner decision 2026-12-30: default stays uncontained, deny-all only when the opt-in flag is on |
 | Memory | have (v0) | `docs/design/memory-v0.md`, `crates/memory`, `crates/cli/src/memory_slots.rs`; provenance receipts and OTel spans | function-valued tenant `scope(ctx)`, hosted providers, out-of-process custom providers |
 | Subagents + remote agents | have (v0) | `docs/design/subagents-v0.md`, `subagent-specialists-v0.md`, `remote-agents-v0.md`; `crates/subagents`, `crates/cli/src/{agent_tool,remote_agents}.rs` | per-specialist sandbox/connections/hooks/extensions/channels, `taskId` resume, root-copy `agent` tool, remote OIDC/principal forwarding/tool passthrough |
@@ -619,10 +619,14 @@ this checkout; the evidence is the shipped contract and code, not a promise.
   `<connection>__<operation>` tools through the catalog, approval gate
   (including destructive-action Ask), and executor over the shared bounded
   std+rustls client. `auth.env` is read at call time and never logged, and
-  config never holds a credential value. Not shipped: YAML/Swagger 2.0,
-  OAuth or per-caller auth, redirects, streaming, cookie parameters, and
-  response type mapping; operator-configured endpoints skip the public-only
-  SSRF guard and keep the session's ambient user authority.
+  config never holds a credential value. Connection auth depth
+  (`docs/design/connection-auth-v0.md`) adds basic auth from env names and
+  OAuth2 client credentials with a cached token refreshed before expiry, a
+  bounded `response.pick` body projection, and `nextCursor` pass-through.
+  Not shipped: YAML/Swagger 2.0, interactive OAuth or per-caller/tenant
+  credentials, connection events, automatic pagination, redirects,
+  streaming, and cookie parameters; operator-configured endpoints skip the
+  public-only SSRF guard and keep the session's ambient user authority.
 - Declared subagent specialists + delegation tool
   (`docs/design/subagent-specialists-v0.md`, P2.12 parity slice): an
   agent asset can declare `> @specialist: {...}` with a required

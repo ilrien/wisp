@@ -96,10 +96,11 @@ Example `.wisp-chat/connections/petstore.json`:
 | `spec_path` | one of two | relative path to a local JSON spec file, resolved against the connection file's directory and required to stay inside the project root after canonicalization (symlinks that escape are refused). No absolute paths, no `\`, no control bytes, at most 512 bytes. |
 | `spec_url` | one of two | absolute URL fetched at load time. `https://`, or `http://` only for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`); lowercase scheme; no userinfo or fragment; at most 2048 bytes. No credentials are sent to fetch a spec. |
 | `base_url` | no | overrides the spec's `servers`. Same URL rule as `spec_url`, plus no query string. When omitted, the first usable `servers` entry in the spec is used: an absolute `http`/`https` URL that passes the same rule and has no `{variable}` template. Relative server URLs, templated URLs, and specs with no servers require `base_url`. |
-| `auth` | no | `{ "env": "<ENV_NAME>", "header": "Authorization", "prefix": "Bearer " }`. `env` is required (`[A-Za-z_][A-Za-z0-9_]*`, 1..=64 bytes); `header` defaults to `Authorization`; `prefix` defaults to `Bearer ` (may be empty for raw API-key headers). Unknown fields — including any literal token/value key — are refused, so config never holds a credential value. The environment variable is read at call time on every call; unset or empty fails the call before any socket opens, naming the variable and never a value. |
+| `auth` | no | One strict object; `"type"` selects `env` (default), `basic`, or `oauth2_client_credentials` (`docs/design/connection-auth-v0.md`). The v0 env shape is `{ "env": "<ENV_NAME>", "header": "Authorization", "prefix": "Bearer " }`: `env` is required (`[A-Za-z_][A-Za-z0-9_]*`, 1..=64 bytes); `header` defaults to `Authorization`; `prefix` defaults to `Bearer ` (may be empty for raw API-key headers). Basic auth reads `username_env`/`password_env`; OAuth2 client credentials reads `client_id_env`/`client_secret_env` and fetches a cached token from `token_url` (refreshed before `expires_in` minus `expiry_skew_ms`). Unknown fields — including any literal token/value key — are refused, so config never holds a credential value. Values are read at call time (OAuth2 at token fetch/refresh); unset or empty fails the call before any socket opens, naming the variable and never a value. |
 | `headers` | no | map of static, non-secret headers (for example an API version), at most 16 entries, name 1..=128 bytes, non-empty visible-ASCII/tab value at most 512 bytes. Transport-owned and credential headers (`host`, `content-type`, `content-length`, `connection`, `transfer-encoding`, `accept`, `user-agent`, `authorization`, `cookie`, `proxy-authorization`, and any name containing `token`, `secret`, `api-key`, `apikey`, or `password`) are refused; a static header colliding with `auth.header` is refused. Put credentials in `auth`, never here. |
 | `timeout_ms` | no | per-call overall deadline in milliseconds, integer 100..=60000, default 15000. Covers DNS, connect, TLS, write, and the whole response. There is no retry. |
 | `operations` | no | `{ "allow": [...] }` or `{ "block": [...] }`, exactly one, non-empty arrays of at most 128 unique non-empty strings (≤256 bytes). Entries match an operation's raw `operationId` or its derived bare tool name; an entry matching no operation is refused naming the entry, and an `allow` list that leaves no operations is refused. |
+| `response` | no | `{ "pick": ["<dot.path>", ...] }`: a projection of the 2xx JSON object body (1..=16 unique paths, 1..=8 non-empty segments each, ≤128 bytes per path; missing paths omitted; non-object bodies refused). See `docs/design/connection-auth-v0.md`. |
 
 Exactly one of `spec_path` and `spec_url` is required. There is no
 dedicated CLI command in v0: the layer loads automatically at session open
@@ -166,7 +167,9 @@ tools are not exposed. Valid sibling connections still load.
   or signatures; `default`/`example` annotations are not rewritten (they
   never reach the model — only input field names and scalar kinds do);
   `securitySchemes`, `security`, `callbacks`, `links`, and webhooks are
-  ignored. Authentication is only the declaration's env-named header.
+  ignored. Authentication is only the declaration's `auth` block
+  (env-named header, basic-from-env, or OAuth2 client credentials; see
+  `docs/design/connection-auth-v0.md`).
 
 ## Operations become tools
 
@@ -242,13 +245,18 @@ parameter.
   and query values. The final request target path+query is visible ASCII
   and the full URL stays within 2048 bytes (over refuses naming the
   bound).
-- **Auth:** when `auth` is declared, the host reads the named environment
-  variable at call time (every call, not cached at load). Unset, empty,
-  whitespace-only, or header-unsafe values fail the call before any
-  socket opens naming the environment variable and never the value. The
-  value is formatted with the configured prefix into the configured
-  header. It is never written to errors, notices, journal arguments,
-  tool output, or `Debug` state.
+- **Auth:** when `auth` is declared, the host resolves the declared shape
+  at call time: the v0 env header (env read every call, not cached at
+  load), basic auth from `username_env`/`password_env`, or an OAuth2
+  client-credentials bearer whose access token is fetched from `token_url`
+  and cached until refreshed before expiry (details and bounds in
+  `docs/design/connection-auth-v0.md`). Unset, empty, whitespace-only,
+  or header-unsafe values fail the call before any request opens naming
+  the environment variable and never the value. The value is formatted
+  with the configured prefix into the configured header. It is never
+  written to errors, notices, journal arguments, tool output, or `Debug`
+  state. Token requests use the shared bounded HTTP client with a
+  10-second deadline, form encoding, no redirects, and no retries.
 
 ### Wire behavior and response shape
 
@@ -348,10 +356,14 @@ parameter.
   YAML and Swagger 2.0 are refused naming the unsupported shape.
 - **No inline spec object** in the connection declaration; use
   `spec_path` for a checked-in file or `spec_url` for a fetched one.
-- **No OAuth or sign-in flows**, no `connect()` provider, no
-  per-caller/user auth (`principalType: "user"`), no token refresh or
-  `expiresAt`, no secret manager integrations, no credential brokering
-  beyond sending the env-named header to the configured endpoint.
+- **No interactive OAuth or sign-in flows**, no `connect()` provider,
+  no per-caller/user auth or async-of-ctx tenant credentials
+  (`principalType: "user"`), no `expiresAt`/refresh-token rotation, no
+  secret manager integrations, no credential brokering beyond the
+  declaration's own `auth` block (env header, basic, or OAuth2 client
+  credentials) — see `docs/design/connection-auth-v0.md`. There is no
+  connection event source (no connection webhooks, subscriptions, or
+  `callbacks` handling).
 - **No secret values in config.** Static headers cannot be transport
   headers or names that look credential-shaped (`authorization`,
   `cookie`, `proxy-authorization`, or names containing `token`,
@@ -364,7 +376,9 @@ parameter.
   decoding, no charset transcoding (UTF-8 only).
 - **No cookie parameters**, no response-schema result typing, no
   `providedArguments`, no per-connection approval policy override, no
-  `toModelOutput` custom shaping, and no deferral behind `eve__tool`.
+  `toModelOutput` custom shaping (the bounded `response.pick` projection
+  in `docs/design/connection-auth-v0.md` is the only body mapping), and
+  no deferral behind `eve__tool`.
   The normal operator approval policy applies to every connection tool.
 - **No retries and no connection pooling**; every call is one fresh
   connection, exactly-once write, bounded by its deadline.

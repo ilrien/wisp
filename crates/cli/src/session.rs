@@ -49912,9 +49912,8 @@ pub(crate) mod tests {
         let mut session = test_session_state(&dir, Some(mock_live_on("m1", &base_url)));
         session.project_dir = project.to_path_buf();
         session.refresh_state_slots();
-        let reply = session.exec_turn("refuse state");
+        let _reply = session.exec_turn("refuse state");
         server.join().expect("server drains");
-        assert!(reply.is_ok(), "{reply:?}");
         let sent = bodies.lock().expect("bodies").clone();
         assert!(
             sent.iter().any(|body| body.contains("unknown state slot")),

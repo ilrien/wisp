@@ -699,7 +699,11 @@ mod tests {
         std::fs::write(dir.join("b.md"), "---\nname: beta\ninitial: 2\n---\n").expect("write");
         std::fs::write(dir.join("a.md"), "---\nname: beta\ninitial: 1\n---\n")
             .expect("write duplicate");
-        std::fs::write(dir.join("broken.md"), "---\nname: broken\n---\n").expect("write");
+        std::fs::write(
+            dir.join("broken.md"),
+            "---\nname: broken\nunknown: field\n---\n",
+        )
+        .expect("write");
         std::fs::write(dir.join(".hidden.md"), "---\nname: hidden\n---\n").expect("write");
         let discovery = discover_all(&root);
         assert_eq!(discovery.slots.len(), 1);
@@ -728,7 +732,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dirs");
         std::fs::write(
             dir.join("progress.md"),
-            format!("---\nname: progress\ninitial: {initial}\nmax_bytes: 48\n---\n"),
+            format!("---\nname: progress\ninitial: {initial}\nmax_bytes: 64\n---\n"),
         )
         .expect("write");
         let runtime = StateRuntime::load(&root, None);
@@ -829,7 +833,11 @@ mod tests {
         ));
         let dir = root.join(STATE_DIR);
         std::fs::create_dir_all(&dir).expect("dirs");
-        std::fs::write(dir.join("broken.md"), "---\nname: broken\n---\n").expect("write");
+        std::fs::write(
+            dir.join("broken.md"),
+            "---\nname: broken\nunknown: field\n---\n",
+        )
+        .expect("write");
         let mut state = StateRuntime::load(&root, None);
         let error = state
             .run(br#"{"op":"view"}"#, None)

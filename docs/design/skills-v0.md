@@ -1,7 +1,9 @@
 # Directory-scoped skills (v0, EVE-64)
 
 `skills` reimplements the useful part of the Agent Skills pattern as an
-Wisp data contract. A skill is a directory containing `SKILL.md`; a scope is an
+Wisp data contract. Agent Skills standard compatibility (frontmatter fields,
+parser tolerance, fixture, and divergence notes) and MCP SEP-2640 skill
+discovery are specified in [`skills-interop-v0.md`](skills-interop-v0.md). A skill is a directory containing `SKILL.md`; a scope is an
 explicit directory chosen by the host. Discovery does not search `$PATH`,
 load code, invoke a shell, or follow symlinks.
 

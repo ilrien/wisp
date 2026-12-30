@@ -7,6 +7,7 @@
 //! is involved.
 
 use provider::{parse_json, JVal};
+use share::OperatorKey;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -120,6 +121,18 @@ fn start_serve(
     state_dir: &Path,
     demo: bool,
 ) -> Serve {
+    start_serve_with(env_dir, project, creds, state_dir, demo, &[], &[])
+}
+
+fn start_serve_with(
+    env_dir: &Path,
+    project: &Path,
+    creds: &Path,
+    state_dir: &Path,
+    demo: bool,
+    extra_args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> Serve {
     let mut cmd = isolated_cmd(env_dir, creds, state_dir);
     cmd.args([
         "serve",
@@ -129,6 +142,10 @@ fn start_serve(
     ]);
     if demo {
         cmd.arg("--demo");
+    }
+    cmd.args(extra_args);
+    for (name, value) in extra_env {
+        cmd.env(name, value);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::inherit());
     let mut child = cmd.spawn().expect("wisp serve starts");
@@ -1712,7 +1729,7 @@ fn wisp_serve_help_and_usage_advertise_the_local_session_api() {
     assert!(help.status.success(), "serve --help exits 0: {help:?}");
     assert_eq!(
         String::from_utf8_lossy(&help.stdout).trim(),
-        "usage: wisp serve [project-root] [--port <port>] [--demo]"
+        "usage: wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]"
     );
     assert!(
         !dir.join(".wisp-chat").exists() && !dir.join("segments").exists(),
@@ -3306,4 +3323,647 @@ fn answer_route_settles_a_parked_ask_question_with_answer_text() {
         "the answer text reached the model: {}",
         requests[1]
     );
+}
+
+fn b64url(bytes: &[u8]) -> String {
+    corelib::b64_encode(bytes)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
+fn test_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+fn jwks_document(keys: &[(&str, [u8; share::PUBLIC_LEN])]) -> String {
+    let entries: Vec<String> = keys
+        .iter()
+        .map(|(kid, public)| {
+            format!(
+                r#"{{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"{kid}","x":"{}"}}"#,
+                b64url(public)
+            )
+        })
+        .collect();
+    format!(r#"{{"keys":[{}]}}"#, entries.join(","))
+}
+
+fn jwt_token(key: &OperatorKey, header: &str, payload: &str) -> String {
+    let header_segment = b64url(header.as_bytes());
+    let payload_segment = b64url(payload.as_bytes());
+    let signing_input = format!("{header_segment}.{payload_segment}");
+    let signature = key.sign_bytes(signing_input.as_bytes()).expect("sign jwt");
+    format!("{signing_input}.{}", b64url(&signature))
+}
+
+fn start_jwks_server(jwks: String, expected_path: String) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind jwks server");
+    let addr = listener.local_addr().expect("jwks server address");
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept jwks request");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("jwks read timeout");
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let read = stream.read(&mut chunk).expect("read jwks request");
+            if read == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..read]);
+            if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let request = String::from_utf8_lossy(&buf).into_owned();
+        let path = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or("")
+            .to_string();
+        assert_eq!(path, expected_path, "JWKS fetch path");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            jwks.len(),
+            jwks
+        );
+        stream
+            .write_all(response.as_bytes())
+            .expect("write jwks response");
+        let _ = stream.flush();
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[test]
+fn default_serve_keeps_the_loopback_bearer_contract() {
+    let scratch = Scratch::new("auth-default");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let serve = start_serve(dir, &proj, &creds, &state, true);
+
+    let missing = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    let body = expect_error(&missing, 401, "unauthorized");
+    assert_eq!(
+        str_field(&body, "error"),
+        Some("Missing or invalid bearer token")
+    );
+    assert_eq!(
+        missing.headers.get("www-authenticate").map(String::as_str),
+        Some("Bearer")
+    );
+    let wrong = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", "Bearer wrong"),
+        ],
+        None,
+    );
+    expect_error(&wrong, 401, "unauthorized");
+    expect_status(&api(&serve, "GET", "/eve/v1/info", None), 200);
+    let health = request(
+        &serve,
+        "GET",
+        "/eve/v1/health",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    expect_status(&health, 200);
+}
+
+#[test]
+fn http_basic_verifier_accepts_its_configured_secret_and_never_echoes_it() {
+    let scratch = Scratch::new("auth-basic");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let password = "basic-secret-value-92";
+    let serve = start_serve_with(
+        dir,
+        &proj,
+        &creds,
+        &state,
+        true,
+        &[
+            "--auth",
+            "httpBasic",
+            "--auth-user-env",
+            "WISP_TEST_BASIC_USER",
+            "--auth-password-env",
+            "WISP_TEST_BASIC_PASS",
+        ],
+        &[
+            ("WISP_TEST_BASIC_USER", "operator"),
+            ("WISP_TEST_BASIC_PASS", password),
+        ],
+    );
+    let missing = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    expect_error(&missing, 401, "unauthorized");
+    assert!(
+        missing
+            .headers
+            .get("www-authenticate")
+            .is_some_and(|value| value.starts_with("Basic realm=")),
+        "Basic challenge: {:?}",
+        missing.headers
+    );
+    assert!(!missing.body.contains(password));
+
+    let good = format!(
+        "Basic {}",
+        corelib::b64_encode(b"operator:basic-secret-value-92")
+    );
+    let accepted = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[("Host", serve.addr.as_str()), ("Authorization", &good)],
+        None,
+    );
+    expect_status(&accepted, 200);
+
+    let wrong_password = format!("Basic {}", corelib::b64_encode(b"operator:wrong-password"));
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &wrong_password),
+        ],
+        None,
+    );
+    let body = expect_error(&rejected, 401, "unauthorized");
+    assert!(!rejected.body.contains(password));
+    assert_ne!(str_field(&body, "code"), Some("ok"));
+
+    let wrong_user = format!(
+        "Basic {}",
+        corelib::b64_encode(b"other:basic-secret-value-92")
+    );
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &wrong_user),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let malformed = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", "Basic !!!not-base64!!!"),
+        ],
+        None,
+    );
+    expect_error(&malformed, 401, "unauthorized");
+
+    let bearer = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &format!("Bearer {}", serve.token)),
+        ],
+        None,
+    );
+    expect_error(&bearer, 401, "unauthorized");
+
+    let health = request(
+        &serve,
+        "GET",
+        "/eve/v1/health",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    expect_status(&health, 200);
+}
+
+#[test]
+fn http_basic_config_that_cannot_resolve_refuses_to_start_without_printing_secrets() {
+    let scratch = Scratch::new("auth-basic-config");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let output = isolated_cmd(dir, &creds, &state)
+        .args([
+            "serve",
+            proj.to_str().unwrap(),
+            "--port",
+            "0",
+            "--auth",
+            "httpBasic",
+            "--auth-user-env",
+            "WISP_TEST_ABSENT_USER",
+            "--auth-password-env",
+            "WISP_TEST_ABSENT_PASS",
+        ])
+        .env("WISP_TEST_ABSENT_USER", "present-secret-user")
+        .env_remove("WISP_TEST_ABSENT_PASS")
+        .output()
+        .expect("serve config error");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("WISP_TEST_ABSENT_PASS"),
+        "names the missing env var: {stderr}"
+    );
+    assert!(!stderr.contains("present-secret-user"));
+    assert!(String::from_utf8_lossy(&output.stdout).is_empty());
+
+    let unknown = isolated_cmd(dir, &creds, &state)
+        .args([
+            "serve",
+            proj.to_str().unwrap(),
+            "--port",
+            "0",
+            "--auth",
+            "nope",
+        ])
+        .output()
+        .expect("unknown auth shape");
+    assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+}
+
+#[test]
+fn placeholder_verifier_rejects_every_authenticated_route() {
+    let scratch = Scratch::new("auth-placeholder");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let serve = start_serve_with(
+        dir,
+        &proj,
+        &creds,
+        &state,
+        true,
+        &["--auth", "placeholder"],
+        &[],
+    );
+    let with_loopback_token = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &format!("Bearer {}", serve.token)),
+        ],
+        None,
+    );
+    expect_error(&with_loopback_token, 401, "unauthorized");
+    assert!(!with_loopback_token.headers.contains_key("www-authenticate"));
+
+    let with_anything = request(
+        &serve,
+        "POST",
+        "/eve/v1/session",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", "Bearer anything"),
+        ],
+        Some("{}"),
+    );
+    expect_error(&with_anything, 401, "unauthorized");
+
+    let health = request(
+        &serve,
+        "GET",
+        "/eve/v1/health",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    expect_status(&health, 200);
+}
+
+#[test]
+fn issuer_jwt_verifier_accepts_eddsa_tokens_from_a_pinned_jwks_file() {
+    let scratch = Scratch::new("auth-issuer-file");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let key = OperatorKey::generate().expect("generate key");
+    let wrong_key = OperatorKey::generate().expect("generate wrong key");
+    let jwks_path = dir.join("jwks.json");
+    std::fs::write(&jwks_path, jwks_document(&[("issuer-key-1", key.public())])).unwrap();
+    let issuer = "https://issuer.example.test";
+    let audience = "wisp-api";
+    let serve = start_serve_with(
+        dir,
+        &proj,
+        &creds,
+        &state,
+        true,
+        &[
+            "--auth",
+            "issuer",
+            "--auth-issuer",
+            issuer,
+            "--auth-audience",
+            audience,
+            "--auth-jwks",
+            jwks_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    let now = test_now_secs();
+    let header = r#"{"alg":"EdDSA","typ":"JWT","kid":"issuer-key-1"}"#;
+    let payload = format!(
+        r#"{{"iss":"{issuer}","aud":"{audience}","exp":{},"sub":"operator"}}"#,
+        now + 600
+    );
+    let valid = jwt_token(&key, header, &payload);
+    let accepted = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &format!("Bearer {valid}")),
+        ],
+        None,
+    );
+    expect_status(&accepted, 200);
+
+    let no_kid_header = r#"{"alg":"EdDSA","typ":"JWT"}"#;
+    let no_kid = jwt_token(&key, no_kid_header, &payload);
+    let accepted = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &format!("Bearer {no_kid}")),
+        ],
+        None,
+    );
+    expect_status(&accepted, 200);
+
+    let array_audience = format!(
+        r#"{{"iss":"{issuer}","aud":["other","{audience}"],"exp":{}}}"#,
+        now + 600
+    );
+    let accepted = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            (
+                "Authorization",
+                &format!("Bearer {}", jwt_token(&key, header, &array_audience)),
+            ),
+        ],
+        None,
+    );
+    expect_status(&accepted, 200);
+
+    let bad_signature = jwt_token(&wrong_key, header, &payload);
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &format!("Bearer {bad_signature}")),
+        ],
+        None,
+    );
+    let body = expect_error(&rejected, 401, "unauthorized");
+    assert!(!rejected.body.contains(&valid));
+    assert!(!rejected.body.contains(&bad_signature));
+    assert_eq!(
+        rejected.headers.get("www-authenticate").map(String::as_str),
+        Some("Bearer")
+    );
+    assert_ne!(str_field(&body, "code"), Some("ok"));
+
+    let expired_payload = format!(
+        r#"{{"iss":"{issuer}","aud":"{audience}","exp":{}}}"#,
+        now.saturating_sub(120)
+    );
+    let expired = jwt_token(&key, header, &expired_payload);
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &format!("Bearer {expired}")),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let future_nbf = format!(
+        r#"{{"iss":"{issuer}","aud":"{audience}","exp":{},"nbf":{}}}"#,
+        now + 600,
+        now + 300
+    );
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            (
+                "Authorization",
+                &format!("Bearer {}", jwt_token(&key, header, &future_nbf)),
+            ),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let wrong_audience = format!(
+        r#"{{"iss":"{issuer}","aud":"someone-else","exp":{}}}"#,
+        now + 600
+    );
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            (
+                "Authorization",
+                &format!("Bearer {}", jwt_token(&key, header, &wrong_audience)),
+            ),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let wrong_issuer_payload = format!(
+        r#"{{"iss":"https://other.example.test","aud":"{audience}","exp":{}}}"#,
+        now + 600
+    );
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            (
+                "Authorization",
+                &format!("Bearer {}", jwt_token(&key, header, &wrong_issuer_payload)),
+            ),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let hs256_header = r#"{"alg":"HS256","typ":"JWT","kid":"issuer-key-1"}"#;
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            (
+                "Authorization",
+                &format!("Bearer {}", jwt_token(&key, hs256_header, &payload)),
+            ),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let none_header = b64url(br#"{"alg":"none","typ":"JWT"}"#);
+    let none_payload = b64url(payload.as_bytes());
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            (
+                "Authorization",
+                &format!("Bearer {none_header}.{none_payload}."),
+            ),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let unknown_kid_header = r#"{"alg":"EdDSA","typ":"JWT","kid":"unknown"}"#;
+    let rejected = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            (
+                "Authorization",
+                &format!("Bearer {}", jwt_token(&key, unknown_kid_header, &payload)),
+            ),
+        ],
+        None,
+    );
+    expect_error(&rejected, 401, "unauthorized");
+
+    let missing = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    expect_error(&missing, 401, "unauthorized");
+
+    let health = request(
+        &serve,
+        "GET",
+        "/eve/v1/health",
+        &[("Host", serve.addr.as_str())],
+        None,
+    );
+    expect_status(&health, 200);
+}
+
+#[test]
+fn issuer_jwt_verifier_fetches_jwks_from_the_issuer_well_known_endpoint() {
+    let scratch = Scratch::new("auth-issuer-http");
+    let dir = scratch.path();
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let creds = dir.join("credentials.env");
+    let state = dir.join("web-state");
+    let key = OperatorKey::generate().expect("generate key");
+    let jwks = jwks_document(&[("loopback-key", key.public())]);
+    let (base, server) = start_jwks_server(jwks, "/.well-known/jwks.json".to_string());
+    let serve = start_serve_with(
+        dir,
+        &proj,
+        &creds,
+        &state,
+        true,
+        &[
+            "--auth",
+            "issuer",
+            "--auth-issuer",
+            &base,
+            "--auth-audience",
+            "wisp-api",
+        ],
+        &[],
+    );
+    server.join().expect("jwks server finished");
+    let now = test_now_secs();
+    let payload = format!(r#"{{"iss":"{base}","aud":"wisp-api","exp":{}}}"#, now + 600);
+    let token = jwt_token(
+        &key,
+        r#"{"alg":"EdDSA","typ":"JWT","kid":"loopback-key"}"#,
+        &payload,
+    );
+    let accepted = request(
+        &serve,
+        "GET",
+        "/eve/v1/info",
+        &[
+            ("Host", serve.addr.as_str()),
+            ("Authorization", &format!("Bearer {token}")),
+        ],
+        None,
+    );
+    expect_status(&accepted, 200);
 }

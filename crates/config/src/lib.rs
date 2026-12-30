@@ -48,6 +48,8 @@ pub const BUILTIN_SCHEDULE: &str = "schedule";
 pub const BUILTIN_AGENT: &str = "agent";
 /// The opt-in `sleep` tool (durable bounded timer wait).
 pub const BUILTIN_SLEEP: &str = "sleep";
+/// The opt-in `code` tool (host-executed tool-composition script).
+pub const BUILTIN_CODE: &str = "code";
 /// Default maximum for one `tool/sleep` wait, in seconds.
 pub const DEFAULT_SLEEP_MAX_SECONDS: u64 = 300;
 /// Hard ceiling for a configured `tool/sleep` wait, in seconds.
@@ -1236,20 +1238,22 @@ impl Config {
                 && name != crate::BUILTIN_SCHEDULE
                 && name != crate::BUILTIN_AGENT
                 && name != crate::BUILTIN_SLEEP
+                && name != crate::BUILTIN_CODE
             {
                 return Err(ConfigError::InvalidValue {
                     path,
                     key: "tools.builtins".to_string(),
                     line: if *line == 0 { None } else { Some(*line) },
                     reason: format!(
-                        "unknown optional built-in `{name}` (available: {}, {}, {}, {}, {}, {}, {})",
+                        "unknown optional built-in `{name}` (available: {}, {}, {}, {}, {}, {}, {}, {})",
                         crate::BUILTIN_DIAGNOSTICS,
                         crate::BUILTIN_ASK_QUESTION,
                         crate::BUILTIN_WEB_FETCH,
                         crate::BUILTIN_WEB_SEARCH,
                         crate::BUILTIN_SCHEDULE,
                         crate::BUILTIN_AGENT,
-                        crate::BUILTIN_SLEEP
+                        crate::BUILTIN_SLEEP,
+                        crate::BUILTIN_CODE
                     ),
                 });
             }
@@ -1786,6 +1790,15 @@ mod tests {
             DEFAULT_SLEEP_MAX_SECONDS
         );
         assert!(project.project_sleep_suggestion());
+    }
+
+    #[test]
+    fn tools_builtins_accepts_code() {
+        let mut config = Config::default();
+        let entries = parse_layer("tools.builtins = code\n", Path::new("u")).expect("key is known");
+        config.apply_layer(entries, LayerKind::User);
+        let names = config.builtin_tools().expect("names validate");
+        assert_eq!(names, vec![BUILTIN_CODE.to_string()]);
     }
 
     #[test]

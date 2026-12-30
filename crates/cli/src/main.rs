@@ -27,6 +27,7 @@ mod channel_delivery;
 mod channel_host;
 mod channel_http;
 mod cmd;
+mod code_mode;
 mod command_contrib;
 mod complete;
 mod connections;

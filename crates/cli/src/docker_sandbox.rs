@@ -393,6 +393,14 @@ impl DockerSandbox {
     }
 }
 
+impl Drop for DockerSandbox {
+    fn drop(&mut self) {
+        if self.container.is_some() {
+            let _ = self.stop();
+        }
+    }
+}
+
 fn detail(run: &DockerRun) -> String {
     let stderr = String::from_utf8_lossy(&run.stderr).trim().to_string();
     let sampled = if stderr.is_empty() {

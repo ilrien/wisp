@@ -72,10 +72,12 @@ The image must provide `/bin/sh` and `sleep`.
    with the host path). Control operations (`create`, `start`,
    `inspect`, `rm`) are bounded at 30 seconds and 8 KiB.
 3. **Stop** with `docker rm --force <name>` when the session ends
-   normally, fails, is cancelled, or is dropped. Removal is idempotent:
-   the stopped fact is journaled once per created container. A failed
-   removal is reported and journaled as `removed: false`, never
-   silently swallowed.
+   normally, fails, or is cancelled: the close path journals the
+   `stopped` fact, and the engine also removes the container from its
+   own destructor as a backstop (best-effort if the journal is already
+   closed). Removal is idempotent and the stopped fact is journaled once
+   per created container. A failed removal is reported and journaled as
+   `removed: false`, never silently swallowed.
 
 ## Journaled lifecycle facts (`eve/sandbox-lifecycle-v0`)
 

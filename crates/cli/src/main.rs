@@ -3084,7 +3084,9 @@ fn run_tui(root: &Path) {
         std::process::exit(1);
     });
     chat.configure_fullscreen_provider(discovery_error.as_deref());
-    match tui::run(&mut chat) {
+    let outcome = tui::run(&mut chat);
+    chat.shutdown_docker_sandbox();
+    match outcome {
         Ok(true) => {}
         Ok(false) => std::process::exit(1),
         Err(error) => {
@@ -3153,6 +3155,7 @@ fn run_plain(root: &Path) {
             &mut session::NullPump,
         )
     };
+    chat.shutdown_docker_sandbox();
     match result {
         Ok(true) => {}
         Ok(false) => std::process::exit(1),
@@ -3668,6 +3671,7 @@ fn run_exec(
                 .unwrap_or(300)
         });
     let result = chat.exec_turn_with_approvals(prompt, final_json, ui_wait_secs);
+    chat.shutdown_docker_sandbox();
     if !matches!(format, ExecFormat::Json | ExecFormat::FinalJson) {
         match result {
             Ok(reply) => println!("{reply}"),

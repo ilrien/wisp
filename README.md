@@ -386,23 +386,23 @@ three that define the shape:
 
 | Crate | Role | Depends on |
 |---|---|---|
-| `core` | Trusted kernel contracts (event spine, journal, agent loop) | nothing |
+| `corelib` | Trusted kernel contracts (event spine, journal, agent loop) | nothing |
 | `pluginapi` | Public subprocess plugin protocol (v0 framing, byte caps) | nothing |
 | `cli` | Binary wiring across core and headless contracts | workspace runtime crates |
 
 The rest are the plugin hosts (`pluginwasm`, `mcps`,
 `provider`, `providerhost`, `skills`), the storage and
-orchestration layers (`wisp-fs`, `wisp-bash`, `wisp-git`, `queue`,
-`goals`, `tasks`, `loop`, `fanout`, `subagents`,
-`supervise`, `share`, `fleet`), the frontends
-(`frontend`, `tui`), the command and hook layers
-(`commands`, `hooks`), and the release surface
-(`install`, `config`, `community`, `wisp-conformance`,
+orchestration layers (`fs`, `bash`, `git`, `queue`,
+`goals`, `tasks`, `looplib`, `fanoutlib`, `subagents`,
+`supervise`, `share`, `fleet`), the parity crates (`channels`,
+`memory`, `schedules`), the frontends (`frontend`, `tuilib`), the
+command and hook layers (`commands`, `hooks`), and the release surface
+(`install`, `config`, `community`, `conformance`,
 `m0`, `eval`, `soak`, `observe`, `templates`).
-The workspace has thirty-six members; the full list is the member
+The workspace has thirty-nine members; the full list is the member
 list in `Cargo.toml`.
 
-Dependency rule: `core` and `pluginapi` never depend on providers,
+Dependency rule: `corelib` and `pluginapi` never depend on providers,
 UI libraries or each other; `cli` is the composition point. The view
 model lives in `frontend::view`; the browser companion and terminal
 surfaces project the same state, while `cli` drives it through the plain

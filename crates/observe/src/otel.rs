@@ -1034,8 +1034,12 @@ mod tests {
         ];
         recorder.on_fact(&fact("turn_completed", "s-1", &turn_done), 4_000);
         let turn_two = vec![("turn".to_string(), "2".to_string())];
+        let turn_done_two = vec![
+            ("turn".to_string(), "2".to_string()),
+            ("outcome".to_string(), "completed".to_string()),
+        ];
         recorder.on_fact(&fact("turn_started", "s-1", &turn_two), 5_000);
-        recorder.on_fact(&fact("turn_completed", "s-1", &turn_done), 6_000);
+        recorder.on_fact(&fact("turn_completed", "s-1", &turn_done_two), 6_000);
         recorder.on_fact(&fact("session_finished", "s-1", &[]), 7_000);
 
         let poster = FakePoster::default();

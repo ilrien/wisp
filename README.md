@@ -80,12 +80,12 @@ root and turns run with ambient user authority. The contract is in
 `wisp channels list` prints the messaging adapters (Discord gateway, Slack
 webhook, Telegram webhook, GitHub mention webhook, Linear comment webhook,
 Twilio SMS webhook, Microsoft Teams webhook, generic Chat SDK webhook,
-iMessage/Linq webhook, Board webhook), the
+iMessage/Linq webhook, Board webhook, Recall.ai meeting webhook), the
 env-var names each reads marked set or unset (never the value), and its
-`describe` string. All ten adapters map platform events onto one typed
+`describe` string. All eleven adapters map platform events onto one typed
 channel seam (turns addressed to session ids, owner-gated approvals keyed by
 park id). `wisp channels serve
-<discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board>
+<discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board|recall>
 --dir <channels-dir>` starts one adapter foreground with the host
 `SessionSink` (an idle conversation starts a headless turn child; a busy
 one appends to `steer.inbox`; buttons and mention/keyword replies carrying
@@ -125,7 +125,20 @@ owner-actor-gated event onto the same key/session/receipt contract
 (`board:thread:<root id>`, `board:<message id>`) with the shared approval
 grammar, and posts plain text to the board's `POST <base>/messages` route
 with a bearer token; attachments, labels, reactions, task routes, and
-profile selection are not shipped. It is
+profile selection are not shipped. The Recall.ai meeting adapter verifies
+Recall's documented workspace verification secret (`webhook-id`,
+`webhook-timestamp`, `webhook-signature` — or the legacy `svix-*` header
+set — over `id.timestamp.raw body` with a `whsec_` Base64 secret and a
+300 s window), maps the owner participant's finalized `transcript.data`
+utterances and `participant_events.chat_message` messages onto the same
+key/session/receipt contract (`recall:meeting:<bot id>`, derived
+`recall:seg-…` / `recall:chat-…` receipts because Recall publishes no
+per-segment id) with the shared approval grammar on chat messages, drops
+partial transcripts, bot status events, strangers, private chats, and
+duplicate segments, and posts `{"message":…}` to `POST
+<base>/bot/<bot id>/send_chat_message/` with the Recall API key; bot
+creation/joining, multi-principal meeting sessions, audio/video/recordings,
+and reply splitting are not shipped. It is
 foreground-only with the operator's ambient authority; inbound delivery
 receipts are journaled durably (`eve/channel-delivery-v0`) so a redelivered
 event is at-most-once across a host restart, while there is still no
@@ -137,7 +150,8 @@ posting, and no multi-tenant hosting. The contracts are
 [`docs/design/channels-v3.md`](docs/design/channels-v3.md),
 [`docs/design/channels-v4.md`](docs/design/channels-v4.md),
 [`docs/design/channels-v5.md`](docs/design/channels-v5.md),
-[`docs/design/channels-v6.md`](docs/design/channels-v6.md), and
+[`docs/design/channels-v6.md`](docs/design/channels-v6.md),
+[`docs/design/channels-v7.md`](docs/design/channels-v7.md), and
 [`docs/design/channels-host-v0.md`](docs/design/channels-host-v0.md).
 
 `wisp schedules list|check|run|status` covers cron schedules declared in

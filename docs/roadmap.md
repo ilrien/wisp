@@ -332,7 +332,7 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 |---|---|---|---|
 | Durable execution / sessions / steps / parked work | have (strong) | `crates/corelib/src/journal.rs`, `docs/design/session-journal-v0.md`, `docs/design/session-http-api-v0.md`, `docs/design/sleep-tool-v0.md` | step-granular checkpoint replay inside a turn, `modelCallsPerStep` batching, session idle expiry (`sessionTimeoutMs`), general workflow-tool waits (webhook, multi-wait) |
 | Base channel (session HTTP API + NDJSON stream) | have (v0) | `wisp serve`, `docs/design/session-http-api-v0.md`, `crates/cli/src/serve.rs` | control surface beyond create/send/cancel/compact/clear/end/reset/answer/stubs/stream, eve's `x-eve-stream-version: 27` wire, remote-subagent proxy/connection-callback routes |
-| Messaging adapters | partial | Discord, Slack, Telegram, GitHub, Linear, Twilio, Teams, the generic Chat SDK webhook adapter, the iMessage (Linq) webhook adapter, and the Board (Vercel Board-shaped) webhook adapter; `docs/design/channels-v0..v6.md`, `channels-host-v0.md`, `crates/channels`, `crates/cli/src/channel_host.rs`; delivery receipts `eve/channel-delivery-v0` (`crates/cli/src/channel_delivery.rs`) | Recall adapter, channel semantics (audience, spaces, `principal match\|retain`, sign-in credential posting), outbound delivery queue/backoff, outbound streaming, approval cards, slash commands, attachments, tapbacks and iMessage group management, Bot Framework JWT validation |
+| Messaging adapters | partial | Discord, Slack, Telegram, GitHub, Linear, Twilio, Teams, the generic Chat SDK webhook adapter, the iMessage (Linq) webhook adapter, the Board (Vercel Board-shaped) webhook adapter, and the Recall.ai meeting webhook adapter; `docs/design/channels-v0..v7.md`, `channels-host-v0.md`, `crates/channels`, `crates/cli/src/channel_host.rs`; delivery receipts `eve/channel-delivery-v0` (`crates/cli/src/channel_delivery.rs`) | channel semantics (audience, spaces, `principal match\|retain`, sign-in credential posting), outbound delivery queue/backoff, outbound streaming, approval cards, slash commands, attachments, tapbacks and iMessage group management, Bot Framework JWT validation, Recall bot creation and multi-principal meetings |
 | Publish-side channels (A2A, MCP server, ACP) | have (v0) | `docs/design/a2a-server-v0.md`, `mcp-server-v0.md`, `acp-server-v0.md`; `crates/cli/src/{a2a,mcp_server,acp}.rs` | A2A streaming/push/history/extended card; MCP `oauthResource()`/RFC 9728, forwarded principals, `traceparent`, resources/prompts, sessions/SSE; ACP `--url`/OIDC, session load/resume, `session/request_permission`, non-text content |
 | Dynamic capabilities | partial (v0) | declarative rules under `.wisp-chat/dynamics/*.md` (`crates/cli/src/dynamics.rs`, `docs/design/dynamic-capabilities-v0.md`) resolved per turn at the model-call seam (`crates/cli/src/session.rs`): model override, advertised tool allow/deny, skill allowlist, instruction fragment; decisions journaled as `eve/dynamic-resolution-v0` (`crates/looplib/src/lib.rs`), fail-closed on target errors | authored `defineDynamic(fn)` functions, `ctx.memo`, network fetch inside a rule, per-tenant principals until route auth forwards one, subagent selection target |
 | Skills | partial | `crates/skills`, `docs/design/skills-v0.md`, `docs/design/skills-interop-v0.md`; Agent Skills fixture and tolerance tests (`crates/skills/tests/agent_skills.rs`); catalog discovery `eve__search`/`eve__skill` (`crates/cli/src/catalog_tools.rs`, `docs/design/catalog-tools-v0.md`); MCP SEP-2640 client discovery and digest-verified file retrieval (`crates/mcps`, `wisp mcp probe`, `crates/mcps/tests/mcp.rs`); extension skills `<ext>-<skill>` (`docs/design/extensions-v0.md`) | custom-skills extension (versioned per-person/per-channel dynamic skills); mounting MCP-served skills into the session skill catalog and `eve__skill`; SEP-2640 against newer MCP protocol-version negotiation |
@@ -392,11 +392,12 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 - **Benchmarks** — published per-model tables would need paid live runs
   outside the offline gates; needs an opt-in workflow and owner sign-off on
   paid calls.
-- **Remaining adapters (Recall) and channel semantics** — per-adapter
-  slices on the same seam (the generic Chat SDK, iMessage/Linq, and Board
-  adapters ship as `channels-v4.md`, `channels-v5.md`, and
-  `channels-v6.md`); audience/space/principal rules depend on route-level
-  identity for callers.
+- **Channel semantics** — per-adapter slices on the same seam (the generic
+  Chat SDK, iMessage/Linq, Board, and Recall adapters ship as
+  `channels-v4.md`, `channels-v5.md`, `channels-v6.md`, and
+  `channels-v7.md`); audience/space/principal rules depend on route-level
+  identity for callers, and Recall bot creation and multi-principal meeting
+  sessions remain open.
 
 ## Phase 1 — Providers are real (EVE-53–EVE-55, EVE-52 done)
 
@@ -495,16 +496,17 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 - Messaging channels (see `docs/design/channels-v0.md`,
   `docs/design/channels-v1.md`, `docs/design/channels-v2.md`,
   `docs/design/channels-v3.md`, `docs/design/channels-v4.md`,
-  `docs/design/channels-v5.md`, `docs/design/channels-v6.md`, and
-  `docs/design/channels-host-v0.md`):
+  `docs/design/channels-v5.md`, `docs/design/channels-v6.md`,
+  `docs/design/channels-v7.md`, and `docs/design/channels-host-v0.md`):
   Discord gateway, Slack loopback receiver, Telegram webhook receiver,
   GitHub mention webhook receiver, Linear comment webhook receiver, Twilio
   SMS webhook receiver, Microsoft Teams webhook receiver, generic Chat SDK
-  webhook receiver, the iMessage (Linq) webhook receiver, and the Board
-  (Vercel Board-shaped) webhook receiver adapters behind
+  webhook receiver, the iMessage (Linq) webhook receiver, the Board
+  (Vercel Board-shaped) webhook receiver, and the Recall.ai meeting webhook
+  receiver adapters behind
   one `looplib::channel` seam. `wisp channels list` reports env-name
   configuration; `wisp channels serve
-  <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board>
+  <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board|recall>
   --dir <channels-dir>` starts one adapter foreground with the host `SessionSink`
   (idle starts a headless turn child, busy appends to `steer.inbox`,
   approval decisions settle the parked qid through `ui.inbox`) and the real
@@ -539,6 +541,18 @@ this checkout; the evidence is the shipped contract and code, not a promise.
   onto `board:thread:<root id>` with the shared approval grammar, and posts
   `{"re":…,"text":…}` to `POST <base>/messages` with a bearer token;
   attachments, labels, reactions, task routes, and profiles are not shipped.
+  The Recall adapter verifies the workspace verification secret
+  (`webhook-id`/`webhook-timestamp`/`webhook-signature` or legacy `svix-*`
+  headers over `id.timestamp.raw body`, a `whsec_` Base64 secret, 300 s
+  window), maps the owner participant's finalized `transcript.data`
+  utterances and `participant_events.chat_message` messages onto
+  `recall:meeting:<bot id>` with derived `recall:seg-…` / `recall:chat-…`
+  receipts (Recall publishes no per-segment id), drops partial transcripts,
+  status events, strangers, private chats, and duplicate segments, applies
+  the shared approval grammar on chat messages, and posts
+  `{"message":…}` to `POST <base>/bot/<bot id>/send_chat_message/` with the
+  Recall API key; bot creation/joining, multi-principal meeting sessions,
+  audio/video/recordings, and reply splitting are not shipped.
   Inbound delivery receipts are journaled durably
   (`eve/channel-delivery-v0` in `<session-root>/channel-deliveries/`,
   write-ahead before the turn is visible) so started and steered receipts

@@ -400,6 +400,28 @@ If startup fails, `wisp doctor` checks the installation and configuration offlin
 See [local packaging and smoke tests](dist/README.md) for the offline
 archive and the supported platform scope.
 
+## Starter templates
+
+`templates/` holds plain directories authors copy; nothing is published,
+downloaded, or executed by the repo.
+
+- **Agent/project templates** — `templates/agent-minimal` (one asset of
+  each kind: agent brief, skill, schedule, disabled hook declaration,
+  memory slot) and `templates/agent-coding` (coder, reviewer, and
+  `@specialist` briefs, skill, schedule, disabled hook declaration,
+  memory slot, and an OpenAPI connection with a local spec). Copy with
+  `cp -R templates/agent-minimal/. your-project/`.
+- **Official coding-agent skill** — `templates/agent-skill/SKILL.md`
+  tells a coding agent where Wisp's authoring assets live, which CLI
+  verbs validate them, and the honest limits. Install it with
+  `wisp skills install templates/agent-skill .wisp-chat/skills`.
+- **Plugin templates** — `templates/plugin-{python,rust,typescript}`,
+  each with its own `test.sh`.
+
+`templates/README.md` is the index. Every template is gated offline by
+`crates/templates`; the agent templates add the shipped-binary checks in
+`crates/cli/tests/agent_templates.rs`.
+
 ## Workspace layout
 
 The workspace is a set of small crates around a trusted core. The

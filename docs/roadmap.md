@@ -351,8 +351,8 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 | Deployment | partial | native self-host install/release lane, OTel trace export `docs/design/otel-instrumentation-v0.md` (`crates/observe`, `crates/cli/src/otel.rs`) | workflow worlds (SQLite/Postgres replicas, multi-deployment routing), upgrade-stranding recovery; hosted managed stays a standing non-goal |
 | Frontend SDK / useEveAgent / framework integrations | partial | browser companion `docs/design/web-companion-v0.md`, host contract `frontend-host-v0.md`, `crates/frontend` | React/Vue/Svelte/Solid hook, Next/Nuxt/SvelteKit/Vite integrations, typed client SDK over `wisp serve` |
 | TUI | have | `docs/design/tui-return-v0.md`, `crates/tuilib` | `/deploy`, `/traces`, `/loglevel`, `/login` server controls; remote TUI connect |
-| Templates | partial | plugin templates `templates/`, `crates/templates` | agent-project template gallery and use-case starter agents |
-| Official coding-agent skill / agents.md page | missing | none | a published wisp project-authoring skill and public agent guidance |
+| Templates | have | plugin templates `templates/plugin-*` and agent-project templates `templates/agent-{minimal,coding}` plus the `templates/agent-skill` skill manifest (`templates/README.md`); offline gates `crates/templates`, `crates/cli/tests/agent_templates.rs` | `wisp init --template <name>` convenience flag (templates are copied by hand; no publication or remote gallery) |
+| Official coding-agent skill / agents.md page | have (in-tree) | `templates/agent-skill/SKILL.md` (the `wisp` project-authoring skill, gate-parsed by `crates/templates/tests/agent_templates.rs`), README "Starter templates", template `AGENTS.md` guides | a hosted docs page (guidance stays in-tree; no docs site ships) |
 | Benchmarks | missing | none (research comparison only) | published harness/authoring tables; live runs cannot go in offline gates |
 | Multi-tenant patterns | missing | design only (`docs/design/web-hosted-boundary-v0.md` §3) | tenant memory scope fn, tenant outbound auth, tenant approvals adapter |
 | Integrate: extensions + ACP + catalog | partial | extensions mount `docs/design/extensions-v0.md`, ACP `acp-server-v0.md`, signed local catalog share `crates/share` | npm/monorepo extension install, executable extension payloads, bundled stock extensions, embeddable `createAgent()`; registry stays a standing non-goal |
@@ -390,8 +390,6 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 - **Remaining adapters (iMessage, Recall, Board, Chat SDK) and channel
   semantics** — per-adapter slices on the same seam; audience/space/principal
   rules depend on route-level identity for callers.
-- **Official coding-agent skill / template gallery** — documentation and
-  template work, no owner decision.
 
 ## Phase 1 — Providers are real (EVE-53–EVE-55, EVE-52 done)
 

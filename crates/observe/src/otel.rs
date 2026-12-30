@@ -818,7 +818,7 @@ fn approval_kind(raw: Option<&str>) -> String {
 
 fn encode_attr_value(value: &AttrValue) -> String {
     match value {
-        AttrValue::Str(text) => format!("{{\"stringValue\":\"{}\"}}", esc(text)),
+        AttrValue::Str(text) => format!("{{\"stringValue\":{}}}", esc(text)),
         AttrValue::Int(number) => format!("{{\"intValue\":\"{number}\"}}"),
         AttrValue::Bool(flag) => format!("{{\"boolValue\":{flag}}}"),
     }
@@ -829,7 +829,7 @@ fn encode_attributes(attributes: &[(String, AttrValue)]) -> String {
         .iter()
         .map(|(key, value)| {
             format!(
-                "{{\"key\":\"{}\",\"value\":{}}}",
+                "{{\"key\":{},\"value\":{}}}",
                 esc(key),
                 encode_attr_value(value)
             )
@@ -849,14 +849,13 @@ pub fn encode_request(spans: &[Span]) -> String {
             .unwrap_or_default();
         let status_code = if span.error { 2 } else { 1 };
         let status = match &span.status_message {
-            Some(message) if !message.is_empty() => format!(
-                "{{\"code\":{status_code},\"message\":\"{}\"}}",
-                esc(message)
-            ),
+            Some(message) if !message.is_empty() => {
+                format!("{{\"code\":{status_code},\"message\":{}}}", esc(message))
+            }
             _ => format!("{{\"code\":{status_code}}}"),
         };
         spans_json.push(format!(
-            "{{\"traceId\":\"{}\",\"spanId\":\"{}\",{parent}\"name\":\"{}\",\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":{},\"status\":{}}}",
+            "{{\"traceId\":\"{}\",\"spanId\":\"{}\",{parent}\"name\":{},\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":{},\"status\":{}}}",
             span.trace_id.hex(),
             span.span_id.hex(),
             esc(&span.name),
@@ -1038,6 +1037,7 @@ mod tests {
 
         let posts = poster.posts.borrow();
         let body = &posts[0].2;
+        assert!(provider::parse_json(body.as_bytes()).is_ok());
         assert!(body.contains("\"service.name\""));
         assert!(body.contains("\"stringValue\":\"wisp\""));
         assert!(body.contains("\"name\":\"wisp.session\""));

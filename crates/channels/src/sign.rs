@@ -327,6 +327,13 @@ pub fn linear_signature(secret: &str, body: &[u8]) -> String {
     hex(&hmac_sha256(secret.as_bytes(), body))
 }
 
+/// The generic Chat SDK webhook signature:
+/// `sha256=<lowercase hex HMAC-SHA256 over the raw body>` keyed by the
+/// shared secret (`X-Wisp-Signature`).
+pub fn chatsdk_signature(secret: &str, body: &[u8]) -> String {
+    format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), body)))
+}
+
 /// The Twilio webhook signature (`X-Twilio-Signature`): Base64 of
 /// HMAC-SHA1 keyed by the account auth token over the configured webhook
 /// URL followed by every form parameter's name and value in sorted
@@ -807,5 +814,19 @@ mod tests {
             linear_signature("secret", b"{}"),
             linear_signature("secret", b"[]")
         );
+    }
+
+    #[test]
+    fn chatsdk_signature_is_prefixed_hex_hmac_sha256_of_the_raw_body() {
+        let signed = chatsdk_signature("secret", b"{}");
+        assert_eq!(signed, format!("sha256={}", hex(&hmac_sha256(b"secret", b"{}"))));
+        assert_eq!(
+            signed,
+            "sha256=77325902caca812dc259733aacd046b73817372c777b8d95b402647474516e13"
+        );
+        assert_eq!(signed.len(), "sha256=".len() + 64);
+        assert_ne!(signed, chatsdk_signature("other", b"{}"));
+        assert_ne!(signed, chatsdk_signature("secret", b"[]"));
+        assert_eq!(signed, github_signature("secret", b"{}"));
     }
 }

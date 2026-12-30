@@ -1,9 +1,10 @@
 //! channels: the messaging adapters behind one typed seam
 //! (`docs/design/channels-v0.md`, `docs/design/channels-v1.md`,
-//! `docs/design/channels-v2.md`, `docs/design/channels-v3.md`): a Discord
-//! gateway, a Slack webhook receiver, Telegram and GitHub mention webhook
-//! receivers, the Linear and Twilio SMS webhook receivers, and the
-//! Microsoft Teams webhook receiver, all mapping platform events
+//! `docs/design/channels-v2.md`, `docs/design/channels-v3.md`,
+//! `docs/design/channels-v4.md`): a Discord gateway, a Slack webhook
+//! receiver, Telegram and GitHub mention webhook receivers, the Linear and
+//! Twilio SMS webhook receivers, the Microsoft Teams webhook receiver, and
+//! the generic Chat SDK webhook receiver, all mapping platform events
 //! to [`looplib::channel::ChannelTurn`] and
 //! [`looplib::channel::ChannelDecision`] values a host [`SessionSink`]
 //! consumes.
@@ -22,6 +23,7 @@
 //! - **No session policy.** This crate holds no `corelib` dependency and
 //!   allocates no session root. Delivery is the host's `SessionSink`.
 pub mod address;
+pub mod chatsdk;
 pub mod gateway;
 pub mod github;
 pub mod http;
@@ -1363,6 +1365,191 @@ pub fn teams_send(
     if !response.ok() {
         return Err(format!(
             "teams send refused with status {}",
+            response.status
+        ));
+    }
+    Ok(())
+}
+
+/// The generic Chat SDK webhook adapter as the host holds it.
+pub struct ChatSdkChannel {
+    pub secret_env: String,
+    pub owner_id_env: String,
+    pub reply_url_env: String,
+    pub reply_token_env: String,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<chatsdk::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for ChatSdkChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChatSdkChannel")
+            .field("secret_env", &self.secret_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("reply_url_env", &self.reply_url_env)
+            .field("reply_token_env", &self.reply_token_env)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl ChatSdkChannel {
+    pub fn new() -> Self {
+        Self {
+            secret_env: "WISP_CHATSDK_SECRET".to_string(),
+            owner_id_env: "WISP_CHATSDK_OWNER_ID".to_string(),
+            reply_url_env: "WISP_CHATSDK_REPLY_URL".to_string(),
+            reply_token_env: "WISP_CHATSDK_REPLY_TOKEN".to_string(),
+            sink: None,
+            post: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+}
+
+impl Default for ChatSdkChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for ChatSdkChannel {
+    fn describe(&self) -> String {
+        "chatsdk".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for ChatSdkChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.secret_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unsigned requests",
+                self.secret_env
+            ));
+        };
+        let Some(owner) = env_value(&self.owner_id_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        };
+        let Some(reply_url) = env_value(&self.reply_url_env)? else {
+            return Err(format!(
+                "{} unset: outbound replies have no endpoint",
+                self.reply_url_env
+            ));
+        };
+        if !chatsdk::is_reply_url(&reply_url) {
+            return Err(format!(
+                "{} is not an absolute http:// or https:// URL",
+                self.reply_url_env
+            ));
+        }
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let receiver = chatsdk::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = chatsdk::ReceiverConfig {
+            owner_id: owner,
+            secret,
+            sink,
+            log: self.log.clone(),
+            now: None,
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "chatsdk webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let reply_url = std::env::var(&self.reply_url_env).unwrap_or_default();
+        if reply_url.is_empty() {
+            return Err(format!("{} unset", self.reply_url_env));
+        }
+        let token = std::env::var(&self.reply_token_env).ok();
+        chatsdk_send(post.as_ref(), &reply_url, token.as_deref(), reply)
+    }
+}
+
+/// The reply text bound, in bytes. Longer replies are clipped on a
+/// character boundary and marked with the host's marker.
+const CHATSDK_TEXT_BYTES: usize = 8192;
+
+fn bound_chatsdk_text(text: &str) -> String {
+    if text.len() <= CHATSDK_TEXT_BYTES {
+        return text.to_string();
+    }
+    let marker = "\n…[truncated]";
+    let limit = CHATSDK_TEXT_BYTES.saturating_sub(marker.len());
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}", &text[..end], marker)
+}
+
+/// Posts one reply to the configured Chat SDK reply URL.
+///
+/// The body is `{"conversation":"<route>","text":"<bounded text>"}`; an
+/// optional bearer token goes in `Authorization` and is scrubbed from any
+/// transport error string returned here.
+pub fn chatsdk_send(
+    post: &dyn http::HttpTransport,
+    reply_url: &str,
+    token: Option<&str>,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let conversation = chatsdk::parse_reply_route(&reply.route)
+        .ok_or_else(|| format!("route {:?} names no Chat SDK conversation", reply.route))?;
+    let token = token.filter(|value| !value.is_empty());
+    let mut headers = Vec::new();
+    if let Some(token) = token {
+        headers.push(http::Header::new(
+            "Authorization",
+            format!("Bearer {token}"),
+        ));
+    }
+    let body = serde_json::json!({
+        "conversation": conversation,
+        "text": bound_chatsdk_text(&reply.text),
+    });
+    let response = post.post_json(reply_url, &headers, &body.to_string()).map_err(|error| {
+        let scrubbed = match token {
+            Some(token) => redact_token(&error, token),
+            None => error,
+        };
+        format!("chatsdk send failed: {scrubbed}")
+    })?;
+    if !response.ok() {
+        return Err(format!(
+            "chatsdk send refused with status {}",
             response.status
         ));
     }

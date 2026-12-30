@@ -17,6 +17,7 @@ pub enum Adapter {
     Linear,
     Twilio,
     Teams,
+    ChatSdk,
 }
 
 impl Adapter {
@@ -29,6 +30,7 @@ impl Adapter {
             Self::Linear => "linear",
             Self::Twilio => "twilio",
             Self::Teams => "teams",
+            Self::ChatSdk => "chatsdk",
         }
     }
 }
@@ -330,6 +332,8 @@ mod tests {
             (Adapter::Github, "github"),
             (Adapter::Linear, "linear"),
             (Adapter::Twilio, "twilio"),
+            (Adapter::Teams, "teams"),
+            (Adapter::ChatSdk, "chatsdk"),
         ] {
             let key = ConversationKey::new(adapter, Scope::Channel, "same").expect("key");
             assert_eq!(key.key(), format!("{name}:channel:same"));

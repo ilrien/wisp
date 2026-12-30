@@ -374,10 +374,8 @@ fn event_parts(payload: &serde_json::Value, config: &ReceiverConfig) -> Option<P
     let (text, receipt) = if chat {
         let message = inner.get("data")?;
         let to = message.get("to").and_then(|value| value.as_str());
-        if let Some(to) = to {
-            if to != "everyone" {
-                return None;
-            }
+        if to.is_some_and(|to| to != "everyone") {
+            return None;
         }
         let text = message.get("text").and_then(|value| value.as_str())?;
         let timestamp = inner.get("timestamp");

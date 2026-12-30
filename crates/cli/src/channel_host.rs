@@ -270,6 +270,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
             | "teams"
             | "chatsdk"
             | "imessage"
+            | "board"
     ) {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
@@ -309,7 +310,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
             }
             Ok(format!("{channel}:{marker}"))
         }
-        "thread" if adapter == "discord" => {
+        "thread" if matches!(adapter, "discord" | "board") => {
             if !valid_id(id) || id.contains(':') {
                 return Err(format!("conversation {conversation:?} has an unusable id"));
             }
@@ -1135,6 +1136,10 @@ mod tests {
                     .expect("key"),
                 "chat-group-1",
             ),
+            (
+                ConversationKey::new(Adapter::Board, Scope::Thread, "msg-root-1").expect("key"),
+                "msg-root-1",
+            ),
         ];
         for (key, route) in cases {
             assert_eq!(
@@ -1162,6 +1167,9 @@ mod tests {
             "chatsdk:channel:",
             "imessage:channel:a:b",
             "imessage:channel:",
+            "board:thread:",
+            "board:thread:a:b",
+            "board:channel:msg-root-1",
             "bogus:dm:C1",
             "slack:channel:C 1",
         ] {
@@ -1342,6 +1350,35 @@ mod tests {
         );
         assert_eq!(reply.session_id, key.session_id());
         assert_eq!(reply.text, "CHATSDK");
+        assert!(f.scratch.path().join(&turn.session_id).is_dir());
+    }
+
+    #[test]
+    fn board_turns_start_sessions_and_queue_their_routes() {
+        let f = fixture("v6-board");
+        let root = "msg-root-1";
+        let key = ConversationKey::new(Adapter::Board, Scope::Thread, root).expect("key");
+        let turn = ChannelTurn {
+            conversation: format!("board:thread:{root}"),
+            session_id: key.session_id().to_string(),
+            receipt: "board:msg-reply-1".to_string(),
+            prompt: "board prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&turn).expect("board starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(0).release(TurnOutcome {
+            reply: Some("BOARD".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("board reply queued");
+        assert_eq!(reply.route, root);
+        assert_eq!(reply.conversation, format!("board:thread:{root}"));
+        assert_eq!(reply.session_id, key.session_id());
+        assert_eq!(reply.text, "BOARD");
         assert!(f.scratch.path().join(&turn.session_id).is_dir());
     }
 

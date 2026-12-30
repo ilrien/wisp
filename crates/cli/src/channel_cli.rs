@@ -11,8 +11,8 @@
 use crate::channel_host::{ChannelHost, ExecRunner, LogFn, TurnRunner};
 use crate::channel_http::RealHttpTransport;
 use channels::{
-    ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel, SlackChannel,
-    TeamsChannel, TelegramChannel, TwilioChannel,
+    BoardChannel, ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel,
+    SlackChannel, TeamsChannel, TelegramChannel, TwilioChannel,
 };
 use looplib::channel::{Channel, ChannelReply, SessionSink};
 use std::io::Write;
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const USAGE: &str = "usage: wisp channels list";
-pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServeAdapter {
@@ -36,6 +36,7 @@ pub(crate) enum ServeAdapter {
     Teams,
     ChatSdk,
     Imessage,
+    Board,
 }
 
 impl ServeAdapter {
@@ -50,6 +51,7 @@ impl ServeAdapter {
             "teams" => Some(Self::Teams),
             "chatsdk" => Some(Self::ChatSdk),
             "imessage" => Some(Self::Imessage),
+            "board" => Some(Self::Board),
             _ => None,
         }
     }
@@ -65,6 +67,7 @@ impl ServeAdapter {
             Self::Teams => "teams",
             Self::ChatSdk => "chatsdk",
             Self::Imessage => "imessage",
+            Self::Board => "board",
         }
     }
 
@@ -111,6 +114,11 @@ impl ServeAdapter {
                 "WISP_IMESSAGE_OWNER_HANDLE",
                 "WISP_IMESSAGE_WEBHOOK_SECRET",
                 "WISP_IMESSAGE_API_KEY",
+            ],
+            Self::Board => &[
+                "WISP_BOARD_OWNER_ID",
+                "WISP_BOARD_SECRET",
+                "WISP_BOARD_TOKEN",
             ],
         }
     }
@@ -169,7 +177,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
     };
     let Some(adapter) = ServeAdapter::parse(first) else {
         return Err(format!(
-            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, teams, chatsdk, or imessage; {SERVE_USAGE}"
+            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, teams, chatsdk, imessage, or board; {SERVE_USAGE}"
         ));
     };
     let mut dir: Option<PathBuf> = None;
@@ -205,7 +213,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
             "--port" => {
                 if adapter == ServeAdapter::Discord {
                     return Err(format!(
-                        "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, and imessage; {SERVE_USAGE}"
+                        "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, imessage, and board; {SERVE_USAGE}"
                     ));
                 }
                 index += 1;
@@ -401,6 +409,18 @@ fn serve(plan: ServePlan) -> Result<(), String> {
             bound_port = Some(slot);
             Box::new(imessage)
         }
+        ServeAdapter::Board => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut board = BoardChannel::new();
+            board.port = port;
+            board.sink = Some(Arc::clone(&sink));
+            board.post = Some(Arc::clone(&post));
+            board.api_base = api_base;
+            board.log = Some(Arc::clone(&log));
+            board.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(board)
+        }
     };
     adapter
         .start(stop.shared())
@@ -416,7 +436,8 @@ fn serve(plan: ServePlan) -> Result<(), String> {
         | ServeAdapter::Twilio
         | ServeAdapter::Teams
         | ServeAdapter::ChatSdk
-        | ServeAdapter::Imessage => {
+        | ServeAdapter::Imessage
+        | ServeAdapter::Board => {
             let Some(slot) = bound_port else {
                 return Err(format!("{} receiver bound no port", kind.word()));
             };
@@ -460,6 +481,9 @@ fn serve(plan: ServePlan) -> Result<(), String> {
                     println!(
                         "iMessage receiver listening at http://127.0.0.1:{actual}/imessage/webhook"
                     );
+                }
+                ServeAdapter::Board => {
+                    println!("Board receiver listening at http://127.0.0.1:{actual}/board/webhook");
                 }
                 ServeAdapter::Discord => {}
             }
@@ -509,6 +533,7 @@ fn adapters() -> Vec<AdapterLine> {
     let teams = TeamsChannel::new();
     let chatsdk = ChatSdkChannel::new();
     let imessage = ImessageChannel::new();
+    let board = BoardChannel::new();
     vec![
         AdapterLine {
             name: "discord",
@@ -597,6 +622,16 @@ fn adapters() -> Vec<AdapterLine> {
                 ("owner_handle", imessage.owner_handle_env),
                 ("api_key", imessage.api_key_env),
                 ("api_base", imessage.api_base_env),
+            ],
+        },
+        AdapterLine {
+            name: "board",
+            describe: Channel::describe(&board),
+            vars: vec![
+                ("secret", board.secret_env),
+                ("owner", board.owner_id_env),
+                ("token", board.token_env),
+                ("api_base", board.api_base_env),
             ],
         },
     ]

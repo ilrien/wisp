@@ -173,6 +173,7 @@ dependencies = [
  "looplib",
  "mcps",
  "memory",
+ "observe",
  "pluginapi",
  "provider",
  "providerhost",

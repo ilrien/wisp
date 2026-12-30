@@ -33,6 +33,8 @@ looplib = { path = "../looplib" }
 # built-in file provider, receipts. Renamed so it never collides with the
 # legacy `mod memory` fact store.
 memlib = { package = "memory", path = "../memory" }
+# Opt-in OTel trace export (`docs/design/otel-instrumentation-v0.md`).
+observe = { path = "../observe" }
 # The fullscreen terminal surface: the renderer, the frame buffer and
 # the terminal's own event source. The plain line surface names none
 # of them - it is the contract for pipes and scripts, and it writes

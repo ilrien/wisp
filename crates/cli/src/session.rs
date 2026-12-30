@@ -48057,10 +48057,15 @@ pub(crate) mod tests {
             ],
         );
         type_line(&mut chat, "!echo hi");
-        let banner = banner_text(&chat);
+        let reasons: Vec<String> = chat
+            .calls
+            .borrow()
+            .iter()
+            .map(|call| call.reason.clone())
+            .collect();
         assert!(
-            banner.contains("cancelled"),
-            "the cancel is visible: {banner}"
+            reasons.iter().any(|reason| reason.contains("cancelled")),
+            "the cancel is reported: {reasons:?}"
         );
         chat.shutdown_docker_sandbox();
         let calls = scripted.calls();

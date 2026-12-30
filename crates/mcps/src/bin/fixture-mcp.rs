@@ -11,6 +11,30 @@ use std::io::{BufRead, BufReader, Write};
 use std::time::Duration;
 
 const VERSION: &str = "2025-03-26";
+/// SEP-2640 fixture skill: exact bytes served over resources/read.
+const SKILL_DOC: &str =
+    "---\nname: demo\ndescription: Demo MCP skill\n---\n\nFollow the checklist.\n";
+const SKILL_DOC_SHA256: &str = "a68ef712b068f9fab8717114b40e4fa2b80f272c0768523da0b4aa4fa36a8c30";
+const SKILL_DOC_JSON: &str =
+    "---\\nname: demo\\ndescription: Demo MCP skill\\n---\\n\\nFollow the checklist.\\n";
+const SKILL_DOC_TAMPERED_JSON: &str =
+    "---\\nname: demo\\ndescription: Demo MCP skill\\n---\\n\\nFollow the checklost.\\n";
+const CHECKLIST: &str = "# Checklist\n\nCheck the demo.\n";
+const CHECKLIST_SHA256: &str = "1337d238733200374ec1e6919f19526e8086054e4f3dd8b64b3ad7844287050a";
+const CHECKLIST_JSON: &str = "# Checklist\\n\\nCheck the demo.\\n";
+
+fn skill_entry(uri: &str) -> String {
+    let manifest = "{\"uri\":\"skill://demo/SKILL.md\",\"frontmatter\":{\"name\":\"demo\",\"description\":\"Demo MCP skill\"},\"resources\":[{\"uri\":\"skill://demo/SKILL.md\",\"digest\":\"sha256:DOCDIGEST\",\"size\":DOCSIZE},{\"uri\":\"skill://demo/references/checklist.md\",\"digest\":\"sha256:REFDIGEST\",\"size\":REFSIZE}]}"
+        .replace("DOCDIGEST", SKILL_DOC_SHA256)
+        .replace("DOCSIZE", &SKILL_DOC.len().to_string())
+        .replace("REFDIGEST", CHECKLIST_SHA256)
+        .replace("REFSIZE", &CHECKLIST.len().to_string());
+    if uri == "skill://demo/SKILL.md" {
+        manifest
+    } else {
+        "null".to_string()
+    }
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -107,6 +131,8 @@ fn main() {
             // `no-caps` negotiates cleanly and then offers nothing.
             let capabilities = if mode == "no-caps" {
                 "{}"
+            } else if mode == "skills" || mode == "skills-tampered" {
+                "{\"tools\":{},\"resources\":{},\"extensions\":{\"io.modelcontextprotocol/skills\":{}}}"
             } else {
                 "{\"tools\":{},\"resources\":{},\"prompts\":{}}"
             };
@@ -138,9 +164,30 @@ fn main() {
         } else if trimmed.contains("\"method\":\"resources/list\"") {
             "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":{\"resources\":[{\"uri\":\"mcp://fixture/note\",\"name\":\"note\"}]}}"
                 .replace("ID", &id)
+        } else if trimmed.contains("\"method\":\"skills/list\"") {
+            let entry = skill_entry("skill://demo/SKILL.md");
+            format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"skills\":[{entry}]}}}}")
+        } else if trimmed.contains("\"method\":\"skills/get\"") {
+            let uri = capture_arg(trimmed, "uri").unwrap_or_default();
+            let entry = skill_entry(&uri);
+            format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"skill\":{entry}}}}}")
         } else if trimmed.contains("\"method\":\"resources/read\"") {
-            "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":{\"contents\":[{\"type\":\"text\",\"text\":\"resource-body\"}],\"content\":[{\"type\":\"text\",\"text\":\"resource-body\"}]}}"
-                .replace("ID", &id)
+            if mode == "skills" || mode == "skills-tampered" {
+                let uri = capture_arg(trimmed, "uri").unwrap_or_default();
+                let text = if uri.ends_with("references/checklist.md") {
+                    CHECKLIST_JSON
+                } else if mode == "skills-tampered" {
+                    SKILL_DOC_TAMPERED_JSON
+                } else {
+                    SKILL_DOC_JSON
+                };
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"contents\":[{{\"uri\":\"{uri}\",\"mimeType\":\"text/markdown\",\"text\":\"{text}\"}}]}}}}"
+                )
+            } else {
+                "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":{\"contents\":[{\"type\":\"text\",\"text\":\"resource-body\"}],\"content\":[{\"type\":\"text\",\"text\":\"resource-body\"}]}}"
+                    .replace("ID", &id)
+            }
         } else if trimmed.contains("\"method\":\"prompts/list\"") {
             "{\"jsonrpc\":\"2.0\",\"id\":ID,\"result\":{\"prompts\":[{\"name\":\"greet\",\"description\":\"greeter\"}]}}"
                 .replace("ID", &id)

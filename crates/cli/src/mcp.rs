@@ -91,8 +91,8 @@ pub fn probe(
         .negotiate()
         .map_err(|error| format!("handshake with {server}: {error}"))?;
     let mut out = format!(
-        "mcp: {server} negotiated (tools={} resources={} prompts={})",
-        caps.tools as u8, caps.resources as u8, caps.prompts as u8
+        "mcp: {server} negotiated (tools={} resources={} prompts={} skills={})",
+        caps.tools as u8, caps.resources as u8, caps.prompts as u8, caps.skills as u8
     );
     let mut listed_tools: Vec<mcps::McpTool> = Vec::new();
     if caps.tools {
@@ -126,6 +126,14 @@ pub fn probe(
                 "\nprompt {} — {}",
                 prompt.name, prompt.description
             ));
+        }
+    }
+    if caps.skills {
+        let skills = client
+            .list_skills()
+            .map_err(|error| format!("skills/list on {server}: {error}"))?;
+        for skill in &skills {
+            out.push_str(&format!("\nskill {} — {}", skill.uri, skill.description));
         }
     }
     if let Some((name, params)) = call {

@@ -31,6 +31,29 @@ fn mcp_probe_negotiates_and_lists_the_fixture() {
     assert!(stdout.contains("mcp/fixture-mcp/echo"), "{stdout}");
 }
 
+/// SEP-2640 discovery: a server declaring the skills extension shows
+/// its skills in the probe report; listing fetches metadata only.
+#[test]
+fn mcp_probe_lists_skills_from_a_skills_server() {
+    let output = Command::new(wisp())
+        .args(["mcp", "probe", "--"])
+        .arg(fixture_mcp())
+        .arg("skills")
+        .output()
+        .expect("wisp runs");
+    let stdout = String::from_utf8(output.stdout).expect("probe output is text");
+    assert!(
+        output.status.success(),
+        "probe succeeds against a skills fixture: {stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("skills=1"), "{stdout}");
+    assert!(
+        stdout.contains("skill skill://demo/SKILL.md — Demo MCP skill"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn mcp_probe_call_invokes_one_tool() {
     let output = Command::new(wisp())

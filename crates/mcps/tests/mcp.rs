@@ -78,6 +78,7 @@ fn stdio_negotiate_lists_maps() {
             tools: true,
             resources: true,
             prompts: true,
+            skills: false,
         }
     );
     let tools = client.list_tools().expect("tools/list");
@@ -242,6 +243,82 @@ fn stdio_rejects_wrong_version() {
         }
         other => panic!("expected Negotiate, got {other}"),
     }
+}
+
+/// SEP-2640: a server declaring the skills extension alongside
+/// `resources` exposes its catalog; listing returns metadata only,
+/// `skills/get` answers by URI, and a verified read checks the
+/// manifest size and SHA-256 before returning bytes.
+#[test]
+fn stdio_skills_extension_lists_gets_and_verifies_files() {
+    let mut client = spawn_fixture("skills", None);
+    let caps = client.negotiate().expect("handshake");
+    assert!(caps.skills, "skills extension detected: {caps:?}");
+    assert!(!caps.tools, "skills mode offers no tools");
+    let skills = client.list_skills().expect("skills/list");
+    assert_eq!(skills.len(), 1, "{skills:?}");
+    assert_eq!(skills[0].uri, "skill://demo/SKILL.md");
+    assert_eq!(skills[0].name, "demo");
+    assert_eq!(skills[0].description, "Demo MCP skill");
+    assert_eq!(skills[0].files.as_ref().map(Vec::len), Some(2));
+
+    let fetched = client
+        .get_skill("skill://demo/SKILL.md")
+        .expect("skills/get");
+    assert_eq!(fetched, skills[0]);
+
+    let bytes = client
+        .read_skill_file(&fetched, "skill://demo/SKILL.md")
+        .expect("verified skill read");
+    assert!(
+        String::from_utf8_lossy(&bytes).starts_with("---\nname: demo"),
+        "{:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let checklist = client
+        .read_skill_file(&fetched, "skill://demo/references/checklist.md")
+        .expect("verified supporting read");
+    assert_eq!(checklist, b"# Checklist\n\nCheck the demo.\n");
+
+    // A URI outside the manifest never reaches the server.
+    let refused = client
+        .read_skill_file(&fetched, "skill://demo/secret.txt")
+        .unwrap_err();
+    assert!(matches!(refused, McpError::Protocol(_)), "{refused}");
+    client.shutdown();
+}
+
+/// A tampered file whose length matches the manifest is refused by the
+/// SHA-256 check, and nothing is returned to the host.
+#[test]
+fn stdio_skills_digest_mismatch_is_refused() {
+    let mut client = spawn_fixture("skills-tampered", None);
+    let caps = client.negotiate().expect("handshake");
+    assert!(caps.skills);
+    let skills = client.list_skills().expect("skills/list");
+    let error = client
+        .read_skill_file(&skills[0], "skill://demo/SKILL.md")
+        .unwrap_err();
+    match error {
+        McpError::Protocol(detail) => {
+            assert!(detail.contains("sha256 mismatch"), "{detail}");
+        }
+        other => panic!("expected Protocol, got {other}"),
+    }
+    client.shutdown();
+}
+
+/// A server without the skills extension fails client-side as
+/// `Protocol` before any request is sent.
+#[test]
+fn stdio_skills_unoffered_is_protocol_without_io() {
+    let receipt = temp_receipt("no-skills");
+    let mut client = spawn_fixture("good", Some(&receipt));
+    assert!(!client.negotiate().expect("handshake").skills);
+    let error = client.list_skills().unwrap_err();
+    assert!(matches!(error, McpError::Protocol(_)), "{error}");
+    assert!(receipt_lines(&receipt).is_empty());
+    client.shutdown();
 }
 
 #[test]

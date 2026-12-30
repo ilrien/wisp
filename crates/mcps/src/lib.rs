@@ -16,6 +16,7 @@
 
 mod http;
 pub mod openapi;
+mod sha256;
 mod stdio;
 
 use pluginapi::approval::{
@@ -125,12 +126,42 @@ pub struct McpPrompt {
     pub description: String,
 }
 
+/// MCP Skills extension identifier (SEP-2640, `io.modelcontextprotocol/skills`).
+pub const SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
+/// Largest number of `skills/list` pages one client call follows.
+pub const MAX_SKILL_LIST_PAGES: usize = 16;
+/// Largest number of skills accepted from one server listing.
+pub const MAX_SKILLS_PER_SERVER: usize = 256;
+
+/// One file in a skill's SEP-2640 manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpSkillFile {
+    pub uri: String,
+    pub digest: String,
+    pub size: u64,
+}
+
+/// One skill entry from `skills/list` or `skills/get`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpSkill {
+    /// Resource URI of the skill's `SKILL.md`.
+    pub uri: String,
+    /// `name` from the verbatim SKILL.md frontmatter.
+    pub name: String,
+    /// `description` from the verbatim SKILL.md frontmatter.
+    pub description: String,
+    /// File manifest, or `None` when the server reported `"dynamic"`.
+    pub files: Option<Vec<McpSkillFile>>,
+}
+
 /// Which families the server offers (from its `capabilities`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ServerCaps {
     pub tools: bool,
     pub resources: bool,
     pub prompts: bool,
+    /// SEP-2640 Skills extension: declared alongside `resources`.
+    pub skills: bool,
 }
 
 /// Mapped name for one server tool inside Wisp's tool namespace.
@@ -407,10 +438,16 @@ impl McpClient {
                 .and_then(|c| c.get(family))
                 .is_some_and(|v| !matches!(v, JVal::Null | JVal::Bool(false)))
         };
+        let resources = offered("resources");
+        let skills_extension = server_caps
+            .and_then(|c| c.get("extensions"))
+            .and_then(|extensions| extensions.get(SKILLS_EXTENSION))
+            .is_some_and(|v| !matches!(v, JVal::Null | JVal::Bool(false)));
         self.caps = ServerCaps {
             tools: offered("tools"),
-            resources: offered("resources"),
+            resources,
             prompts: offered("prompts"),
+            skills: resources && skills_extension,
         };
         // Initialized notification: best effort, but a child
         // that dies on it fails the handshake (never report a
@@ -587,6 +624,108 @@ impl McpClient {
         extract_content(&reply, self.transport())
     }
 
+    /// List the server's Agent Skills entries (SEP-2640 `skills/list`).
+    ///
+    /// Requires the server to declare both `resources` and the
+    /// `io.modelcontextprotocol/skills` extension. Follows `nextCursor`
+    /// pages up to [`MAX_SKILL_LIST_PAGES`] and keeps at most
+    /// [`MAX_SKILLS_PER_SERVER`] valid entries. Nothing is fetched:
+    /// listing returns metadata only, never `resources/read`.
+    pub fn list_skills(&mut self) -> Result<Vec<McpSkill>, McpError> {
+        self.require("skills/list", "skills extension", self.caps.skills)?;
+        let deadline = self.config.op_deadline;
+        let mut skills = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_SKILL_LIST_PAGES {
+            let params = match &cursor {
+                Some(value) => format!("{{\"cursor\":{}}}", esc(value)),
+                None => "{}".to_string(),
+            };
+            let reply = self.round_trip("skills/list", &params, deadline)?;
+            if let Some(JVal::Arr(items)) = reply.get("skills") {
+                for item in items {
+                    if skills.len() >= MAX_SKILLS_PER_SERVER {
+                        break;
+                    }
+                    if let Some(skill) = parse_skill_entry(item) {
+                        skills.push(skill);
+                    }
+                }
+            }
+            match reply.get("nextCursor").and_then(JVal::as_str) {
+                Some(next) if !next.is_empty() => cursor = Some(next.to_string()),
+                _ => return Ok(skills),
+            }
+        }
+        Err(McpError::Protocol(format!(
+            "{} skills/list: more than {MAX_SKILL_LIST_PAGES} pages",
+            self.transport()
+        )))
+    }
+
+    /// Fetch one skill entry by URI (SEP-2640 `skills/get`), including a
+    /// skill that did not appear in any listing.
+    pub fn get_skill(&mut self, uri: &str) -> Result<McpSkill, McpError> {
+        self.require("skills/get", "skills extension", self.caps.skills)?;
+        let params = format!("{{\"uri\":{}}}", esc(uri));
+        let deadline = self.config.op_deadline;
+        let reply = self.round_trip("skills/get", &params, deadline)?;
+        reply
+            .get("skill")
+            .and_then(parse_skill_entry)
+            .ok_or_else(|| {
+                McpError::Protocol(format!(
+                    "{} skills/get: malformed or missing skill entry for {uri:?}",
+                    self.transport()
+                ))
+            })
+    }
+
+    /// Read one skill file and verify it against the skill's manifest.
+    ///
+    /// A URI absent from the manifest is refused before any request; a
+    /// dynamic-manifest skill (no digests) is refused in v0. The reply's
+    /// raw byte size and SHA-256 digest must match the entry or the
+    /// content is refused.
+    pub fn read_skill_file(&mut self, skill: &McpSkill, uri: &str) -> Result<Vec<u8>, McpError> {
+        self.require("skills/read", "skills extension", self.caps.skills)?;
+        let transport = self.transport();
+        let Some(files) = skill.files.as_ref() else {
+            return Err(McpError::Protocol(format!(
+                "{transport} skills/read: {uri:?} belongs to a dynamic skill with no verifiable manifest"
+            )));
+        };
+        let Some(entry) = files.iter().find(|file| file.uri == uri) else {
+            return Err(McpError::Protocol(format!(
+                "{transport} skills/read: {uri:?} is not in the manifest for {:?}",
+                skill.uri
+            )));
+        };
+        let params = format!("{{\"uri\":{}}}", esc(uri));
+        let deadline = self.config.op_deadline;
+        let reply = self.round_trip("resources/read", &params, deadline)?;
+        let bytes = extract_resource_text(&reply, uri, transport)?;
+        let Some(expected) = entry.digest.strip_prefix("sha256:") else {
+            return Err(McpError::Protocol(format!(
+                "{transport} skills/read: {uri:?} manifest digest is not sha256:<hex>"
+            )));
+        };
+        if bytes.len() as u64 != entry.size {
+            return Err(McpError::Protocol(format!(
+                "{transport} skills/read: {uri:?} size {} does not match manifest {}",
+                bytes.len(),
+                entry.size
+            )));
+        }
+        let actual = sha256::sha256_hex(&bytes);
+        if actual != expected.to_ascii_lowercase() {
+            return Err(McpError::Protocol(format!(
+                "{transport} skills/read: {uri:?} sha256 mismatch (manifest {expected}, content {actual})"
+            )));
+        }
+        Ok(bytes)
+    }
+
     /// Get one prompt rendered with arguments.
     pub fn get_prompt(&mut self, name: &str, args_json: &str) -> Result<Vec<u8>, McpError> {
         self.require("prompts/get", "prompts", self.caps.prompts)?;
@@ -652,6 +791,84 @@ impl McpClient {
             Conn::Http(conn) => conn.shutdown(),
         }
     }
+}
+
+/// Parse one SEP-2640 skill entry: `uri`, verbatim frontmatter
+/// `name`/`description`, and its complete file manifest (or
+/// `"dynamic"`). An entry missing any required field is skipped.
+fn parse_skill_entry(value: &JVal) -> Option<McpSkill> {
+    let uri = value.get("uri").and_then(JVal::as_str)?;
+    if uri.is_empty() {
+        return None;
+    }
+    let frontmatter = value.get("frontmatter")?;
+    let name = frontmatter.get("name").and_then(JVal::as_str).unwrap_or("");
+    let description = frontmatter
+        .get("description")
+        .and_then(JVal::as_str)
+        .unwrap_or("");
+    if name.is_empty() || description.is_empty() {
+        return None;
+    }
+    let files = match value.get("resources") {
+        Some(JVal::Str(kind)) if kind == "dynamic" => None,
+        Some(JVal::Arr(items)) => {
+            let mut files = Vec::new();
+            for item in items {
+                let file_uri = item.get("uri").and_then(JVal::as_str)?;
+                let digest = item.get("digest").and_then(JVal::as_str)?;
+                let size = item.get("size").and_then(JVal::as_u64)?;
+                files.push(McpSkillFile {
+                    uri: file_uri.to_string(),
+                    digest: digest.to_string(),
+                    size,
+                });
+            }
+            if !files.iter().any(|file| file.uri == uri) {
+                return None;
+            }
+            Some(files)
+        }
+        _ => return None,
+    };
+    Some(McpSkill {
+        uri: uri.to_string(),
+        name: name.to_string(),
+        description: description.to_string(),
+        files,
+    })
+}
+
+/// Extract the text of one resource from a `resources/read` reply's
+/// `contents` array. Non-text resources are refused rather than guessed.
+fn extract_resource_text(reply: &JVal, uri: &str, transport: &str) -> Result<Vec<u8>, McpError> {
+    let Some(JVal::Arr(contents)) = reply.get("contents") else {
+        return Err(McpError::Protocol(format!(
+            "{transport} resources/read: reply has no contents"
+        )));
+    };
+    for item in contents {
+        let item_uri = item.get("uri").and_then(JVal::as_str).unwrap_or("");
+        if !item_uri.is_empty() && item_uri != uri {
+            continue;
+        }
+        if let Some(text) = item.get("text").and_then(JVal::as_str) {
+            let bytes = text.as_bytes().to_vec();
+            if bytes.len() > MAX_RESULT_BYTES {
+                return Err(McpError::Protocol(format!(
+                    "{transport} resources/read: result is {} bytes, limit is {MAX_RESULT_BYTES}",
+                    bytes.len()
+                )));
+            }
+            return Ok(bytes);
+        }
+        return Err(McpError::Protocol(format!(
+            "{transport} resources/read: resource {uri:?} is not text"
+        )));
+    }
+    Err(McpError::Protocol(format!(
+        "{transport} resources/read: reply does not contain {uri:?}"
+    )))
 }
 
 /// Extract MCP `content` blocks as bytes: text concatenated, a

@@ -1344,14 +1344,22 @@ fn parse_document(
     Ok(ParsedDocument { fields, body })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldStyle {
+    Scalar,
+    Block,
+    Folded,
+    Literal,
+}
+
 fn parse_fields(path: &Path, frontmatter: &str) -> Result<BTreeMap<String, String>, SkillError> {
     let mut fields = BTreeMap::new();
-    let mut current: Option<(String, String, bool)> = None;
+    let mut current: Option<(String, String, FieldStyle)> = None;
     for line in frontmatter.lines() {
         let trimmed = line.trim();
-        if line.trim().is_empty() {
-            if let Some((_, value, is_block)) = current.as_mut() {
-                if *is_block {
+        if trimmed.is_empty() {
+            if let Some((_, value, style)) = current.as_mut() {
+                if matches!(style, FieldStyle::Block | FieldStyle::Literal) {
                     value.push('\n');
                 }
             }
@@ -1384,24 +1392,40 @@ fn parse_fields(path: &Path, frontmatter: &str) -> Result<BTreeMap<String, Strin
                 });
             }
             let raw = value.trim();
-            current = Some((key, unquote(raw, path)?, raw.is_empty()));
+            let (initial, style) = match raw {
+                "" => (String::new(), FieldStyle::Block),
+                "|" | "|-" | "|+" => (String::new(), FieldStyle::Literal),
+                ">" | ">-" | ">+" => (String::new(), FieldStyle::Folded),
+                _ => (unquote(raw, path)?, FieldStyle::Scalar),
+            };
+            current = Some((key, initial, style));
         } else {
-            let Some((_, value, is_block)) = current.as_mut() else {
+            let Some((_, value, style)) = current.as_mut() else {
                 return Err(SkillError::InvalidFrontmatter {
                     path: path.to_path_buf(),
                     reason: "indented value has no field".to_string(),
                 });
             };
-            if !*is_block {
-                return Err(SkillError::InvalidFrontmatter {
-                    path: path.to_path_buf(),
-                    reason: "scalar field cannot contain indented lines".to_string(),
-                });
+            match style {
+                FieldStyle::Scalar => {
+                    return Err(SkillError::InvalidFrontmatter {
+                        path: path.to_path_buf(),
+                        reason: "scalar field cannot contain indented lines".to_string(),
+                    });
+                }
+                FieldStyle::Folded => {
+                    if !value.is_empty() {
+                        value.push(' ');
+                    }
+                    value.push_str(trimmed);
+                }
+                FieldStyle::Block | FieldStyle::Literal => {
+                    if !value.is_empty() {
+                        value.push('\n');
+                    }
+                    value.push_str(trimmed);
+                }
             }
-            if !value.is_empty() {
-                value.push('\n');
-            }
-            value.push_str(trimmed);
         }
     }
     if let Some((key, value, _)) = current.take() {
@@ -1598,7 +1622,7 @@ fn parse_capability_list(path: &Path, raw: Option<&String>) -> Result<Vec<String
         line.trim()
             .strip_prefix("- ")
             .unwrap_or(line.trim())
-            .split(',')
+            .split(|c: char| c == ',' || c.is_whitespace())
     }) {
         let value = value.trim().to_string();
         if value.is_empty() {

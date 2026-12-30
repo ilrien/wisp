@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use channels::http::{Header, HttpTransport};
 use channels::{
-    ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel, SlackChannel,
-    TeamsChannel, TelegramChannel, TwilioChannel,
+    BoardChannel, ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel,
+    SlackChannel, TeamsChannel, TelegramChannel, TwilioChannel,
 };
 use common::{EnvGuard, RecordingTransport};
 use looplib::channel::{Channel, ChannelReply};
@@ -168,6 +168,26 @@ fn imessage(
         webhook_secret_env: "WISP_TEST_UNSET_IMESSAGE_SECRET".to_string(),
         owner_handle_env: "WISP_TEST_UNSET_IMESSAGE_OWNER".to_string(),
         api_key_env: api_key_env.to_string(),
+        api_base_env: api_base_env.to_string(),
+        api_base: api_base.map(|base| base.to_string()),
+        sink: None,
+        post: Some(post),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn board(
+    token_env: &str,
+    api_base_env: &str,
+    post: Arc<dyn HttpTransport>,
+    api_base: Option<&str>,
+) -> BoardChannel {
+    BoardChannel {
+        secret_env: "WISP_TEST_UNSET_BOARD_SECRET".to_string(),
+        owner_id_env: "WISP_TEST_UNSET_BOARD_OWNER".to_string(),
+        token_env: token_env.to_string(),
         api_base_env: api_base_env.to_string(),
         api_base: api_base.map(|base| base.to_string()),
         sink: None,
@@ -1237,6 +1257,170 @@ fn imessage_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
 }
 
 #[test]
+fn a_board_reply_posts_the_message_json_to_the_messages_route() {
+    let _token = EnvGuard::set("WISP_TEST_BOARD_SEND_TOKEN", "board-token-value");
+    let _base = EnvGuard::set(
+        "WISP_TEST_BOARD_SEND_BASE",
+        "https://api.vercel.test/v1/messageboard",
+    );
+    let post = RecordingTransport::answering(201, r#"{"message":{"id":"msg-reply"}}"#);
+    let mut channel = board(
+        "WISP_TEST_BOARD_SEND_TOKEN",
+        "WISP_TEST_BOARD_SEND_BASE",
+        post.clone(),
+        None,
+    );
+    channel
+        .deliver(&reply("msg_0123456789", "hello board"))
+        .expect("201 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0].url,
+        "https://api.vercel.test/v1/messageboard/messages"
+    );
+    assert_eq!(sent[0].content_type, "application/json");
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|header| header.name == "Authorization"
+                && header.value == "Bearer board-token-value"),
+        "{:?}",
+        sent[0].headers
+    );
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json reply body");
+    assert_eq!(body["re"], "msg_0123456789");
+    assert_eq!(body["text"], "hello board");
+
+    let long = "x".repeat(9000);
+    channel
+        .deliver(&reply("msg_0123456789", &long))
+        .expect("a long reply is clipped");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 2);
+    let body: serde_json::Value = serde_json::from_str(&sent[1].body).expect("json reply body");
+    let text = body["text"].as_str().expect("text");
+    assert_eq!(text.len(), 8192);
+    assert!(text.ends_with("\n…[truncated]"), "{text:?}");
+
+    let _override_token = EnvGuard::set("WISP_TEST_BOARD_IMPL_TOKEN", "board-token-value");
+    let override_post = RecordingTransport::answering(201, "{}");
+    let mut override_channel = board(
+        "WISP_TEST_BOARD_IMPL_TOKEN",
+        "WISP_TEST_UNSET_BOARD_BASE",
+        override_post.clone(),
+        Some("http://127.0.0.1:9999/api/board"),
+    );
+    override_channel
+        .deliver(&reply("msg-2", "override"))
+        .expect("an explicit api base overrides the env and default");
+    let sent = override_post.recorded();
+    assert_eq!(sent[0].url, "http://127.0.0.1:9999/api/board/messages");
+
+    let _default_token = EnvGuard::set("WISP_TEST_BOARD_DEFAULT_TOKEN", "board-token-value");
+    let default_post = RecordingTransport::answering(201, "{}");
+    let mut default_channel = board(
+        "WISP_TEST_BOARD_DEFAULT_TOKEN",
+        "WISP_TEST_UNSET_BOARD_BASE_X",
+        default_post.clone(),
+        None,
+    );
+    default_channel
+        .deliver(&reply("msg-3", "default base"))
+        .expect("the documented default base is used");
+    let sent = default_post.recorded();
+    assert_eq!(
+        sent[0].url,
+        "https://api.vercel.com/v1/messageboard/messages"
+    );
+
+    for bad in [
+        "",
+        "msg/../other",
+        "msg?x=1",
+        "msg#frag",
+        "msg\r\nX-Injected: 1",
+        "a b",
+    ] {
+        let error = channel
+            .deliver(&reply(bad, "hi"))
+            .expect_err("route refused");
+        assert!(error.contains("names no Board thread"), "{bad:?}: {error}");
+    }
+    assert_eq!(post.recorded().len(), 2, "refused routes send nothing");
+}
+
+#[test]
+fn board_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
+    let _token = EnvGuard::set("WISP_TEST_BOARD_FAIL_TOKEN", "board-leak-token");
+    let _base = EnvGuard::set(
+        "WISP_TEST_BOARD_FAIL_BASE",
+        "https://api.vercel.test/v1/messageboard",
+    );
+
+    let refused = RecordingTransport::answering(403, "{}");
+    let mut channel = board(
+        "WISP_TEST_BOARD_FAIL_TOKEN",
+        "WISP_TEST_BOARD_FAIL_BASE",
+        refused,
+        None,
+    );
+    let error = channel
+        .deliver(&reply("msg-1", "hi"))
+        .expect_err("403 is a refusal");
+    assert!(error.contains("403"), "{error}");
+    assert!(!error.contains("board-leak-token"), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut channel = board(
+        "WISP_TEST_BOARD_FAIL_TOKEN",
+        "WISP_TEST_BOARD_FAIL_BASE",
+        down,
+        None,
+    );
+    let error = channel
+        .deliver(&reply("msg-1", "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
+
+    let mut leaking = board(
+        "WISP_TEST_BOARD_FAIL_TOKEN",
+        "WISP_TEST_BOARD_FAIL_BASE",
+        Arc::new(LeakingTransport("board-leak-token")),
+        None,
+    );
+    let error = leaking
+        .deliver(&reply("msg-1", "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("board-leak-token"), "{error}");
+
+    let mut unset_token = board(
+        "WISP_TEST_UNSET_BOARD_TOKEN",
+        "WISP_TEST_BOARD_FAIL_BASE",
+        RecordingTransport::answering(200, "{}"),
+        None,
+    );
+    let error = unset_token
+        .deliver(&reply("msg-1", "hi"))
+        .expect_err("token unset");
+    assert!(error.contains("WISP_TEST_UNSET_BOARD_TOKEN"), "{error}");
+
+    let _bad_base = EnvGuard::set("WISP_TEST_BAD_BOARD_BASE", "ftp://api.vercel.test");
+    let mut bad_base = board(
+        "WISP_TEST_BOARD_FAIL_TOKEN",
+        "WISP_TEST_BAD_BOARD_BASE",
+        RecordingTransport::answering(200, "{}"),
+        None,
+    );
+    let error = bad_base
+        .deliver(&reply("msg-1", "hi"))
+        .expect_err("bad api base");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
+}
+
+#[test]
 fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     let token = EnvGuard::set("WISP_TEST_START_DISCORD_TOKEN", "tok");
     let owner = EnvGuard::set("WISP_TEST_START_DISCORD_OWNER", "own");
@@ -1500,6 +1684,48 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     imessage_channel.api_base_env = "WISP_TEST_BAD_IMESSAGE_BASE_X".to_string();
     let error = imessage_channel.start(stop).expect_err("bad base");
     assert!(error.contains("absolute http:// or https://"), "{error}");
+
+    let _board_secret = EnvGuard::set("WISP_TEST_START_BOARD_SECRET", "board-secret-value");
+    let _board_owner = EnvGuard::set("WISP_TEST_START_BOARD_OWNER", "owner-actor");
+    let _board_token = EnvGuard::set("WISP_TEST_START_BOARD_TOKEN", "board-token-value");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut board_channel = BoardChannel {
+        secret_env: "WISP_TEST_UNSET_BOARD_SECRET_X".to_string(),
+        owner_id_env: "WISP_TEST_START_BOARD_OWNER".to_string(),
+        token_env: "WISP_TEST_START_BOARD_TOKEN".to_string(),
+        api_base_env: "WISP_TEST_UNSET_BOARD_BASE_X".to_string(),
+        api_base: None,
+        sink: None,
+        post: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = board_channel
+        .start(stop.clone())
+        .expect_err("secret unset");
+    assert!(error.contains("refuses unsigned requests"), "{error}");
+    let _empty_board_secret = EnvGuard::set("WISP_TEST_EMPTY_BOARD_SECRET", "");
+    board_channel.secret_env = "WISP_TEST_EMPTY_BOARD_SECRET".to_string();
+    let error = board_channel.start(stop.clone()).expect_err("empty secret");
+    assert!(error.contains("empty"), "{error}");
+    board_channel.secret_env = "WISP_TEST_START_BOARD_SECRET".to_string();
+    let error = board_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+    board_channel.owner_id_env = "WISP_TEST_UNSET_BOARD_OWNER_X".to_string();
+    let error = board_channel.start(stop.clone()).expect_err("owner unset");
+    assert!(error.contains("owner gate"), "{error}");
+    board_channel.owner_id_env = "WISP_TEST_START_BOARD_OWNER".to_string();
+    board_channel.token_env = "WISP_TEST_UNSET_BOARD_TOKEN_X".to_string();
+    let error = board_channel
+        .start(stop.clone())
+        .expect_err("token unset");
+    assert!(error.contains("outbound Messages API"), "{error}");
+    board_channel.token_env = "WISP_TEST_START_BOARD_TOKEN".to_string();
+    let _bad_board_base = EnvGuard::set("WISP_TEST_BAD_BOARD_BASE_X", "ftp://api.vercel.test");
+    board_channel.api_base_env = "WISP_TEST_BAD_BOARD_BASE_X".to_string();
+    let error = board_channel.start(stop).expect_err("bad base");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
 }
 
 #[test]
@@ -1586,5 +1812,21 @@ fn describing_an_adapter_names_it_and_never_touches_the_network() {
     assert!(
         imessage_printed.contains("WISP_IMESSAGE_API_KEY"),
         "{imessage_printed}"
+    );
+    let board_channel = BoardChannel::new();
+    assert_eq!(Disposable::describe(&board_channel), "board");
+    assert_eq!(Channel::describe(&board_channel), "board webhook channel");
+    let board_printed = format!("{board_channel:?}");
+    assert!(
+        board_printed.contains("WISP_BOARD_SECRET"),
+        "{board_printed}"
+    );
+    assert!(
+        board_printed.contains("WISP_BOARD_TOKEN"),
+        "{board_printed}"
+    );
+    assert!(
+        board_printed.contains("WISP_BOARD_OWNER_ID"),
+        "{board_printed}"
     );
 }

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LIST_USAGE: &str = "usage: wisp channels list";
-const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 struct Scratch(PathBuf);
 
@@ -260,7 +260,7 @@ fn unix_now() -> String {
 }
 
 #[test]
-fn channels_list_prints_all_nine_adapters_with_env_state_and_never_a_value() {
+fn channels_list_prints_all_ten_adapters_with_env_state_and_never_a_value() {
     let output = listing(
         &[
             ("WISP_DISCORD_TOKEN", "super-secret-discord-value"),
@@ -275,6 +275,7 @@ fn channels_list_prints_all_nine_adapters_with_env_state_and_never_a_value() {
                 "WISP_IMESSAGE_WEBHOOK_SECRET",
                 "super-secret-imessage-value",
             ),
+            ("WISP_BOARD_SECRET", "super-secret-board-value"),
         ],
         &["channels", "list"],
     );
@@ -286,7 +287,7 @@ fn channels_list_prints_all_nine_adapters_with_env_state_and_never_a_value() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 9, "{stdout}");
+    assert_eq!(lines.len(), 10, "{stdout}");
     assert!(
         lines[0].starts_with("discord discord gateway channel "),
         "{stdout}"
@@ -429,6 +430,26 @@ fn channels_list_prints_all_nine_adapters_with_env_state_and_never_a_value() {
     );
     assert!(
         lines[8].contains("api_base=WISP_IMESSAGE_API_BASE:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[9].starts_with("board board webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[9].contains("secret=WISP_BOARD_SECRET:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[9].contains("owner=WISP_BOARD_OWNER_ID:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[9].contains("token=WISP_BOARD_TOKEN:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[9].contains("api_base=WISP_BOARD_API_BASE:unset"),
         "{stdout}"
     );
     assert!(!stdout.contains("super-secret"), "{stdout}");
@@ -700,6 +721,21 @@ fn serve_missing_environment_exits_2_naming_only_variables_and_creates_nothing()
         "a missing-env refusal never prints a value: {stderr}"
     );
     assert!(!channels_dir.exists());
+
+    let mut board_cmd = isolated_cmd(dir, &creds, &state);
+    board_cmd
+        .env("WISP_BOARD_OWNER_ID", "owner-actor")
+        .env("WISP_BOARD_SECRET", "board-secret-not-printed")
+        .args(["channels", "serve", "board", "--dir", channels_arg]);
+    let output = board_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_BOARD_TOKEN"), "{stderr}");
+    assert!(
+        !stderr.contains("board-secret-not-printed"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
 }
 
 #[test]
@@ -720,7 +756,7 @@ fn serve_flag_and_adapter_refusals_exit_2_before_creating_anything() {
         (
             "discord port",
             &["discord", "--dir", channels_arg, "--port", "0"],
-            "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, and imessage",
+            "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, imessage, and board",
         ),
         (
             "chatsdk api base",
@@ -1851,6 +1887,138 @@ fn serve_imessage_demo_receives_a_signed_event_and_posts_the_reply_over_loopback
 
     let key =
         ConversationKey::new(Adapter::Imessage, Scope::Dm, conversation).expect("imessage key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_board_demo_receives_a_signed_event_and_posts_the_reply_over_loopback_http() {
+    let scratch = Scratch::new("board-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api(r#"{"message":{"id":"msg-reply-1"}}"#);
+    let board_base = format!("{api_base}/api/board");
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_BOARD_OWNER_ID", "owner-actor")
+        .env("WISP_BOARD_SECRET", "board-secret-not-printed")
+        .env("WISP_BOARD_TOKEN", "board-token-not-printed")
+        .env("WISP_BOARD_API_BASE", &board_base)
+        .args([
+            "channels",
+            "serve",
+            "board",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            "0",
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("Board receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "board/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
+
+    let created = rfc3339_now();
+    let body = format!(
+        "{{\"cursor\":\"msg-reply-1\",\"type\":\"message.posted\",\"createdAt\":\"{created}\",\"payload\":{{\"channel\":\"general\",\"text\":\"hello board\",\"re\":\"msg-root-1\"}},\"message\":{{\"id\":\"msg-reply-1\",\"channel\":\"general\",\"text\":\"hello board\",\"re\":\"msg-root-1\"}},\"actor\":{{\"id\":\"owner-actor\",\"kind\":\"agent\",\"handle\":\"ada/agent\",\"name\":\"agent\"}}}}"
+    );
+    let signature = channels::sign::board_signature("board-secret-not-printed", body.as_bytes());
+    let request = format!(
+        "POST /board/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Wisp-Signature: {signature}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("signed event writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("mock API hears the outbound reply")
+        .expect("mock API captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(
+        head.starts_with("POST /api/board/messages HTTP/1.1\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.split("\r\n")
+            .any(|line| line == "Authorization: Bearer board-token-not-printed"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Content-Type: application/json\r\n"),
+        "{head}"
+    );
+    let parsed = parse_json(sent_body.as_bytes()).expect("json request body");
+    assert_eq!(
+        parsed.get("re").and_then(JVal::as_str),
+        Some("msg-root-1")
+    );
+    assert_eq!(
+        parsed.get("text").and_then(JVal::as_str),
+        Some("demo: echo: hello board (no model called)")
+    );
+
+    let key =
+        ConversationKey::new(Adapter::Board, Scope::Thread, "msg-root-1").expect("board key");
     let session_root = channels_dir.join(key.session_id());
     assert!(
         session_root.is_dir(),

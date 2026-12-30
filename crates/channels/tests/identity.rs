@@ -6,6 +6,7 @@
 mod common;
 
 use channels::address::{self, Adapter, ConversationKey, Scope};
+use channels::board;
 use channels::chatsdk;
 use channels::gateway;
 use channels::github;
@@ -177,6 +178,34 @@ fn imessage_event(
             "sender_handle": {"id": "owner", "handle": "+15550001111", "is_me": false},
             "parts": [{"type": "text", "value": text}]
         }
+    })
+}
+
+fn board_config() -> board::ReceiverConfig {
+    board::ReceiverConfig {
+        owner_id: "own".to_string(),
+        secret: "secret".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+    }
+}
+
+fn board_event(root: Option<&str>, text: &str, message_id: &str) -> serde_json::Value {
+    let mut message = serde_json::json!({
+        "id": message_id,
+        "channel": "dev",
+        "text": text,
+    });
+    if let Some(root) = root {
+        message["re"] = serde_json::json!(root);
+    }
+    serde_json::json!({
+        "cursor": message_id,
+        "type": "message.posted",
+        "createdAt": "2023-11-14T22:13:20Z",
+        "message": message,
+        "actor": {"id": "own", "kind": "agent", "handle": "owner/agent", "name": "agent"}
     })
 }
 
@@ -430,6 +459,7 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
         (Adapter::Teams, "act-1"),
         (Adapter::ChatSdk, "msg-1"),
         (Adapter::Imessage, "msg-1"),
+        (Adapter::Board, "msg-1"),
     ] {
         let first = address::receipt(adapter, id).expect("an id makes a receipt");
         let second = address::receipt(adapter, id).expect("an id makes a receipt");
@@ -452,10 +482,12 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
     assert_eq!(address::receipt(Adapter::ChatSdk, "a b"), None);
     assert_eq!(address::receipt(Adapter::Imessage, ""), None);
     assert_eq!(address::receipt(Adapter::Imessage, "a b"), None);
+    assert_eq!(address::receipt(Adapter::Board, ""), None);
+    assert_eq!(address::receipt(Adapter::Board, "a b"), None);
 }
 
 #[test]
-fn all_nine_adapters_share_the_key_session_and_digest_shape() {
+fn all_ten_adapters_share_the_key_session_and_digest_shape() {
     for (adapter, name) in [
         (Adapter::Discord, "discord"),
         (Adapter::Slack, "slack"),
@@ -466,6 +498,7 @@ fn all_nine_adapters_share_the_key_session_and_digest_shape() {
         (Adapter::Teams, "teams"),
         (Adapter::ChatSdk, "chatsdk"),
         (Adapter::Imessage, "imessage"),
+        (Adapter::Board, "board"),
     ] {
         let key = ConversationKey::new(adapter, Scope::Channel, "SAME").expect("key");
         assert_eq!(key.key(), format!("{name}:channel:SAME"));
@@ -524,7 +557,7 @@ fn telegram_and_github_structural_events_match_the_v0_derivation() {
 }
 
 #[test]
-fn all_nine_adapters_read_the_same_approval_grammar_and_drop_strangers() {
+fn all_ten_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     let approve = address::approval_custom_id("q-7", true).expect("a qid");
 
     let telegram_callback = serde_json::json!({
@@ -660,6 +693,21 @@ fn all_nine_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     let mut stranger_imessage = imessage_event("chat-1", None, &approve, "msg-10");
     stranger_imessage["data"]["sender_handle"]["handle"] = serde_json::json!("+15559990000");
     assert!(imessage::event_decision(&stranger_imessage, &imessage_config()).is_none());
+
+    let board_reply = board_event(None, &approve, "msg-11");
+    let decision = board::event_decision(&board_reply, &board_config())
+        .expect("an owner Board message is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert_eq!(decision.receipt, "board:msg-11");
+    assert!(
+        board::event_turn(&board_reply, &board_config()).is_none(),
+        "the approval grammar is never also a prompt"
+    );
+    let stranger_board = board_event(None, &approve, "msg-12");
+    let mut stranger_board = stranger_board;
+    stranger_board["actor"]["id"] = serde_json::json!("stranger");
+    assert!(board::event_decision(&stranger_board, &board_config()).is_none());
 }
 
 #[test]
@@ -775,6 +823,38 @@ fn imessage_structural_events_match_the_v0_derivation() {
         channel_turn.session_id,
         ConversationKey::new(Adapter::Imessage, Scope::Channel, "C-SAME")
             .expect("imessage key")
+            .session_id()
+    );
+}
+
+#[test]
+fn board_structural_events_match_the_v0_derivation() {
+    let root_turn = board::event_turn(&board_event(None, "hi", "1001"), &board_config())
+        .expect("a root post is a turn");
+    let slack_channel = slack::event_turn(
+        &slack_event("1001", "channel", "hi", "Ev1"),
+        &slack_config(),
+    )
+    .expect("a slack channel turn");
+    assert_eq!(root_turn.conversation, "board:thread:1001");
+    assert_eq!(slack_channel.conversation, "slack:channel:1001");
+    assert_eq!(root_turn.receipt, "board:1001");
+    assert!(root_turn.session_id.starts_with("board-thread-"));
+    assert_eq!(
+        root_turn.session_id.len() - "board-thread-".len(),
+        slack_channel.session_id.len() - "slack-channel-".len()
+    );
+
+    let reply_turn = board::event_turn(&board_event(Some("1001"), "hi again", "1002"), &board_config())
+        .expect("a reply is a turn in its root's thread");
+    assert_eq!(reply_turn.conversation, "board:thread:1001");
+    assert_eq!(reply_turn.session_id, root_turn.session_id);
+    assert_eq!(reply_turn.receipt, "board:1002");
+    assert_eq!(reply_turn.prompt, "hi again");
+    assert_eq!(
+        root_turn.session_id,
+        ConversationKey::new(Adapter::Board, Scope::Thread, "1001")
+            .expect("board key")
             .session_id()
     );
 }

@@ -566,7 +566,7 @@ impl Recorder {
                 };
                 let span = &mut self.open[index].span;
                 span.add_string("session.id", fact.session);
-                match turn.and_then(|value| value.parse::<i64>().ok()) {
+                match turn.as_deref().and_then(|value| value.parse::<i64>().ok()) {
                     Some(number) => span.push_attr("turn.number", AttrValue::Int(number)),
                     None => span.add_string("turn.number", turn.unwrap_or_default()),
                 }

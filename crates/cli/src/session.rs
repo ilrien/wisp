@@ -47862,7 +47862,7 @@ pub(crate) mod tests {
         journal_facts(dir)
             .into_iter()
             .map(|(_, payload)| payload)
-            .filter(|payload| payload.starts_with("{\"v\":1,\"event\":"))
+            .filter(|payload| payload.starts_with("eve/sandbox-lifecycle-v0"))
             .collect()
     }
 
@@ -47978,14 +47978,23 @@ pub(crate) mod tests {
         });
         let (mut chat, scripted) = docker_scripted_session(&dir, &project, vec![failed]);
         type_line(&mut chat, "!echo hi");
-        let banner = banner_text(&chat);
+        let reasons: Vec<String> = chat
+            .calls
+            .borrow()
+            .iter()
+            .map(|call| call.reason.clone())
+            .collect();
         assert!(
-            banner.contains("sandbox docker: container create failed"),
-            "{banner}"
+            reasons
+                .iter()
+                .any(|reason| reason.contains("sandbox docker: container create failed")),
+            "the create failure is reported: {reasons:?}"
         );
         assert!(
-            banner.contains("Cannot connect to the Docker daemon"),
-            "{banner}"
+            reasons
+                .iter()
+                .any(|reason| reason.contains("Cannot connect to the Docker daemon")),
+            "the daemon's own words survive: {reasons:?}"
         );
         let calls = scripted.calls();
         assert_eq!(calls.len(), 1, "only the create attempt ran: {calls:?}");
@@ -48008,9 +48017,24 @@ pub(crate) mod tests {
         chat.set_sandbox(SandboxLevel::Docker);
         chat.set_docker_driver(driver);
         type_line(&mut chat, "!echo hi");
-        let banner = banner_text(&chat);
-        assert!(banner.contains("--sandbox-image"), "{banner}");
-        assert!(banner.contains("WISP_SANDBOX_IMAGE"), "{banner}");
+        let reasons: Vec<String> = chat
+            .calls
+            .borrow()
+            .iter()
+            .map(|call| call.reason.clone())
+            .collect();
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.contains("--sandbox-image")),
+            "the refusal names the flag: {reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.contains("WISP_SANDBOX_IMAGE")),
+            "the refusal names the env var: {reasons:?}"
+        );
         assert!(
             scripted.calls().is_empty(),
             "no docker command runs without an image"

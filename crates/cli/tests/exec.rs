@@ -700,14 +700,15 @@ fn exec_docker_sandbox_fails_closed_without_an_image() {
         ],
     );
     assert_eq!(out.status.code(), Some(1), "refused escape exits 1");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("hi"),
+        "the host shell never ran as a fallback: {stdout}"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("--sandbox-image") && stderr.contains("WISP_SANDBOX_IMAGE"),
-        "the refusal names both configuration paths: {stderr}"
-    );
-    assert!(
-        !String::from_utf8_lossy(&out.stdout).contains("hi"),
-        "the host shell never ran as a fallback"
+        stderr.contains("tool execution failed or was refused"),
+        "the headless refusal is reported: {stderr}"
     );
 }
 

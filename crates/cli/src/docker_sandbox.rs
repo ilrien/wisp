@@ -7,6 +7,7 @@
 //! level stays `off`; nothing here runs unless the level is `docker`.
 
 use std::cell::RefCell;
+#[cfg(test)]
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;

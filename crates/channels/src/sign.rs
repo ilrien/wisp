@@ -372,6 +372,19 @@ pub fn imessage_signature(
     Some(base64_encode(&hmac_sha256(&key, &message)))
 }
 
+/// The Recall.ai workspace verification signature: the same Standard
+/// Webhooks construction as Linq's (`Base64(HMAC-SHA256(key, "{id}.
+/// {timestamp}.{raw body}"))` with a `whsec_` Base64 secret), presented in
+/// the `webhook-signature` / `svix-signature` header as `v1,<base64>`.
+pub fn recall_signature(
+    secret: &str,
+    webhook_id: &str,
+    timestamp: &str,
+    body: &[u8],
+) -> Option<String> {
+    imessage_signature(secret, webhook_id, timestamp, body)
+}
+
 /// The Twilio webhook signature (`X-Twilio-Signature`): Base64 of
 /// HMAC-SHA1 keyed by the account auth token over the configured webhook
 /// URL followed by every form parameter's name and value in sorted
@@ -936,6 +949,45 @@ mod tests {
             imessage_signature("whsec_====", "msg_1", "1700000000", b"{}"),
             None,
             "malformed Base64 padding is refused"
+        );
+    }
+
+    #[test]
+    fn recall_signature_matches_the_documented_standard_webhooks_construction() {
+        let secret = format!("whsec_{}", base64_encode(b"recall-verification-key"));
+        let signed = recall_signature(&secret, "msg_1", "1731705121", b"{}")
+            .expect("a whsec_ Base64 secret decodes");
+        let mut content = Vec::new();
+        content.extend_from_slice(b"msg_1.1731705121.");
+        content.extend_from_slice(b"{}");
+        assert_eq!(
+            signed,
+            base64_encode(&hmac_sha256(b"recall-verification-key", &content))
+        );
+        assert_ne!(
+            signed,
+            recall_signature(&secret, "msg_2", "1731705121", b"{}").expect("decodes")
+        );
+        assert_ne!(
+            signed,
+            recall_signature(&secret, "msg_1", "1731705122", b"{}").expect("decodes")
+        );
+        assert_ne!(
+            signed,
+            recall_signature(&secret, "msg_1", "1731705121", b"[]").expect("decodes")
+        );
+        assert_eq!(
+            recall_signature("recall-verification-key", "msg_1", "1731705121", b"{}"),
+            None,
+            "a bare secret is refused, not guessed"
+        );
+        assert_eq!(
+            recall_signature("whsec_", "msg_1", "1731705121", b"{}"),
+            None
+        );
+        assert_eq!(
+            recall_signature("whsec_not*base64", "msg_1", "1731705121", b"{}"),
+            None
         );
     }
 }

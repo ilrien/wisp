@@ -12,7 +12,7 @@ use crate::channel_host::{ChannelHost, ExecRunner, LogFn, TurnRunner};
 use crate::channel_http::RealHttpTransport;
 use channels::{
     BoardChannel, ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel,
-    SlackChannel, TeamsChannel, TelegramChannel, TwilioChannel,
+    RecallChannel, SlackChannel, TeamsChannel, TelegramChannel, TwilioChannel,
 };
 use looplib::channel::{Channel, ChannelReply, SessionSink};
 use std::io::Write;
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const USAGE: &str = "usage: wisp channels list";
-pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board|recall> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServeAdapter {
@@ -37,6 +37,7 @@ pub(crate) enum ServeAdapter {
     ChatSdk,
     Imessage,
     Board,
+    Recall,
 }
 
 impl ServeAdapter {
@@ -52,6 +53,7 @@ impl ServeAdapter {
             "chatsdk" => Some(Self::ChatSdk),
             "imessage" => Some(Self::Imessage),
             "board" => Some(Self::Board),
+            "recall" => Some(Self::Recall),
             _ => None,
         }
     }
@@ -68,6 +70,7 @@ impl ServeAdapter {
             Self::ChatSdk => "chatsdk",
             Self::Imessage => "imessage",
             Self::Board => "board",
+            Self::Recall => "recall",
         }
     }
 
@@ -119,6 +122,11 @@ impl ServeAdapter {
                 "WISP_BOARD_OWNER_ID",
                 "WISP_BOARD_SECRET",
                 "WISP_BOARD_TOKEN",
+            ],
+            Self::Recall => &[
+                "WISP_RECALL_OWNER_ID",
+                "WISP_RECALL_VERIFICATION_SECRET",
+                "WISP_RECALL_API_KEY",
             ],
         }
     }
@@ -177,7 +185,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
     };
     let Some(adapter) = ServeAdapter::parse(first) else {
         return Err(format!(
-            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, teams, chatsdk, imessage, or board; {SERVE_USAGE}"
+            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, teams, chatsdk, imessage, board, or recall; {SERVE_USAGE}"
         ));
     };
     let mut dir: Option<PathBuf> = None;
@@ -213,7 +221,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
             "--port" => {
                 if adapter == ServeAdapter::Discord {
                     return Err(format!(
-                        "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, imessage, and board; {SERVE_USAGE}"
+                        "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, imessage, board, and recall; {SERVE_USAGE}"
                     ));
                 }
                 index += 1;
@@ -421,6 +429,18 @@ fn serve(plan: ServePlan) -> Result<(), String> {
             bound_port = Some(slot);
             Box::new(board)
         }
+        ServeAdapter::Recall => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut recall = RecallChannel::new();
+            recall.port = port;
+            recall.sink = Some(Arc::clone(&sink));
+            recall.post = Some(Arc::clone(&post));
+            recall.api_base = api_base;
+            recall.log = Some(Arc::clone(&log));
+            recall.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(recall)
+        }
     };
     adapter
         .start(stop.shared())
@@ -437,7 +457,8 @@ fn serve(plan: ServePlan) -> Result<(), String> {
         | ServeAdapter::Teams
         | ServeAdapter::ChatSdk
         | ServeAdapter::Imessage
-        | ServeAdapter::Board => {
+        | ServeAdapter::Board
+        | ServeAdapter::Recall => {
             let Some(slot) = bound_port else {
                 return Err(format!("{} receiver bound no port", kind.word()));
             };
@@ -484,6 +505,11 @@ fn serve(plan: ServePlan) -> Result<(), String> {
                 }
                 ServeAdapter::Board => {
                     println!("Board receiver listening at http://127.0.0.1:{actual}/board/webhook");
+                }
+                ServeAdapter::Recall => {
+                    println!(
+                        "Recall receiver listening at http://127.0.0.1:{actual}/recall/webhook"
+                    );
                 }
                 ServeAdapter::Discord => {}
             }
@@ -534,6 +560,7 @@ fn adapters() -> Vec<AdapterLine> {
     let chatsdk = ChatSdkChannel::new();
     let imessage = ImessageChannel::new();
     let board = BoardChannel::new();
+    let recall = RecallChannel::new();
     vec![
         AdapterLine {
             name: "discord",
@@ -634,6 +661,16 @@ fn adapters() -> Vec<AdapterLine> {
                 ("api_base", board.api_base_env),
             ],
         },
+        AdapterLine {
+            name: "recall",
+            describe: Channel::describe(&recall),
+            vars: vec![
+                ("verification_secret", recall.verification_secret_env),
+                ("owner", recall.owner_id_env),
+                ("api_key", recall.api_key_env),
+                ("api_base", recall.api_base_env),
+            ],
+        },
     ]
 }
 
@@ -725,7 +762,7 @@ mod tests {
     #[test]
     fn the_listing_names_each_adapter_its_env_vars_and_no_values() {
         let lines = render_list(&|name| name == "WISP_DISCORD_TOKEN");
-        assert_eq!(lines.len(), 10, "{lines:?}");
+        assert_eq!(lines.len(), 11, "{lines:?}");
         assert!(lines[0].contains("discord gateway channel"), "{lines:?}");
         assert!(
             lines[0].contains("token=WISP_DISCORD_TOKEN:set"),
@@ -864,6 +901,23 @@ mod tests {
             lines[9].contains("api_base=WISP_BOARD_API_BASE:unset"),
             "{lines:?}"
         );
+        assert!(lines[10].contains("recall webhook channel"), "{lines:?}");
+        assert!(
+            lines[10].contains("verification_secret=WISP_RECALL_VERIFICATION_SECRET:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[10].contains("owner=WISP_RECALL_OWNER_ID:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[10].contains("api_key=WISP_RECALL_API_KEY:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[10].contains("api_base=WISP_RECALL_API_BASE:unset"),
+            "{lines:?}"
+        );
         let joined = lines.join("\n");
         assert!(!joined.contains("Bearer"), "{joined}");
     }
@@ -880,6 +934,7 @@ mod tests {
         let chatsdk = ChatSdkChannel::new();
         let imessage = ImessageChannel::new();
         let board = BoardChannel::new();
+        let recall = RecallChannel::new();
         let lines = render_list(&|_| false);
         assert!(lines[0].contains(&discord.token_env), "{lines:?}");
         assert!(lines[0].contains(&discord.owner_id_env), "{lines:?}");
@@ -918,6 +973,13 @@ mod tests {
         assert!(lines[9].contains(&board.owner_id_env), "{lines:?}");
         assert!(lines[9].contains(&board.token_env), "{lines:?}");
         assert!(lines[9].contains(&board.api_base_env), "{lines:?}");
+        assert!(
+            lines[10].contains(&recall.verification_secret_env),
+            "{lines:?}"
+        );
+        assert!(lines[10].contains(&recall.owner_id_env), "{lines:?}");
+        assert!(lines[10].contains(&recall.api_key_env), "{lines:?}");
+        assert!(lines[10].contains(&recall.api_base_env), "{lines:?}");
     }
 
     #[test]
@@ -964,6 +1026,7 @@ mod tests {
             ("chatsdk", ServeAdapter::ChatSdk),
             ("imessage", ServeAdapter::Imessage),
             ("board", ServeAdapter::Board),
+            ("recall", ServeAdapter::Recall),
         ] {
             let request = parse_serve(&strings(&[word, "--dir", "/tmp/channels", "--port", "0"]))
                 .expect("receiver plan");
@@ -1016,6 +1079,7 @@ mod tests {
             &["chatsdk", "--dir", "/a", "--port", "70000"],
             &["imessage", "--dir", "/a", "--port", "70000"],
             &["board", "--dir", "/a", "--port", "70000"],
+            &["recall", "--dir", "/a", "--port", "70000"],
             &[
                 "chatsdk",
                 "--dir",
@@ -1150,6 +1214,20 @@ mod tests {
             "satisfied variables are not named as missing: {board}"
         );
         assert!(check_required_env(ServeAdapter::Board, &|_: &str| true).is_ok());
+
+        let recall =
+            check_required_env(ServeAdapter::Recall, &|name| name == "WISP_RECALL_OWNER_ID")
+                .expect_err("recall needs the rest");
+        assert!(
+            recall.contains("WISP_RECALL_VERIFICATION_SECRET"),
+            "{recall}"
+        );
+        assert!(recall.contains("WISP_RECALL_API_KEY"), "{recall}");
+        assert!(
+            !recall.contains("WISP_RECALL_OWNER_ID"),
+            "satisfied variables are not named as missing: {recall}"
+        );
+        assert!(check_required_env(ServeAdapter::Recall, &|_: &str| true).is_ok());
     }
 
     #[test]
@@ -1211,5 +1289,11 @@ mod tests {
         assert!(vars.contains(&board.secret_env.as_str()));
         assert!(vars.contains(&board.token_env.as_str()));
         assert!(!vars.contains(&board.api_base_env.as_str()));
+        let recall = RecallChannel::new();
+        let vars = ServeAdapter::Recall.required_vars();
+        assert!(vars.contains(&recall.owner_id_env.as_str()));
+        assert!(vars.contains(&recall.verification_secret_env.as_str()));
+        assert!(vars.contains(&recall.api_key_env.as_str()));
+        assert!(!vars.contains(&recall.api_base_env.as_str()));
     }
 }

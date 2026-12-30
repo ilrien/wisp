@@ -271,6 +271,7 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
             | "chatsdk"
             | "imessage"
             | "board"
+            | "recall"
     ) {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
@@ -284,8 +285,8 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
                 .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'"' && byte != b'\\')
     };
     match scope {
-        "dm" | "channel" if adapter == "board" => Err(format!(
-            "conversation {conversation:?} names no dm or channel for adapter board"
+        "dm" | "channel" if adapter == "board" || adapter == "recall" => Err(format!(
+            "conversation {conversation:?} names no dm or channel for adapter {adapter}"
         )),
         "dm" | "channel" => {
             // Teams conversation ids carry colons (`19:...@thread.tacv2`,
@@ -322,6 +323,12 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
         "thread" => Err(format!(
             "conversation {conversation:?} names no thread for adapter {adapter}"
         )),
+        "meeting" if adapter == "recall" => {
+            if !valid_id(id) || id.contains(':') {
+                return Err(format!("conversation {conversation:?} has an unusable id"));
+            }
+            Ok(id.to_string())
+        }
         other => Err(format!(
             "conversation {conversation:?} names unknown scope {other:?}"
         )),
@@ -1143,6 +1150,10 @@ mod tests {
                 ConversationKey::new(Adapter::Board, Scope::Thread, "msg-root-1").expect("key"),
                 "msg-root-1",
             ),
+            (
+                ConversationKey::new(Adapter::Recall, Scope::Meeting, "bot-1").expect("key"),
+                "bot-1",
+            ),
         ];
         for (key, route) in cases {
             assert_eq!(
@@ -1173,6 +1184,11 @@ mod tests {
             "board:thread:",
             "board:thread:a:b",
             "board:channel:msg-root-1",
+            "recall:meeting:",
+            "recall:meeting:a:b",
+            "recall:dm:bot-1",
+            "recall:channel:bot-1",
+            "recall:thread:bot-1",
             "bogus:dm:C1",
             "slack:channel:C 1",
         ] {
@@ -1382,6 +1398,35 @@ mod tests {
         assert_eq!(reply.conversation, format!("board:thread:{root}"));
         assert_eq!(reply.session_id, key.session_id());
         assert_eq!(reply.text, "BOARD");
+        assert!(f.scratch.path().join(&turn.session_id).is_dir());
+    }
+
+    #[test]
+    fn recall_turns_start_sessions_and_queue_their_routes() {
+        let f = fixture("v7-recall");
+        let bot = "bot-1";
+        let key = ConversationKey::new(Adapter::Recall, Scope::Meeting, bot).expect("key");
+        let turn = ChannelTurn {
+            conversation: format!("recall:meeting:{bot}"),
+            session_id: key.session_id().to_string(),
+            receipt: "recall:seg-0000000000000000".to_string(),
+            prompt: "recall prompt".to_string(),
+        };
+        assert_eq!(
+            f.host.deliver(&turn).expect("recall starts"),
+            DeliveryState::Started
+        );
+        f.runner.gate(0).release(TurnOutcome {
+            reply: Some("RECALL".to_string()),
+        });
+        let reply = f
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recall reply queued");
+        assert_eq!(reply.route, bot);
+        assert_eq!(reply.conversation, format!("recall:meeting:{bot}"));
+        assert_eq!(reply.session_id, key.session_id());
+        assert_eq!(reply.text, "RECALL");
         assert!(f.scratch.path().join(&turn.session_id).is_dir());
     }
 

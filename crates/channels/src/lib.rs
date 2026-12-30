@@ -4,7 +4,8 @@
 //! `docs/design/channels-v4.md`): a Discord gateway, a Slack webhook
 //! receiver, Telegram and GitHub mention webhook receivers, the Linear and
 //! Twilio SMS webhook receivers, the Microsoft Teams webhook receiver, the
-//! generic Chat SDK webhook receiver, and the iMessage (Linq) webhook
+//! generic Chat SDK webhook receiver, the iMessage (Linq) webhook
+//! receiver, the Board webhook receiver, and the Recall.ai meeting webhook
 //! receiver, all mapping platform events
 //! to [`looplib::channel::ChannelTurn`] and
 //! [`looplib::channel::ChannelDecision`] values a host [`SessionSink`]
@@ -32,6 +33,7 @@ pub mod http;
 pub mod imessage;
 pub mod linear;
 pub mod mention;
+pub mod recall;
 pub mod sign;
 pub mod slack;
 pub mod teams;
@@ -1963,6 +1965,207 @@ pub fn board_send(
     if !response.ok() {
         return Err(format!(
             "board send refused with status {}",
+            response.status
+        ));
+    }
+    Ok(())
+}
+
+/// The Recall.ai meeting webhook adapter as the host holds it.
+pub struct RecallChannel {
+    pub verification_secret_env: String,
+    pub owner_id_env: String,
+    pub api_key_env: String,
+    pub api_base_env: String,
+    /// An explicit API base override (the host's `--api-base`); `None`
+    /// reads the env variable and falls back to the documented default.
+    pub api_base: Option<String>,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<recall::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for RecallChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RecallChannel")
+            .field("verification_secret_env", &self.verification_secret_env)
+            .field("owner_id_env", &self.owner_id_env)
+            .field("api_key_env", &self.api_key_env)
+            .field("api_base_env", &self.api_base_env)
+            .field("api_base", &self.api_base)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl RecallChannel {
+    pub fn new() -> Self {
+        Self {
+            verification_secret_env: "WISP_RECALL_VERIFICATION_SECRET".to_string(),
+            owner_id_env: "WISP_RECALL_OWNER_ID".to_string(),
+            api_key_env: "WISP_RECALL_API_KEY".to_string(),
+            api_base_env: "WISP_RECALL_API_BASE".to_string(),
+            api_base: None,
+            sink: None,
+            post: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+
+    fn resolve_api_base(&self) -> Result<String, String> {
+        let (base, name) = match &self.api_base {
+            Some(base) => (base.clone(), "api base".to_string()),
+            None => match env_value(&self.api_base_env)? {
+                Some(base) => (base, self.api_base_env.clone()),
+                None => (DEFAULT_RECALL_API.to_string(), String::new()),
+            },
+        };
+        if !recall::is_api_base(&base) {
+            return Err(format!("{name} is not an absolute http:// or https:// URL"));
+        }
+        Ok(base)
+    }
+}
+
+impl Default for RecallChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for RecallChannel {
+    fn describe(&self) -> String {
+        "recall".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for RecallChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.verification_secret_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unsigned requests",
+                self.verification_secret_env
+            ));
+        };
+        if crate::sign::recall_signature(&secret, "probe", "0", b"{}").is_none() {
+            return Err(format!(
+                "{} is not a usable whsec_ Base64 verification secret",
+                self.verification_secret_env
+            ));
+        }
+        let Some(owner) = env_value(&self.owner_id_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_id_env
+            ));
+        };
+        if env_value(&self.api_key_env)?.is_none() {
+            return Err(format!(
+                "{} unset: outbound Send Chat Message has no API key",
+                self.api_key_env
+            ));
+        }
+        self.resolve_api_base()?;
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let receiver = recall::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = recall::ReceiverConfig {
+            owner_id: owner,
+            secret,
+            sink,
+            log: self.log.clone(),
+            now: None,
+            dedupe: Arc::new(recall::Dedupe::new()),
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "recall webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let base = self.resolve_api_base()?;
+        let token = std::env::var(&self.api_key_env).unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("{} unset", self.api_key_env));
+        }
+        recall_send(post.as_ref(), &base, &token, reply)
+    }
+}
+
+/// The documented Recall.ai US API origin, for a host that wants the default.
+pub const DEFAULT_RECALL_API: &str = "https://us-east-1.recall.ai/api/v1";
+
+/// The reply text bound, in bytes. Longer replies are clipped on a
+/// character boundary and marked with the host's marker.
+const RECALL_TEXT_BYTES: usize = 4096;
+
+fn bound_recall_text(text: &str) -> String {
+    if text.len() <= RECALL_TEXT_BYTES {
+        return text.to_string();
+    }
+    let marker = "\n…[truncated]";
+    let limit = RECALL_TEXT_BYTES.saturating_sub(marker.len());
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}", &text[..end], marker)
+}
+
+/// Posts one reply to the documented Send Chat Message endpoint.
+///
+/// The body is `{"message":"..."}`; the Recall API key goes in
+/// `Authorization` as the raw key value and is scrubbed from any transport
+/// error string returned here.
+pub fn recall_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let bot_id = recall::parse_reply_route(&reply.route)
+        .ok_or_else(|| format!("route {:?} names no Recall bot", reply.route))?;
+    let body = serde_json::json!({
+        "message": bound_recall_text(&reply.text),
+    });
+    let url = format!(
+        "{}/bot/{bot_id}/send_chat_message/",
+        api_base.trim_end_matches('/')
+    );
+    let headers = [http::Header::new("Authorization", token)];
+    let response = post
+        .post_json(&url, &headers, &body.to_string())
+        .map_err(|error| format!("recall send failed: {}", redact_token(&error, token)))?;
+    if !response.ok() {
+        return Err(format!(
+            "recall send refused with status {}",
             response.status
         ));
     }

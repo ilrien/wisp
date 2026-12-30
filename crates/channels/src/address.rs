@@ -20,6 +20,7 @@ pub enum Adapter {
     ChatSdk,
     Imessage,
     Board,
+    Recall,
 }
 
 impl Adapter {
@@ -35,6 +36,7 @@ impl Adapter {
             Self::ChatSdk => "chatsdk",
             Self::Imessage => "imessage",
             Self::Board => "board",
+            Self::Recall => "recall",
         }
     }
 }
@@ -48,6 +50,8 @@ pub enum Scope {
     Channel,
     /// A thread hanging off a channel conversation.
     Thread,
+    /// One meeting (a Recall bot's meeting).
+    Meeting,
 }
 
 impl Scope {
@@ -56,6 +60,7 @@ impl Scope {
             Self::Dm => "dm",
             Self::Channel => "channel",
             Self::Thread => "thread",
+            Self::Meeting => "meeting",
         }
     }
 }
@@ -340,6 +345,7 @@ mod tests {
             (Adapter::ChatSdk, "chatsdk"),
             (Adapter::Imessage, "imessage"),
             (Adapter::Board, "board"),
+            (Adapter::Recall, "recall"),
         ] {
             let key = ConversationKey::new(adapter, Scope::Channel, "same").expect("key");
             assert_eq!(key.key(), format!("{name}:channel:same"));

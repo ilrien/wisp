@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use channels::http::{Header, HttpTransport};
-use observe::otel::{ExportStats, Fact, MemoryOp, Poster, Recorder};
+use observe::otel::{Fact, Poster, Recorder};
 
 use crate::channel_http::RealHttpTransport;
 
@@ -59,14 +59,6 @@ fn runtime() -> &'static Mutex<Runtime> {
     })
 }
 
-/// Whether the process has OTLP trace export enabled.
-pub(crate) fn enabled() -> bool {
-    match runtime().lock() {
-        Ok(guard) => guard.recorder.is_enabled(),
-        Err(_) => false,
-    }
-}
-
 /// Records one hooks-v1 lifecycle fact. `session_finished` closes the
 /// session span and flushes the session's pending spans.
 pub(crate) fn fact(name: &str, session: &str, channel: Option<&str>, fields: &[(String, String)]) {
@@ -84,29 +76,6 @@ pub(crate) fn fact(name: &str, session: &str, channel: Option<&str>, fields: &[(
         let Runtime { recorder, poster } = &mut *guard;
         let _ = recorder.export(poster);
     }
-}
-
-/// Records one memory receipt operation as a point span.
-pub(crate) fn memory(session: &str, phase: &str, slot: Option<&str>, outcome: &str) {
-    let Ok(mut guard) = runtime().lock() else {
-        return;
-    };
-    let op = MemoryOp {
-        session,
-        phase,
-        slot,
-        outcome,
-    };
-    guard.recorder.on_memory(&op, now_ns());
-}
-
-/// Flushes any pending spans (a no-op when disabled or empty).
-pub(crate) fn flush() -> ExportStats {
-    let Ok(mut guard) = runtime().lock() else {
-        return ExportStats::default();
-    };
-    let Runtime { recorder, poster } = &mut *guard;
-    recorder.export(poster)
 }
 
 #[cfg(test)]

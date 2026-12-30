@@ -1467,6 +1467,53 @@ fn hooks_ignore_the_project_layer() {
 }
 
 #[test]
+fn sleep_builtin_opt_in_and_max_seconds_are_user_layer_only() {
+    let root = scratch("sleep");
+    let user = root.join("user");
+    let project = root.join("project");
+    write(
+        &user,
+        "tools.builtins = sleep\ntools.sleep_max_seconds = 90\n",
+    );
+    write(&project, "tools.sleep_max_seconds = 5\n");
+    let mut config = Config::default();
+    config.load(&user, LayerKind::User).expect("user loads");
+    config
+        .load(&project, LayerKind::Project)
+        .expect("project key is known");
+    assert_eq!(
+        config.builtin_tools().expect("sleep is a known builtin"),
+        vec!["sleep".to_string()]
+    );
+    assert_eq!(config.sleep_max_seconds().expect("max validates"), 90);
+    assert!(
+        config.project_sleep_suggestion(),
+        "the ignored project suggestion is reported"
+    );
+
+    let project_only = root.join("project-only");
+    write(&project_only, "tools.sleep_max_seconds = 10\n");
+    let mut config = Config::default();
+    config
+        .load(&project_only, LayerKind::Project)
+        .expect("project loads");
+    assert_eq!(
+        config.sleep_max_seconds().expect("default max"),
+        config::DEFAULT_SLEEP_MAX_SECONDS
+    );
+
+    let bad = root.join("bad");
+    write(&bad, "tools.sleep_max_seconds = 9999\n");
+    let mut config = Config::default();
+    config.load(&bad, LayerKind::User).expect("key is known");
+    let error = config.sleep_max_seconds().expect_err("over the ceiling");
+    assert!(
+        matches!(error, ConfigError::InvalidValue { line: Some(1), .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn optional_builtins_are_user_layer_only_and_validated() {
     let root = scratch("builtins");
     let user = root.join("user");

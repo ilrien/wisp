@@ -46,6 +46,12 @@ pub const BUILTIN_WEB_SEARCH: &str = "web_search";
 pub const BUILTIN_SCHEDULE: &str = "schedule";
 /// The opt-in `agent` tool (delegation to a declared subagent specialist).
 pub const BUILTIN_AGENT: &str = "agent";
+/// The opt-in `sleep` tool (durable bounded timer wait).
+pub const BUILTIN_SLEEP: &str = "sleep";
+/// Default maximum for one `tool/sleep` wait, in seconds.
+pub const DEFAULT_SLEEP_MAX_SECONDS: u64 = 300;
+/// Hard ceiling for a configured `tool/sleep` wait, in seconds.
+pub const SLEEP_MAX_SECONDS_CEILING: u64 = 3600;
 
 /// Resolves the project config file: explicit env override, else
 /// `<cwd>/.wisp/config`. The project layer is checked into repos
@@ -263,6 +269,7 @@ fn is_known_key(key: &str) -> bool {
             | "plugins.dir"
             | "tools.builtins"
             | "tools.surface"
+            | "tools.sleep_max_seconds"
             | "policy.deny_tools"
             | "policy.approval"
             | "policy.destructive_ask" // legacy no-op; retained so old configs do not block startup
@@ -543,6 +550,11 @@ pub struct Config {
     /// that the suggestion was ignored.
     user_builtins: Option<(String, u32)>,
     project_builtins: Option<String>,
+    /// Raw user-layer `tools.sleep_max_seconds` entry: the timer wait
+    /// bound is operator configuration, so the project layer can only
+    /// suggest it (ignored with a notice).
+    user_sleep_max: Option<(String, u32)>,
+    project_sleep_max_seen: bool,
     /// Raw user-layer `tools.surface` entry: exact tool names the
     /// operator surfaces from deferred tools, so they read the user
     /// layer only. A project config cannot surface a tool for the
@@ -577,6 +589,8 @@ impl Default for Config {
             user_hooks: Vec::new(),
             user_builtins: None,
             project_builtins: None,
+            user_sleep_max: None,
+            project_sleep_max_seen: false,
             user_surface: None,
             project_surface: None,
             user_approval: Vec::new(),
@@ -655,6 +669,12 @@ impl Config {
                 }
                 (LayerKind::Project, "tools.builtins") => {
                     self.project_builtins = Some(entry.value.clone());
+                }
+                (LayerKind::User, "tools.sleep_max_seconds") => {
+                    self.user_sleep_max = Some((entry.value.clone(), entry.line));
+                }
+                (LayerKind::Project, "tools.sleep_max_seconds") => {
+                    self.project_sleep_max_seen = true;
                 }
                 (LayerKind::User, "tools.surface") => {
                     self.user_surface = Some((entry.value.clone(), entry.line));
@@ -1215,19 +1235,21 @@ impl Config {
                 && name != crate::BUILTIN_WEB_SEARCH
                 && name != crate::BUILTIN_SCHEDULE
                 && name != crate::BUILTIN_AGENT
+                && name != crate::BUILTIN_SLEEP
             {
                 return Err(ConfigError::InvalidValue {
                     path,
                     key: "tools.builtins".to_string(),
                     line: if *line == 0 { None } else { Some(*line) },
                     reason: format!(
-                        "unknown optional built-in `{name}` (available: {}, {}, {}, {}, {}, {})",
+                        "unknown optional built-in `{name}` (available: {}, {}, {}, {}, {}, {}, {})",
                         crate::BUILTIN_DIAGNOSTICS,
                         crate::BUILTIN_ASK_QUESTION,
                         crate::BUILTIN_WEB_FETCH,
                         crate::BUILTIN_WEB_SEARCH,
                         crate::BUILTIN_SCHEDULE,
-                        crate::BUILTIN_AGENT
+                        crate::BUILTIN_AGENT,
+                        crate::BUILTIN_SLEEP
                     ),
                 });
             }
@@ -1248,6 +1270,45 @@ impl Config {
     /// "ignored" notice rather than applying the suggestion.
     pub fn project_builtin_suggestion(&self) -> Option<&str> {
         self.project_builtins.as_deref()
+    }
+
+    /// The maximum wait one `tool/sleep` call may request, in seconds
+    /// (`tools.sleep_max_seconds`, user layer only). Absent means
+    /// [`DEFAULT_SLEEP_MAX_SECONDS`]; the value must be an integer from
+    /// 1 through [`SLEEP_MAX_SECONDS_CEILING`].
+    pub fn sleep_max_seconds(&self) -> Result<u64, ConfigError> {
+        let Some((raw, line)) = &self.user_sleep_max else {
+            return Ok(crate::DEFAULT_SLEEP_MAX_SECONDS);
+        };
+        let value = raw.trim();
+        let parsed = value.parse::<u64>().ok();
+        match parsed {
+            Some(seconds) if (1..=crate::SLEEP_MAX_SECONDS_CEILING).contains(&seconds) => {
+                Ok(seconds)
+            }
+            _ => {
+                let path = self
+                    .user_path
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("<user>"));
+                Err(ConfigError::InvalidValue {
+                    path,
+                    key: "tools.sleep_max_seconds".to_string(),
+                    line: if *line == 0 { None } else { Some(*line) },
+                    reason: format!(
+                        "expected an integer from 1 to {} seconds, got `{value}`",
+                        crate::SLEEP_MAX_SECONDS_CEILING
+                    ),
+                })
+            }
+        }
+    }
+
+    /// Whether the project layer carried a `tools.sleep_max_seconds`
+    /// suggestion. The timer bound is operator configuration, so
+    /// callers use this for an honest "ignored" notice.
+    pub fn project_sleep_suggestion(&self) -> bool {
+        self.project_sleep_max_seen
     }
 
     /// Validated web-tool settings from the user layer (`web.url_policy`,
@@ -1680,6 +1741,51 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("unknown optional built-in"), "{text}");
         assert!(text.contains("ask_question"), "{text}");
+    }
+
+    #[test]
+    fn tools_builtins_accepts_sleep_and_sleep_max_seconds_validates() {
+        let mut config = Config::default();
+        let entries = parse_layer(
+            "tools.builtins = sleep\ntools.sleep_max_seconds = 120\n",
+            Path::new("u"),
+        )
+        .expect("keys are known");
+        config.apply_layer(entries, LayerKind::User);
+        let names = config.builtin_tools().expect("names validate");
+        assert_eq!(names, vec![BUILTIN_SLEEP.to_string()]);
+        assert_eq!(config.sleep_max_seconds().expect("max validates"), 120);
+
+        let mut default = Config::default();
+        assert_eq!(
+            default.sleep_max_seconds().expect("default max"),
+            DEFAULT_SLEEP_MAX_SECONDS
+        );
+
+        for (case, value) in [
+            ("zero", "tools.sleep_max_seconds = 0\n"),
+            ("over", "tools.sleep_max_seconds = 3601\n"),
+            ("text", "tools.sleep_max_seconds = soon\n"),
+        ] {
+            let mut bad = Config::default();
+            let entries = parse_layer(value, Path::new("u")).expect("key is known");
+            bad.apply_layer(entries, LayerKind::User);
+            let error = bad.sleep_max_seconds().expect_err(case);
+            let text = error.to_string();
+            assert!(text.contains("tools.sleep_max_seconds"), "{case}: {text}");
+        }
+
+        let mut project = Config::default();
+        let entries =
+            parse_layer("tools.sleep_max_seconds = 60\n", Path::new("p")).expect("key is known");
+        project.apply_layer(entries, LayerKind::Project);
+        assert_eq!(
+            project
+                .sleep_max_seconds()
+                .expect("project suggestion ignored"),
+            DEFAULT_SLEEP_MAX_SECONDS
+        );
+        assert!(project.project_sleep_suggestion());
     }
 
     #[test]

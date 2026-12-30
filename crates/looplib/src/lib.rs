@@ -83,6 +83,15 @@ pub const ABANDONED_SCHEMA: &str = "eve/loop-abandoned-v0";
 pub const EDIT_RECEIPT_SCHEMA: &str = "eve/edit-receipt-v0";
 /// Physical provider and model selected for a submitted prompt.
 pub const TURN_PROVIDER_SCHEMA: &str = "eve/turn-provider-v0";
+/// Journal/wire schema tag for a parked `tool/sleep` timer wait.
+/// The payload is the tool's own JSON park record (call id, arguments,
+/// deadline); it rides the existing `Custom` envelope and is committed
+/// before the wait starts so a restart finds it.
+pub const SLEEP_PARK_SCHEMA: &str = "eve/sleep-park-v0";
+/// Journal/wire schema tag for a settled `tool/sleep` park. The payload
+/// is the tool's own JSON settle record; the pair (park, settle) and the
+/// journaled call frames dedupe a resumed park.
+pub const SLEEP_SETTLE_SCHEMA: &str = "eve/sleep-settle-v0";
 
 /// Journal/wire schema tag for a **run fact**: one settled call, or
 /// one approval the gate decided.
@@ -3025,6 +3034,22 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
         // turn would be lost if the operator closed the session here.
         self.writer.commit()?;
         Ok(())
+    }
+
+    /// Appends and commits one parked `tool/sleep` timer fact. The
+    /// commit is its own: the park must be durable before the wait
+    /// begins, or a process death during the wait would lose it.
+    pub fn append_sleep_park(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
+        let sequence = self.append_custom(SLEEP_PARK_SCHEMA, payload.to_vec())?;
+        self.writer.commit()?;
+        Ok(sequence)
+    }
+
+    /// Appends and commits one settled `tool/sleep` park fact.
+    pub fn append_sleep_settle(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
+        let sequence = self.append_custom(SLEEP_SETTLE_SCHEMA, payload.to_vec())?;
+        self.writer.commit()?;
+        Ok(sequence)
     }
 
     fn append_custom(&mut self, schema: &str, payload: Vec<u8>) -> Result<Sequence, WriterError> {

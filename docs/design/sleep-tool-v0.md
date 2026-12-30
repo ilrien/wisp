@@ -171,5 +171,8 @@ time from `parked_ms` to settle time.
 - `crates/config` tests: `tools.builtins = sleep` and
   `tools.sleep_max_seconds` validation (user layer only, range, project
   suggestion ignored).
-- `crates/looplib` tests: the park and settle custom facts round-trip
-  under their schemas and commit independently.
+- `crates/cli/src/authority.rs`: `tool/sleep` is absent from the default
+  catalog and present when the built-in is enabled.
+- The park and settle custom facts are written through the loop's
+  schema-tagged `Custom` envelope (`eve/sleep-park-v0`,
+  `eve/sleep-settle-v0`) and are exercised by the session tests above.

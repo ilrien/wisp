@@ -3,8 +3,9 @@
 Status: implemented contract. This is the host half of
 [`channels-v0.md`](channels-v0.md),
 [`channels-v1.md`](channels-v1.md),
-[`channels-v2.md`](channels-v2.md), [`channels-v3.md`](channels-v3.md), and
-[`channels-v4.md`](channels-v4.md): `crates/cli` implements the
+[`channels-v2.md`](channels-v2.md), [`channels-v3.md`](channels-v3.md),
+[`channels-v4.md`](channels-v4.md), and [`channels-v5.md`](channels-v5.md):
+`crates/cli` implements the
 `looplib::channel::SessionSink` the adapters deliver into, compiles the
 real outbound `HttpTransport`, and starts one adapter foreground with
 `wisp channels serve`. The adapter crate still holds no `corelib`
@@ -32,8 +33,8 @@ dependency and decides no session policy.
   and never retried or spooled. A long turn is silent on the platform
   until it settles.
 - **No multi-tenant hosting.** One owner, one adapter process. The Slack,
-  Telegram, GitHub, Linear, Twilio, Teams, and Chat SDK receivers remain
-  loopback-only;
+  Telegram, GitHub, Linear, Twilio, Teams, Chat SDK, and iMessage receivers
+  remain loopback-only;
   exposing one is the operator's tunnel or proxy, and the host adds no TLS,
   request logging, or rate limiting.
 - **No live network in tests.** Host tests inject a scripted turn runner
@@ -42,11 +43,11 @@ dependency and decides no session policy.
 ## The command
 
 ```
-wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
+wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
 ```
 
-- `discord`, `slack`, `telegram`, `github`, `linear`, `twilio`, `teams`, or
-  `chatsdk` selects the adapter. It is required; another word is a usage
+- `discord`, `slack`, `telegram`, `github`, `linear`, `twilio`, `teams`,
+  `chatsdk`, or `imessage` selects the adapter. It is required; another word is a usage
   error (exit `2`).
 - `--dir <channels-dir>` is required. It is the **channel sessions
   directory**: each conversation's session root is
@@ -64,14 +65,15 @@ wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> 
   (`https://discord.com` default), Slack (`https://slack.com` default),
   Telegram (`https://api.telegram.org` default), GitHub
   (`https://api.github.com` default), Linear (`https://api.linear.app`
-  default), Twilio (`https://api.twilio.com` default), or Teams
-  (`https://smba.trafficmanager.net/teams` default). It exists for
+  default), Twilio (`https://api.twilio.com` default), Teams
+  (`https://smba.trafficmanager.net/teams` default), or iMessage
+  (`https://api.linqapp.com/api/partner` default). It exists for
   proxies and loopback fixtures; the URL must be absolute `http://` or
   `https://`. It does not apply to `chatsdk`, whose reply URL is the
   configured `WISP_CHATSDK_REPLY_URL`; passing `--api-base` with `chatsdk`
   is a usage error.
 - `--port <port>` bounds the webhook receiver port for Slack, Telegram,
-  GitHub, Linear, Twilio, Teams, or Chat SDK (`0`, the default, asks for an
+  GitHub, Linear, Twilio, Teams, Chat SDK, or iMessage (`0`, the default, asks for an
   ephemeral loopback port). Passing `--port` with `discord` is a usage
   error.
 - `--demo` runs turn children with `wisp exec --demo` (local echo, no
@@ -94,6 +96,7 @@ session directory is touched:
 | linear | `WISP_LINEAR_OWNER_ID`, `WISP_LINEAR_WEBHOOK_SECRET`, `WISP_LINEAR_API_KEY` | `WISP_LINEAR_BOT_USERNAME` |
 | twilio | `WISP_TWILIO_OWNER_PHONE`, `WISP_TWILIO_AUTH_TOKEN`, `WISP_TWILIO_ACCOUNT_SID`, `WISP_TWILIO_WEBHOOK_URL` | — |
 | teams | `WISP_TEAMS_OWNER_ID`, `WISP_TEAMS_SECRET`, `WISP_TEAMS_TOKEN` | `WISP_TEAMS_BOT_NAME` |
+| imessage | `WISP_IMESSAGE_OWNER_HANDLE`, `WISP_IMESSAGE_WEBHOOK_SECRET`, `WISP_IMESSAGE_API_KEY` | `WISP_IMESSAGE_API_BASE` |
 
 - A missing or empty required variable refuses with exit `2` and a
   message naming the variable(s) only — never a value. The adapter's own
@@ -113,6 +116,7 @@ On start the host prints one line to stdout and flushes it:
 - Linear: `Linear receiver listening at http://127.0.0.1:<port>/linear/webhook`.
 - Twilio: `Twilio receiver listening at http://127.0.0.1:<port>/twilio/webhook`.
 - Teams: `Teams receiver listening at http://127.0.0.1:<port>/teams/webhook`.
+- iMessage: `iMessage receiver listening at http://127.0.0.1:<port>/imessage/webhook`.
 - Discord: `Wisp channels serve: discord gateway adapter running`.
 
 Adapter diagnostics go to stderr prefixed `channels: `; a log line never
@@ -508,17 +512,18 @@ queues.
   receivers, and reports a JSON refusal or non-2xx as an error.
 - `crates/cli/src/channel_cli.rs` (module tests) — serve plan parsing,
   adapter/flag refusals, per-adapter required variable names checked
-  through an injected lookup (never values), and the eight-adapter listing
+  through an injected lookup (never values), and the nine-adapter listing
   checks.
-- `crates/cli/tests/channels.rs` — the shipped binary: eight-adapter
+- `crates/cli/tests/channels.rs` — the shipped binary: nine-adapter
   `channels list`, `channels --help` / serve usage, missing-environment
   refusals exit `2` naming only the variables (no value ever printed),
   discord-only `--port` refusal, and end-to-end `channels serve
-  slack|telegram|github|linear|twilio|teams|chatsdk --demo` runs receiving
-  a signed Slack event, Telegram secret-header update, signed GitHub issue
-  comment, signed Linear comment, signed Twilio SMS, signed Teams activity,
-  or signed Chat SDK envelope and posting `chat.postMessage`, `sendMessage`,
-  the issue comment, the Linear `commentCreate` mutation, the Twilio
-  `Messages.json` form, a Bot Framework connector activity, or a Chat SDK
-  `{conversation, text}` JSON reply through the real HTTP transport to a
-  loopback receiver, with the derived session root created on disk.
+  slack|telegram|github|linear|twilio|teams|chatsdk|imessage --demo` runs
+  receiving a signed Slack event, Telegram secret-header update, signed
+  GitHub issue comment, signed Linear comment, signed Twilio SMS, signed
+  Teams activity, signed Chat SDK envelope, or signed iMessage webhook and
+  posting `chat.postMessage`, `sendMessage`, the issue comment, the Linear
+  `commentCreate` mutation, the Twilio `Messages.json` form, a Bot Framework
+  connector activity, a Chat SDK `{conversation, text}` JSON reply, or a
+  `message.parts` JSON reply through the real HTTP transport to a loopback
+  receiver, with the derived session root created on disk.

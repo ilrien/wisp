@@ -726,7 +726,13 @@ fn serve_missing_environment_exits_2_naming_only_variables_and_creates_nothing()
     board_cmd
         .env("WISP_BOARD_OWNER_ID", "owner-actor")
         .env("WISP_BOARD_SECRET", "board-secret-not-printed")
-        .args(["channels", "serve", "board", "--dir", channels_arg]);
+        .args([
+            "channels",
+            "serve",
+            "board",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
     let output = board_cmd.output().expect("wisp runs");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);

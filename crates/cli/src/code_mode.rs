@@ -36,10 +36,6 @@ pub(crate) const MAX_NAME_BYTES: usize = 64;
 pub(crate) const MAX_VAR_BYTES: usize = 32;
 /// Maximum tool name length.
 pub(crate) const MAX_TOOL_NAME_BYTES: usize = 128;
-/// The journal schema for a started script.
-pub(crate) const START_SCHEMA: &str = "eve/code-start-v0";
-/// The journal schema for a finished script.
-pub(crate) const TERMINAL_SCHEMA: &str = "eve/code-terminal-v0";
 
 /// A validated `tool/code` request.
 #[derive(Debug, Clone, PartialEq, Eq)]

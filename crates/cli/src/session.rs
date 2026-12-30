@@ -5558,6 +5558,7 @@ impl ChatSession {
                 schedule: false,
                 agent: false,
                 sleep: false,
+                code: false,
                 sleep_max_seconds: 0,
                 web: config::WebSettings::default(),
                 notices: Vec::new(),
@@ -23991,14 +23992,14 @@ pub(crate) mod tests {
             }
             let text = String::from_utf8_lossy(&event.payload);
             if let Some(body) = text
-                .strip_prefix(crate::code_mode::START_SCHEMA)
+                .strip_prefix(looplib::CODE_START_SCHEMA)
                 .and_then(|body| body.strip_prefix('\n'))
             {
                 if body.contains(&needle) {
                     starts += 1;
                 }
             } else if let Some(body) = text
-                .strip_prefix(crate::code_mode::TERMINAL_SCHEMA)
+                .strip_prefix(looplib::CODE_TERMINAL_SCHEMA)
                 .and_then(|body| body.strip_prefix('\n'))
             {
                 if body.contains(&needle) {

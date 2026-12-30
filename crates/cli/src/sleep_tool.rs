@@ -13,6 +13,7 @@
 //! duplicates a call whose frames already reached the journal.
 
 use provider::JVal;
+#[cfg(test)]
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -220,7 +221,7 @@ impl SleepClock for SystemSleepClock {
                 return SleepWait::Elapsed;
             }
             let remaining = deadline_ms - now;
-            std::thread::sleep(Duration::from_millis(remaining.min(WAIT_STEP_MS).max(1)));
+            std::thread::sleep(Duration::from_millis(remaining.clamp(1, WAIT_STEP_MS)));
         }
     }
 }

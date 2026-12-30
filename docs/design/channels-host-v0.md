@@ -33,7 +33,7 @@ dependency and decides no session policy.
   and never retried or spooled. A long turn is silent on the platform
   until it settles.
 - **No multi-tenant hosting.** One owner, one adapter process. The Slack,
-  Telegram, GitHub, Linear, Twilio, Teams, Chat SDK, and iMessage receivers
+  Telegram, GitHub, Linear, Twilio, Teams, Chat SDK, iMessage, and Board receivers
   remain loopback-only;
   exposing one is the operator's tunnel or proxy, and the host adds no TLS,
   request logging, or rate limiting.
@@ -43,11 +43,11 @@ dependency and decides no session policy.
 ## The command
 
 ```
-wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
+wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]
 ```
 
 - `discord`, `slack`, `telegram`, `github`, `linear`, `twilio`, `teams`,
-  `chatsdk`, or `imessage` selects the adapter. It is required; another word is a usage
+  `chatsdk`, `imessage`, or `board` selects the adapter. It is required; another word is a usage
   error (exit `2`).
 - `--dir <channels-dir>` is required. It is the **channel sessions
   directory**: each conversation's session root is
@@ -512,18 +512,19 @@ queues.
   receivers, and reports a JSON refusal or non-2xx as an error.
 - `crates/cli/src/channel_cli.rs` (module tests) — serve plan parsing,
   adapter/flag refusals, per-adapter required variable names checked
-  through an injected lookup (never values), and the nine-adapter listing
+  through an injected lookup (never values), and the ten-adapter listing
   checks.
-- `crates/cli/tests/channels.rs` — the shipped binary: nine-adapter
+- `crates/cli/tests/channels.rs` — the shipped binary: ten-adapter
   `channels list`, `channels --help` / serve usage, missing-environment
   refusals exit `2` naming only the variables (no value ever printed),
   discord-only `--port` refusal, and end-to-end `channels serve
-  slack|telegram|github|linear|twilio|teams|chatsdk|imessage --demo` runs
+  slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board --demo` runs
   receiving a signed Slack event, Telegram secret-header update, signed
   GitHub issue comment, signed Linear comment, signed Twilio SMS, signed
-  Teams activity, signed Chat SDK envelope, or signed iMessage webhook and
-  posting `chat.postMessage`, `sendMessage`, the issue comment, the Linear
-  `commentCreate` mutation, the Twilio `Messages.json` form, a Bot Framework
-  connector activity, a Chat SDK `{conversation, text}` JSON reply, or a
-  `message.parts` JSON reply through the real HTTP transport to a loopback
-  receiver, with the derived session root created on disk.
+  Teams activity, signed Chat SDK envelope, signed iMessage webhook, or
+  signed Board event and posting `chat.postMessage`, `sendMessage`, the
+  issue comment, the Linear `commentCreate` mutation, the Twilio
+  `Messages.json` form, a Bot Framework connector activity, a Chat SDK
+  `{conversation, text}` JSON reply, a `message.parts` JSON reply, or an
+  `{re, text}` `POST /messages` reply through the real HTTP transport to a
+  loopback receiver, with the derived session root created on disk.

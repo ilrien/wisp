@@ -1039,12 +1039,12 @@ mod tests {
 
     #[test]
     fn prepare_journals_prepared_and_fails_closed_when_image_is_missing() {
-        let (scripted, mut sandbox) = scripted(vec![ok(0, "sha256:image-id\n")]);
+        let (first, mut sandbox) = scripted(vec![ok(0, "sha256:image-id\n")]);
         let mut never = || false;
         sandbox
             .prepare(&mut never)
             .expect("a present image prepares");
-        let calls = scripted.calls();
+        let calls = first.calls();
         assert_eq!(
             calls[0],
             vec![
@@ -1071,7 +1071,7 @@ mod tests {
         );
         assert!(events[0].contains("\"network\":\"none\""), "{}", events[0]);
 
-        let (scripted, mut sandbox) = scripted(vec![fail(1, "No such image: wisp-test:latest")]);
+        let (second, mut sandbox) = scripted(vec![fail(1, "No such image: wisp-test:latest")]);
         let error = sandbox
             .prepare(&mut never)
             .expect_err("a missing image fails closed at prepare");
@@ -1081,11 +1081,7 @@ mod tests {
             error.contains("No such image"),
             "the daemon's own words survive: {error}"
         );
-        let verbs: Vec<String> = scripted
-            .calls()
-            .iter()
-            .map(|argv| argv[1].clone())
-            .collect();
+        let verbs: Vec<String> = second.calls().iter().map(|argv| argv[1].clone()).collect();
         assert_eq!(verbs, vec!["image"], "no container is created");
         assert!(
             sandbox.take_events().is_empty(),

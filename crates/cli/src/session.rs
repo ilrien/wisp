@@ -49179,11 +49179,8 @@ pub(crate) mod tests {
             .expect_err("a missing image fails closed at prepare");
         assert!(error.contains("not present"), "{error}");
         assert!(error.contains("No such image"), "{error}");
-        let verbs2: Vec<&str> = scripted2
-            .calls()
-            .iter()
-            .map(|argv| argv[1].as_str())
-            .collect();
+        let calls2 = scripted2.calls();
+        let verbs2: Vec<&str> = calls2.iter().map(|argv| argv[1].as_str()).collect();
         assert_eq!(verbs2, vec!["image"], "no container is created");
         assert!(
             docker_lifecycle_payloads(&dir2).is_empty(),

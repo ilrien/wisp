@@ -344,8 +344,8 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 | Subagents + remote agents | have (v0) | `docs/design/subagents-v0.md`, `subagent-specialists-v0.md`, `remote-agents-v0.md`; `crates/subagents`, `crates/cli/src/{agent_tool,remote_agents}.rs` | per-specialist sandbox/connections/hooks/extensions/channels, `taskId` resume, root-copy `agent` tool, remote OIDC/principal forwarding/tool passthrough |
 | Schedules + dynamic schedules | have (v0) | `docs/design/schedules-v0.md`, `dynamic-schedules-v0.md`; `crates/schedules`, `crates/cli/src/{schedules_cli,schedule_tool}.rs` | hosted or distributed scheduling, per-caller principals |
 | Hooks | have | `docs/design/hooks-v1.md`, `hooks-wiring-v0.md`, `hook-receipts-v0.md`; `crates/hooks`, `crates/cli/src/hooks_cli.rs` | authored-code hook context / server-side active-turn inspection |
-| Durable state (`defineState`) | missing | named checkpoints and goal ledger only | typed per-session slot API declared once at module scope |
-| Session context / session views | missing | none | authored `ctx` object and cross-surface session views/selectors |
+| Durable state (`defineState`) | partial (v0) | declared per-session JSON slots under `.wisp-chat/state/*.md` (`docs/design/session-state-v0.md`, `crates/cli/src/state_slots.rs`): opt-in `tools.builtins = state` `tool/state` (`get`/`set`/shallow `update`/`view`), per-slot byte bounds, journaled `eve/state-set-v0` facts (`crates/looplib/src/lib.rs`) reconstructed last-fact-wins on reopen/restore | authored `defineState` functions/typed schema beyond JSON, cross-session or tenant slots, hook/channel `ctx` forwarding, runtime slot creation/deletion |
+| Session context / session views | partial (v0) | `ExecutorCtx::session()` carries `SessionContext` (session id, branch id, turn) to loop-dispatched tool executors (`crates/looplib/src/lib.rs`); `tool/state` `view` is the documented read projection over the context and declared slots | hook-fact/channel-handler context forwarding, selector language, HTTP/CLI state views |
 | Evals | have (three layers) | `docs/design/evals-v0.md`, `behavioral-evals-v0.md`, `replay-diff-evals-v0.md`; `wisp eval run\|behavior\|diff` | LLM judge, datasets, external reporters, `mockModel`, live per-model comparison (stays behind an opt-in live workflow) |
 | Identity / OIDC / route auth | partial | provider auth and loopback per-process bearer token (`session-http-api-v0.md`); route auth verifier seam with `httpBasic`, EdDSA issuer JWT (pinned JWKS file or URL fetch), and fail-closed `placeholder` (`docs/design/route-auth-v0.md`, `crates/cli/src/route_auth.rs`) | `vercelOidc`, `localDev`, sign-in-with-Vercel, forwarded principals, hosted boundary (standing non-goal) |
 | Deployment | partial | native self-host install/release lane, OTel trace export `docs/design/otel-instrumentation-v0.md` (`crates/observe`, `crates/cli/src/otel.rs`) | workflow worlds (SQLite/Postgres replicas, multi-deployment routing), upgrade-stranding recovery; hosted managed stays a standing non-goal |
@@ -368,11 +368,12 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 - **Dynamic capabilities, durable state, session context** — the
   declarative dynamic-capability v0 slice ships
   (`docs/design/dynamic-capabilities-v0.md`: `.wisp-chat/dynamics/*.md`
-  rules resolved per turn with a journaled decision). Authored-code
-  contracts (`defineDynamic` functions, `defineState`, `ctx`, `ctx.memo`)
-  wait on the same TS-vs-Rust direction decision recorded for the roadmap;
-  nothing in the plugin ABI v0 can carry them today without a new
-  versioned contract.
+  rules resolved per turn with a journaled decision), and the Rust-native
+  durable-state/session-context v0 slice ships too
+  (`docs/design/session-state-v0.md`: `.wisp-chat/state/*.md` slots with
+  `tool/state` and `eve/state-set-v0` facts, plus `ExecutorCtx::session`).
+  Authored-code contracts (`defineDynamic` functions, `defineState` code,
+  `ctx.memo`) and hook/channel `ctx` forwarding remain open.
 - **UCP profile** — optional commerce protocol (JWK keys, signed responses);
   an owner decision whether the product targets it at all.
 - **Client SDK / `useEveAgent` hook / framework integrations** — no

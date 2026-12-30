@@ -313,6 +313,16 @@ further step starts, 16384-byte result), and computes nothing of its
 own: every effect is a cataloged tool call under the session's ambient
 user authority. The contract is in
 [`docs/design/code-mode-v0.md`](docs/design/code-mode-v0.md).
+The optional `tools.builtins = state` built-in exposes `tool/state`, a
+durable per-session state surface over declared JSON slots under
+`.wisp-chat/state/*.md`. A turn can `get`, `set`, or shallow-`update` a
+declared slot and read a bounded `view` of the session context (session
+id, branch, turn) and slots; each mutation journals an
+`eve/state-set-v0` fact, so a reopened or restored session rebuilds the
+value from the journal (last fact wins) and a slot falls back to its
+declared initial value only when no fact exists. Unknown slots, malformed
+declarations, and oversized values fail closed. The contract is in
+[`docs/design/session-state-v0.md`](docs/design/session-state-v0.md).
 `tool/web_fetch` is an in-process,
 text-only HTTP client with a per-hop SSRF address guard, redirect and body
 caps, and an optional `web.url_policy = seen-only` admission set.

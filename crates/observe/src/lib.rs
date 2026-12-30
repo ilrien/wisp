@@ -13,6 +13,7 @@
 //! (or [`session::StorageSnapshot::missing`]) by name — never
 //! fabricated as zero.
 
+pub mod otel;
 pub mod process;
 pub mod report;
 pub mod session;

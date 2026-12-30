@@ -26,6 +26,7 @@ mod channel_cli;
 mod channel_delivery;
 mod channel_host;
 mod channel_http;
+mod otel;
 mod cmd;
 mod command_contrib;
 mod complete;
@@ -2648,19 +2649,39 @@ fn run_headless(root: &Path, session: Option<&str>, require_history: bool) {
     }
 
     #[derive(Debug)]
-    struct ScriptedExecutor;
+    struct ScriptedExecutor {
+        session: String,
+    }
     impl ToolExecutor for ScriptedExecutor {
         fn execute(
             &mut self,
-            _ctx: &ExecutorCtx,
+            ctx: &ExecutorCtx,
             name: &str,
             _args: &[u8],
         ) -> Result<Vec<u8>, ToolError> {
-            if name == "tool/read" {
+            let call = ctx.call().map(|id| id.as_str().to_string());
+            let mut admitted = vec![("tool".to_string(), name.to_string())];
+            if let Some(call) = &call {
+                admitted.push(("call".to_string(), call.clone()));
+            }
+            crate::otel::fact("call_admitted", &self.session, None, &admitted);
+            let started = std::time::Instant::now();
+            let outcome = if name == "tool/read" {
                 Ok(b"m0-demo-bytes".to_vec())
             } else {
                 Err(ToolError::Unavailable("not scripted"))
-            }
+            };
+            let mut settled = admitted;
+            settled.push((
+                "status".to_string(),
+                if outcome.is_ok() { "done" } else { "failed" }.to_string(),
+            ));
+            settled.push((
+                "duration_ms".to_string(),
+                started.elapsed().as_millis().to_string(),
+            ));
+            crate::otel::fact("call_settled", &self.session, None, &settled);
+            outcome
         }
     }
 
@@ -2767,7 +2788,9 @@ fn run_headless(root: &Path, session: Option<&str>, require_history: bool) {
                 max_output_bytes: 1024,
             },
         },
-        ScriptedExecutor,
+        ScriptedExecutor {
+            session: session_id.as_str().to_string(),
+        },
         provider,
     )
     .unwrap_or_else(|error| {
@@ -2780,12 +2803,35 @@ fn run_headless(root: &Path, session: Option<&str>, require_history: bool) {
             eprintln!("could not journal session start: {error}");
             std::process::exit(1);
         });
+    let otel_session = session_id.as_str().to_string();
+    crate::otel::fact("session_started", &otel_session, None, &[]);
+    crate::otel::fact(
+        "turn_started",
+        &otel_session,
+        None,
+        &[("turn".to_string(), "1".to_string())],
+    );
     let report = match agent_loop.run(0) {
         Ok(report) => report,
         Err(error) => {
             if let Err(phase_error) = agent_loop.append_session_phase(SessionPhase::Failed) {
                 eprintln!("could not journal failed session phase: {phase_error}");
             }
+            crate::otel::fact(
+                "turn_completed",
+                &otel_session,
+                None,
+                &[
+                    ("turn".to_string(), "1".to_string()),
+                    ("outcome".to_string(), "failed".to_string()),
+                ],
+            );
+            crate::otel::fact(
+                "session_finished",
+                &otel_session,
+                None,
+                &[("outcome".to_string(), "failed".to_string())],
+            );
             eprintln!("loop run failed: {error}");
             std::process::exit(1);
         }
@@ -2801,6 +2847,26 @@ fn run_headless(root: &Path, session: Option<&str>, require_history: bool) {
             eprintln!("could not journal terminal session phase: {error}");
             std::process::exit(1);
         });
+    let outcome_word = if report.outcome == Some(RunOutcome::Completed) {
+        "completed"
+    } else {
+        "failed"
+    };
+    crate::otel::fact(
+        "turn_completed",
+        &otel_session,
+        None,
+        &[
+            ("turn".to_string(), "1".to_string()),
+            ("outcome".to_string(), outcome_word.to_string()),
+        ],
+    );
+    crate::otel::fact(
+        "session_finished",
+        &otel_session,
+        None,
+        &[("outcome".to_string(), outcome_word.to_string())],
+    );
     drop(agent_loop);
     println!(
         "outcome={:?} turns={} settled={} failed={} unknown={} denied={}",

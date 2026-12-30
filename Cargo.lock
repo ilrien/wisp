@@ -1114,6 +1114,7 @@ name = "observe"
 version = "0.1.0"
 dependencies = [
  "corelib",
+ "provider",
  "rustix 1.1.5",
 ]
 

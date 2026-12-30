@@ -171,11 +171,20 @@ fn agent_minimal_template_lists_and_opens_cleanly() {
 
     assert_list_verbs(&project, &home, "project-notes", "daily-summary");
 
-    let (out, err) = chat(&scratch, &project, &home, "/agents assistant\n/quit\n");
+    let (out, err) = chat(
+        &scratch,
+        &project,
+        &home,
+        "/agents assistant\n/tools\n/quit\n",
+    );
     let text = format!("{out}{err}");
     assert!(
         text.contains("agent set to assistant"),
         "agent brief validates and selects: {text}"
+    );
+    assert!(
+        text.contains("project__save_memory"),
+        "the memory slot binds its provider tools: {text}"
     );
     assert!(
         !text.contains("invalid:") && !text.contains("unknown agent"),
@@ -204,7 +213,7 @@ fn agent_coding_template_lists_and_opens_cleanly() {
         &scratch,
         &project,
         &home,
-        "/agents coder\n/agents reviewer\n/agents researcher\n/quit\n",
+        "/agents coder\n/agents reviewer\n/agents researcher\n/tools\n/quit\n",
     );
     let text = format!("{out}{err}");
     assert!(
@@ -228,7 +237,11 @@ fn agent_coding_template_lists_and_opens_cleanly() {
         "memory slot loads: {text}"
     );
     assert!(
-        text.contains("connections: loaded example (1 tool(s))"),
-        "the local-spec connection loads: {text}"
+        text.contains("example__status"),
+        "the local-spec connection exposes its mapped tool: {text}"
+    );
+    assert!(
+        text.contains("project__save_memory"),
+        "the memory slot binds its provider tools: {text}"
     );
 }

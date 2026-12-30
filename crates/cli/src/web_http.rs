@@ -60,9 +60,11 @@ pub(crate) struct ExchangeRequest<'a> {
     /// Caller headers (name, value); transport-owned headers are added
     /// by this module.
     pub(crate) headers: &'a [(&'a str, &'a str)],
-    /// Request body (adds `Content-Type: application/json` and
-    /// `Content-Length`); `None` sends no body.
+    /// Request body (adds `Content-Type` and `Content-Length`); `None`
+    /// sends no body.
     pub(crate) body: Option<&'a [u8]>,
+    /// Content type for the body; `None` uses `application/json`.
+    pub(crate) content_type: Option<&'a str>,
     pub(crate) max_body: usize,
     /// When true an oversize body is cut at `max_body` and reported as
     /// `truncated`; when false it is an error.
@@ -101,6 +103,11 @@ pub(crate) fn exchange(request: &ExchangeRequest<'_>) -> Result<ExchangeResponse
             return Err(format!("request header {name:?} is not writable"));
         }
     }
+    if let Some(content_type) = request.content_type {
+        if !valid_header_value(content_type) {
+            return Err("request content type is not writable".to_string());
+        }
+    }
     let tcp = connect_with_deadline(request.addrs, request.deadline)?;
     let mut stream = if request.scheme == "https" {
         Stream::Tls(upgrade_tls(tcp, request.tls_name, request.deadline)?)
@@ -125,7 +132,9 @@ pub(crate) fn exchange(request: &ExchangeRequest<'_>) -> Result<ExchangeResponse
         head.push_str("\r\n");
     }
     if let Some(body) = request.body {
-        head.push_str("Content-Type: application/json\r\nContent-Length: ");
+        head.push_str("Content-Type: ");
+        head.push_str(request.content_type.unwrap_or("application/json"));
+        head.push_str("\r\nContent-Length: ");
         head.push_str(&body.len().to_string());
         head.push_str("\r\n");
     }
@@ -665,6 +674,11 @@ pub(crate) fn exchange_lines(
             return Err(format!("request header {name:?} is not writable"));
         }
     }
+    if let Some(content_type) = request.content_type {
+        if !valid_header_value(content_type) {
+            return Err("request content type is not writable".to_string());
+        }
+    }
     let tcp = connect_with_deadline(request.addrs, request.deadline)?;
     let mut stream = if request.scheme == "https" {
         Stream::Tls(upgrade_tls(tcp, request.tls_name, request.deadline)?)
@@ -689,7 +703,9 @@ pub(crate) fn exchange_lines(
         head.push_str("\r\n");
     }
     if let Some(body) = request.body {
-        head.push_str("Content-Type: application/json\r\nContent-Length: ");
+        head.push_str("Content-Type: ");
+        head.push_str(request.content_type.unwrap_or("application/json"));
+        head.push_str("\r\nContent-Length: ");
         head.push_str(&body.len().to_string());
         head.push_str("\r\n");
     }
@@ -942,6 +958,7 @@ mod tests {
             addrs,
             headers,
             body,
+            content_type: None,
             max_body,
             truncate_body,
             deadline: Instant::now() + timeout,

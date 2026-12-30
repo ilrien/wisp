@@ -57,6 +57,26 @@ pub const MAX_REF_DEPTH: usize = 16;
 pub const MAX_URL_BYTES: usize = 2048;
 /// Largest `statusText` returned in a shaped 2xx result (bytes).
 pub const MAX_STATUS_TEXT_BYTES: usize = 128;
+/// Largest `response.pick` paths in one connection declaration.
+pub const MAX_RESPONSE_PICK_PATHS: usize = 16;
+/// Largest dot-separated segments in one `response.pick` path.
+pub const MAX_RESPONSE_PICK_DEPTH: usize = 8;
+/// Largest `response.pick` path (bytes).
+pub const MAX_RESPONSE_PICK_PATH_BYTES: usize = 128;
+/// Default OAuth2 client-credentials refresh skew (milliseconds).
+pub const DEFAULT_OAUTH_EXPIRY_SKEW_MS: u64 = 30_000;
+/// Largest accepted OAuth2 client-credentials refresh skew (milliseconds).
+pub const MAX_OAUTH_EXPIRY_SKEW_MS: u64 = 300_000;
+/// Default token lifetime when a token response omits `expires_in` (seconds).
+pub const DEFAULT_OAUTH_TOKEN_TTL_SECONDS: f64 = 60.0;
+/// Largest accepted token lifetime in seconds (seven days).
+pub const MAX_OAUTH_TOKEN_TTL_SECONDS: f64 = 604_800.0;
+/// Largest OAuth2 `scope` string (bytes).
+pub const MAX_OAUTH_SCOPE_BYTES: usize = 256;
+/// Largest accepted OAuth2 access token (bytes).
+pub const MAX_ACCESS_TOKEN_BYTES: usize = 8192;
+/// Largest accepted token-endpoint response body (bytes).
+pub const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// Where the connection's OpenAPI document comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,15 +94,68 @@ pub enum OperationFilter {
     Block(Vec<String>),
 }
 
-/// Env-named header authentication: no secret value is stored in config.
+/// Env-named static header authentication: no secret value is stored in
+/// config.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthConfig {
+pub struct EnvAuth {
     /// Environment variable read at call time.
     pub env: String,
     /// Header receiving the value (default `Authorization`).
     pub header: String,
     /// Prefix prepended to the value (default `Bearer `).
     pub prefix: String,
+}
+
+/// HTTP Basic authentication from two environment variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BasicAuth {
+    pub username_env: String,
+    pub password_env: String,
+    /// Header receiving the encoded value (default `Authorization`).
+    pub header: String,
+}
+
+/// OAuth2 client-credentials authentication: client id/secret env names,
+/// a token endpoint, and a cached access token refreshed before expiry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuth2ClientCredentialsAuth {
+    pub token_url: String,
+    pub client_id_env: String,
+    pub client_secret_env: String,
+    pub scope: Option<String>,
+    /// Header receiving the access token (default `Authorization`).
+    pub header: String,
+    /// Prefix prepended to the token (default `Bearer `).
+    pub prefix: String,
+    /// Refresh this many milliseconds before the token's expiry.
+    pub expiry_skew_ms: u64,
+}
+
+/// Per-connection credential shape; no secret value is ever stored in config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthConfig {
+    Env(EnvAuth),
+    Basic(BasicAuth),
+    OAuth2ClientCredentials(OAuth2ClientCredentialsAuth),
+}
+
+impl AuthConfig {
+    /// Header this credential is sent in.
+    pub fn header(&self) -> &str {
+        match self {
+            AuthConfig::Env(auth) => &auth.header,
+            AuthConfig::Basic(auth) => &auth.header,
+            AuthConfig::OAuth2ClientCredentials(auth) => &auth.header,
+        }
+    }
+}
+
+/// Optional per-connection `response.pick` projection applied to the
+/// parsed JSON body of a 2xx response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseMap {
+    /// Dot-separated object key paths; missing paths are omitted.
+    pub pick: Vec<String>,
 }
 
 /// One parsed `.wisp-chat/connections/<name>.json` declaration.
@@ -95,6 +168,7 @@ pub struct ConnectionDeclaration {
     pub headers: Vec<(String, String)>,
     pub timeout_ms: u64,
     pub operations: Option<OperationFilter>,
+    pub response: Option<ResponseMap>,
 }
 
 /// Parameter location supported by v0 (`in: cookie` is refused).
@@ -147,6 +221,7 @@ pub struct OpenApiConnection {
     pub headers: Vec<(String, String)>,
     pub timeout_ms: u64,
     pub operations: Vec<OpenApiOperation>,
+    pub response: Option<ResponseMap>,
 }
 
 fn conn_err(name: &str, reason: &str) -> String {
@@ -468,6 +543,231 @@ fn optional_string(
     }
 }
 
+fn auth_header_field(
+    name: &str,
+    pairs: &[(String, JVal)],
+    default_header: &str,
+) -> Result<String, String> {
+    let header = optional_string(pairs, "header", "auth")
+        .map_err(|reason| conn_err(name, &reason))?
+        .unwrap_or_else(|| default_header.to_string());
+    if !valid_header_name(&header) {
+        return Err(conn_err(name, "auth.header is not a valid header name"));
+    }
+    if auth_header_forbidden(&header) {
+        return Err(conn_err(
+            name,
+            &format!("auth.header {header:?} is transport-owned or reserved"),
+        ));
+    }
+    Ok(header)
+}
+
+fn auth_prefix_field(
+    name: &str,
+    pairs: &[(String, JVal)],
+    default_prefix: &str,
+) -> Result<String, String> {
+    let prefix = optional_string(pairs, "prefix", "auth")
+        .map_err(|reason| conn_err(name, &reason))?
+        .unwrap_or_else(|| default_prefix.to_string());
+    if !valid_header_value(&prefix, 128) {
+        return Err(conn_err(
+            name,
+            "auth.prefix must be header-safe ASCII of at most 128 bytes",
+        ));
+    }
+    Ok(prefix)
+}
+
+fn auth_env_field(name: &str, pairs: &[(String, JVal)], key: &str) -> Result<String, String> {
+    let env = required_string(pairs, key, "auth").map_err(|reason| conn_err(name, &reason))?;
+    if !valid_env_name(&env) {
+        return Err(conn_err(
+            name,
+            &format!(
+                "auth.{key} must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*, 1..=64 bytes)"
+            ),
+        ));
+    }
+    Ok(env)
+}
+
+fn parse_auth(name: &str, value: &JVal) -> Result<AuthConfig, String> {
+    let auth_pairs = as_object(value, "auth").map_err(|reason| conn_err(name, &reason))?;
+    let kind = match field(auth_pairs, "type") {
+        None => "env",
+        Some(JVal::Str(kind)) => kind.as_str(),
+        Some(_) => {
+            return Err(conn_err(
+                name,
+                "auth.type must be a string (env, basic, or oauth2_client_credentials)",
+            ))
+        }
+    };
+    match kind {
+        "env" => {
+            check_strict_fields(auth_pairs, &["type", "env", "header", "prefix"], "auth")
+                .map_err(|reason| conn_err(name, &reason))?;
+            let env = auth_env_field(name, auth_pairs, "env")?;
+            let header = auth_header_field(name, auth_pairs, "Authorization")?;
+            let prefix = auth_prefix_field(name, auth_pairs, "Bearer ")?;
+            Ok(AuthConfig::Env(EnvAuth {
+                env,
+                header,
+                prefix,
+            }))
+        }
+        "basic" => {
+            check_strict_fields(
+                auth_pairs,
+                &["type", "username_env", "password_env", "header"],
+                "auth",
+            )
+            .map_err(|reason| conn_err(name, &reason))?;
+            let username_env = auth_env_field(name, auth_pairs, "username_env")?;
+            let password_env = auth_env_field(name, auth_pairs, "password_env")?;
+            let header = auth_header_field(name, auth_pairs, "Authorization")?;
+            Ok(AuthConfig::Basic(BasicAuth {
+                username_env,
+                password_env,
+                header,
+            }))
+        }
+        "oauth2_client_credentials" => {
+            check_strict_fields(
+                auth_pairs,
+                &[
+                    "type",
+                    "token_url",
+                    "client_id_env",
+                    "client_secret_env",
+                    "scope",
+                    "header",
+                    "prefix",
+                    "expiry_skew_ms",
+                ],
+                "auth",
+            )
+            .map_err(|reason| conn_err(name, &reason))?;
+            let token_url = required_string(auth_pairs, "token_url", "auth")
+                .map_err(|reason| conn_err(name, &reason))?;
+            validate_base_url(&token_url)
+                .map_err(|reason| conn_err(name, &format!("auth.token_url: {reason}")))?;
+            let client_id_env = auth_env_field(name, auth_pairs, "client_id_env")?;
+            let client_secret_env = auth_env_field(name, auth_pairs, "client_secret_env")?;
+            let scope = optional_string(auth_pairs, "scope", "auth")
+                .map_err(|reason| conn_err(name, &reason))?;
+            if let Some(scope) = &scope {
+                if scope.is_empty()
+                    || scope.len() > MAX_OAUTH_SCOPE_BYTES
+                    || !scope.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+                {
+                    return Err(conn_err(
+                        name,
+                        &format!(
+                            "auth.scope must be 1..={MAX_OAUTH_SCOPE_BYTES} printable ASCII bytes"
+                        ),
+                    ));
+                }
+            }
+            let header = auth_header_field(name, auth_pairs, "Authorization")?;
+            let prefix = auth_prefix_field(name, auth_pairs, "Bearer ")?;
+            let expiry_skew_ms = match field(auth_pairs, "expiry_skew_ms") {
+                None => DEFAULT_OAUTH_EXPIRY_SKEW_MS,
+                Some(JVal::Int(raw))
+                    if *raw >= 0 && *raw <= MAX_OAUTH_EXPIRY_SKEW_MS as i64 =>
+                {
+                    *raw as u64
+                }
+                Some(_) => {
+                    return Err(conn_err(
+                        name,
+                        &format!(
+                            "auth.expiry_skew_ms must be an integer between 0 and {MAX_OAUTH_EXPIRY_SKEW_MS}"
+                        ),
+                    ))
+                }
+            };
+            Ok(AuthConfig::OAuth2ClientCredentials(
+                OAuth2ClientCredentialsAuth {
+                    token_url,
+                    client_id_env,
+                    client_secret_env,
+                    scope,
+                    header,
+                    prefix,
+                    expiry_skew_ms,
+                },
+            ))
+        }
+        other => Err(conn_err(
+            name,
+            &format!(
+                "auth.type {other:?} is not supported (use env, basic, or oauth2_client_credentials)"
+            ),
+        )),
+    }
+}
+
+fn parse_response_map(name: &str, value: &JVal) -> Result<ResponseMap, String> {
+    let pairs = as_object(value, "response").map_err(|reason| conn_err(name, &reason))?;
+    check_strict_fields(pairs, &["pick"], "response").map_err(|reason| conn_err(name, &reason))?;
+    let pick_value = field(pairs, "pick")
+        .ok_or_else(|| conn_err(name, "response: missing required field \"pick\""))?;
+    let JVal::Arr(items) = pick_value else {
+        return Err(conn_err(
+            name,
+            "response.pick must be an array of field paths",
+        ));
+    };
+    if items.is_empty() || items.len() > MAX_RESPONSE_PICK_PATHS {
+        return Err(conn_err(
+            name,
+            &format!("response.pick must hold 1..={MAX_RESPONSE_PICK_PATHS} paths"),
+        ));
+    }
+    let mut paths = Vec::with_capacity(items.len());
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let JVal::Str(path) = item else {
+            return Err(conn_err(name, "response.pick entries must be strings"));
+        };
+        if path.is_empty()
+            || path.len() > MAX_RESPONSE_PICK_PATH_BYTES
+            || !path
+                .bytes()
+                .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'"' && byte != b'\\')
+        {
+            return Err(conn_err(
+                name,
+                &format!(
+                    "response.pick entries must be 1..={MAX_RESPONSE_PICK_PATH_BYTES} visible ASCII bytes"
+                ),
+            ));
+        }
+        let segments: Vec<&str> = path.split('.').collect();
+        if segments.len() > MAX_RESPONSE_PICK_DEPTH
+            || segments.iter().any(|segment| segment.is_empty())
+        {
+            return Err(conn_err(
+                name,
+                &format!(
+                    "response.pick entry {path:?} must have 1..={MAX_RESPONSE_PICK_DEPTH} non-empty dot-separated segments"
+                ),
+            ));
+        }
+        if !seen.insert(path.clone()) {
+            return Err(conn_err(
+                name,
+                &format!("duplicate response.pick entry {path:?}"),
+            ));
+        }
+        paths.push(path.clone());
+    }
+    Ok(ResponseMap { pick: paths })
+}
+
 /// Parses and validates one connection declaration file's text. The
 /// connection name is the file stem; errors name the connection and
 /// the problem and never contain a secret value.
@@ -495,6 +795,7 @@ pub fn parse_declaration(name: &str, text: &str) -> Result<ConnectionDeclaration
             "headers",
             "timeout_ms",
             "operations",
+            "response",
         ],
         "declaration",
     )
@@ -565,45 +866,7 @@ pub fn parse_declaration(name: &str, text: &str) -> Result<ConnectionDeclaration
 
     let auth = match field(pairs, "auth") {
         None => None,
-        Some(value) => {
-            let auth_pairs = as_object(value, "auth").map_err(|reason| conn_err(name, &reason))?;
-            check_strict_fields(auth_pairs, &["env", "header", "prefix"], "auth")
-                .map_err(|reason| conn_err(name, &reason))?;
-            let env = required_string(auth_pairs, "env", "auth")
-                .map_err(|reason| conn_err(name, &reason))?;
-            if !valid_env_name(&env) {
-                return Err(conn_err(
-                    name,
-                    "auth.env must be an environment variable name ([A-Za-z_][A-Za-z0-9_]*, 1..=64 bytes)",
-                ));
-            }
-            let header = optional_string(auth_pairs, "header", "auth")
-                .map_err(|reason| conn_err(name, &reason))?
-                .unwrap_or_else(|| "Authorization".to_string());
-            if !valid_header_name(&header) {
-                return Err(conn_err(name, "auth.header is not a valid header name"));
-            }
-            if auth_header_forbidden(&header) {
-                return Err(conn_err(
-                    name,
-                    &format!("auth.header {header:?} is transport-owned or reserved"),
-                ));
-            }
-            let prefix = optional_string(auth_pairs, "prefix", "auth")
-                .map_err(|reason| conn_err(name, &reason))?
-                .unwrap_or_else(|| "Bearer ".to_string());
-            if !valid_header_value(&prefix, 128) {
-                return Err(conn_err(
-                    name,
-                    "auth.prefix must be header-safe ASCII of at most 128 bytes",
-                ));
-            }
-            Some(AuthConfig {
-                env,
-                header,
-                prefix,
-            })
-        }
+        Some(value) => Some(parse_auth(name, value)?),
     };
 
     let mut headers = Vec::new();
@@ -634,7 +897,7 @@ pub fn parse_declaration(name: &str, text: &str) -> Result<ConnectionDeclaration
                 ));
             }
             if let Some(auth) = &auth {
-                if auth.header.eq_ignore_ascii_case(header_name) {
+                if auth.header().eq_ignore_ascii_case(header_name) {
                     return Err(conn_err(
                         name,
                         &format!("static header {header_name:?} conflicts with the auth header"),
@@ -740,6 +1003,11 @@ pub fn parse_declaration(name: &str, text: &str) -> Result<ConnectionDeclaration
         }
     };
 
+    let response = match field(pairs, "response") {
+        None => None,
+        Some(value) => Some(parse_response_map(name, value)?),
+    };
+
     Ok(ConnectionDeclaration {
         description,
         spec,
@@ -748,6 +1016,7 @@ pub fn parse_declaration(name: &str, text: &str) -> Result<ConnectionDeclaration
         headers,
         timeout_ms,
         operations,
+        response,
     })
 }
 
@@ -1526,6 +1795,7 @@ pub fn build_connection(
         headers: declaration.headers.clone(),
         timeout_ms: declaration.timeout_ms,
         operations,
+        response: declaration.response.clone(),
     })
 }
 
@@ -1621,6 +1891,67 @@ pub fn shape_response(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<String, String> {
+    shape_response_mapped(status, status_text, headers, body, None)
+}
+
+fn pick_path(source: &JVal, segments: &[&str]) -> Option<JVal> {
+    let mut current = source;
+    for segment in segments {
+        let JVal::Obj(pairs) = current else {
+            return None;
+        };
+        current = pairs
+            .iter()
+            .find(|(key, _)| key == segment)
+            .map(|(_, value)| value)?;
+    }
+    Some(current.clone())
+}
+
+fn insert_picked(dest: &mut BTreeMap<String, JVal>, segments: &[&str], value: JVal) {
+    let Some((head, tail)) = segments.split_first() else {
+        return;
+    };
+    if tail.is_empty() {
+        dest.insert((*head).to_string(), value);
+        return;
+    }
+    let mut children = match dest.remove(*head) {
+        Some(JVal::Obj(pairs)) => pairs.into_iter().collect::<BTreeMap<String, JVal>>(),
+        _ => BTreeMap::new(),
+    };
+    insert_picked(&mut children, tail, value);
+    dest.insert(
+        (*head).to_string(),
+        JVal::Obj(children.into_iter().collect()),
+    );
+}
+
+/// Projects a parsed JSON body onto the `response.pick` paths. Missing
+/// paths are omitted; a non-object body refuses the call.
+pub fn project_body(body: &JVal, map: &ResponseMap) -> Result<JVal, String> {
+    if !matches!(body, JVal::Obj(_)) {
+        return Err("response mapping requires a JSON object body".to_string());
+    }
+    let mut root: BTreeMap<String, JVal> = BTreeMap::new();
+    for path in &map.pick {
+        let segments: Vec<&str> = path.split('.').collect();
+        if let Some(value) = pick_path(body, &segments) {
+            insert_picked(&mut root, &segments, value);
+        }
+    }
+    Ok(JVal::Obj(root.into_iter().collect()))
+}
+
+/// Shapes a 2xx response, applying an optional `response.pick`
+/// projection to the JSON body before rendering.
+pub fn shape_response_mapped(
+    status: u16,
+    status_text: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    response: Option<&ResponseMap>,
+) -> Result<String, String> {
     if !(200..300).contains(&status) {
         return Err(format!("status {status} is not a 2xx response"));
     }
@@ -1641,7 +1972,7 @@ pub fn shape_response(
                 .to_ascii_lowercase()
         })
         .unwrap_or_default();
-    let body_json = if media == "application/json" || media.ends_with("+json") {
+    let mut body_json = if media == "application/json" || media.ends_with("+json") {
         if body.is_empty() {
             JVal::Null
         } else {
@@ -1657,6 +1988,9 @@ pub fn shape_response(
             "response Content-Type {media:?} is not supported (only JSON and text responses are returned)"
         ));
     };
+    if let Some(map) = response {
+        body_json = project_body(&body_json, map)?;
+    }
     let reason = clean_error_body(status_text.as_bytes(), MAX_STATUS_TEXT_BYTES);
     let rendered_body = if let JVal::Str(text) = &body_json {
         esc(text)

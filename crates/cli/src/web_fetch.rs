@@ -113,6 +113,7 @@ pub(crate) fn fetch_url(
             addrs: &admitted.addrs,
             headers: &[("Accept", ACCEPT), ("Accept-Encoding", "identity")],
             body: None,
+            content_type: None,
             max_body: MAX_BODY_BYTES,
             truncate_body: true,
             deadline,

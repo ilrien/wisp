@@ -424,6 +424,7 @@ fn fetch_jwks(url: &str) -> Result<Vec<u8>, String> {
         addrs: &addrs,
         headers: &[],
         body: None,
+        content_type: None,
         max_body: MAX_JWKS_BYTES,
         truncate_body: false,
         deadline,

@@ -4,9 +4,10 @@
 
 use mcps::openapi::{
     build_connection, check_namespaces, clean_error_body, contribution, mapped_tool_name,
-    parse_declaration, parse_spec_text, shape_response, validate_base_url,
-    validate_connection_name, validate_spec_url, SpecSource, MAX_DECLARATION_BYTES,
-    MAX_ERROR_BODY_BYTES, MAX_OPERATIONS, MAX_RESPONSE_BYTES, MAX_SPEC_BYTES,
+    parse_declaration, parse_spec_text, project_body, shape_response, shape_response_mapped,
+    validate_base_url, validate_connection_name, validate_spec_url, AuthConfig, ResponseMap,
+    SpecSource, MAX_DECLARATION_BYTES, MAX_ERROR_BODY_BYTES, MAX_OPERATIONS, MAX_RESPONSE_BYTES,
+    MAX_SPEC_BYTES,
 };
 use pluginapi::approval::ParamKind;
 use provider::JVal;
@@ -401,7 +402,10 @@ fn declaration_round_trips_auth_headers_and_filters() {
         SpecSource::Url("http://127.0.0.1:8080/openapi.json".to_string())
     );
     assert_eq!(decl.base_url.as_deref(), Some("https://api.example.com"));
-    let auth = decl.auth.expect("auth present");
+    let auth = match decl.auth.expect("auth present") {
+        AuthConfig::Env(profile) => profile,
+        other => panic!("expected env auth, got {other:?}"),
+    };
     assert_eq!(auth.env, "CRM_API_KEY");
     assert_eq!(auth.header, "X-Api-Key");
     assert_eq!(auth.prefix, "");
@@ -528,4 +532,119 @@ fn connection_base_url_from_spec_servers_and_ref_cycles() {
     let error =
         build_connection("petstore", &decl, &spec_value(cyclic)).expect_err("ref cycle refuses");
     assert!(error.contains("$ref"), "{error}");
+}
+
+#[test]
+fn auth_shapes_parse_strictly_without_literal_secrets() {
+    let base = r#""description":"d","spec_path":"s.json""#;
+    let text = format!(
+        r#"{{{base},"auth":{{"type":"basic","username_env":"API_USER","password_env":"API_PASS","header":"X-Basic"}}}}"#
+    );
+    let decl = parse_declaration("crm", &text).expect("basic auth parses");
+    let AuthConfig::Basic(basic) = decl.auth.expect("auth present") else {
+        panic!("expected basic auth");
+    };
+    assert_eq!(basic.username_env, "API_USER");
+    assert_eq!(basic.password_env, "API_PASS");
+    assert_eq!(basic.header, "X-Basic");
+
+    let text = format!(
+        r#"{{{base},"auth":{{"type":"oauth2_client_credentials","token_url":"https://auth.example.com/token","client_id_env":"API_ID","client_secret_env":"API_SECRET","scope":"read pets","expiry_skew_ms":1000}}}}"#
+    );
+    let decl = parse_declaration("crm", &text).expect("oauth2 auth parses");
+    let AuthConfig::OAuth2ClientCredentials(oauth) = decl.auth.expect("auth present") else {
+        panic!("expected oauth2 auth");
+    };
+    assert_eq!(oauth.token_url, "https://auth.example.com/token");
+    assert_eq!(oauth.client_id_env, "API_ID");
+    assert_eq!(oauth.client_secret_env, "API_SECRET");
+    assert_eq!(oauth.scope.as_deref(), Some("read pets"));
+    assert_eq!(oauth.header, "Authorization");
+    assert_eq!(oauth.prefix, "Bearer ");
+    assert_eq!(oauth.expiry_skew_ms, 1000);
+
+    for (auth, needle) in [
+        (
+            r#"{"type":"basic","username_env":"U","password_env":"P","secret":"literal"}"#,
+            "unknown field \"secret\"",
+        ),
+        (
+            r#"{"type":"basic","username_env":"U"}"#,
+            "missing required field \"password_env\"",
+        ),
+        (
+            r#"{"type":"oauth2_client_credentials","token_url":"http://auth.example.com/token","client_id_env":"I","client_secret_env":"S"}"#,
+            "loopback hosts",
+        ),
+        (
+            r#"{"type":"oauth2_client_credentials","token_url":"https://auth.example.com/token","client_id_env":"I","client_secret_env":"S","scope":""}"#,
+            "auth.scope",
+        ),
+        (
+            r#"{"type":"oauth2_client_credentials","token_url":"https://auth.example.com/token","client_id_env":"I","client_secret_env":"S","expiry_skew_ms":-5}"#,
+            "expiry_skew_ms",
+        ),
+        (r#"{"type":"mtls","username_env":"U"}"#, "not supported"),
+        (
+            r#"{"type":"env","env":"U","token":"literal"}"#,
+            "unknown field \"token\"",
+        ),
+    ] {
+        let text = format!(r#"{{{base},"auth":{auth}}}"#);
+        let error = parse_declaration("crm", &text).expect_err("bad auth refuses");
+        assert!(error.contains(needle), "{needle}: {error}");
+    }
+}
+
+#[test]
+fn response_pick_projects_json_bodies_with_bounds() {
+    let base = r#""description":"d","spec_path":"s.json""#;
+    let text = format!(r#"{{{base},"response":{{"pick":["id","owner.name","nextCursor"]}}}}"#);
+    let decl = parse_declaration("crm", &text).expect("response map parses");
+    let map = decl.response.clone().expect("response map present");
+    assert_eq!(map.pick, vec!["id", "owner.name", "nextCursor"]);
+    let connection =
+        build_connection("crm", &decl, &spec_value(MINIMAL_SPEC)).expect("connection builds");
+    assert_eq!(connection.response, Some(map.clone()));
+
+    let body = spec_value(
+        r#"{"id":"p1","name":"Rex","owner":{"name":"Ann","age":3},"nextCursor":"c2","extra":true}"#,
+    );
+    let projected = project_body(&body, &map).expect("projects");
+    assert_eq!(
+        mcps::render_json(&projected),
+        r#"{"id":"p1","nextCursor":"c2","owner":{"name":"Ann"}}"#
+    );
+    let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let shaped = shape_response_mapped(
+        200,
+        "OK",
+        &headers,
+        br#"{"id":"p1","name":"Rex","nextCursor":"c2"}"#,
+        Some(&map),
+    )
+    .expect("shaped");
+    assert_eq!(
+        shaped,
+        r#"{"status":200,"statusText":"OK","body":{"id":"p1","nextCursor":"c2"}}"#
+    );
+    let missing = ResponseMap {
+        pick: vec!["nope.deep".to_string()],
+    };
+    let projected = project_body(&body, &missing).expect("missing path omitted");
+    assert_eq!(mcps::render_json(&projected), "{}");
+    let error = project_body(&JVal::Str("text".to_string()), &map).expect_err("non-object body");
+    assert!(error.contains("JSON object body"), "{error}");
+
+    for (response, needle) in [
+        (r#"{"pick":[]}"#, "response.pick"),
+        (r#"{"pick":["a..b"]}"#, "non-empty dot-separated"),
+        (r#"{"pick":["a","a"]}"#, "duplicate response.pick"),
+        (r#"{"pick":["a"],"drop":["b"]}"#, "unknown field \"drop\""),
+        (r#"{}"#, "missing required field \"pick\""),
+    ] {
+        let text = format!(r#"{{{base},"response":{response}}}"#);
+        let error = parse_declaration("crm", &text).expect_err("bad response map refuses");
+        assert!(error.contains(needle), "{needle}: {error}");
+    }
 }

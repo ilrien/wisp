@@ -12,7 +12,8 @@ use crate::ssrf::{ParsedUrl, Resolver, SystemResolver};
 use crate::web_http::{self, ExchangeRequest};
 use corelib::ids::PluginId;
 use mcps::openapi::{
-    self, AuthConfig, OpenApiConnection, OpenApiOperation, ParameterLocation, SpecSource,
+    self, AuthConfig, BasicAuth, EnvAuth, OAuth2ClientCredentialsAuth, OpenApiConnection,
+    OpenApiOperation, ParameterLocation, SpecSource,
 };
 use pluginapi::approval::ToolCatalog;
 use pluginapi::registry::{Activator, Disposable, Registry};
@@ -34,6 +35,8 @@ pub(crate) const MAX_CONNECTION_FILES: usize = 32;
 pub(crate) const SPEC_FETCH_DEADLINE: Duration = Duration::from_secs(10);
 /// Transport-owned User-Agent for connection requests and spec fetches.
 pub(crate) const USER_AGENT: &str = "wisp openapi";
+/// Deadline for one OAuth2 token-endpoint request.
+pub(crate) const TOKEN_FETCH_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Activation handle for one connection tool contribution: the tool's
 /// implementation lives in the shared [`OpenApiConnections`] runtime, so
@@ -53,11 +56,51 @@ impl Disposable for OpenApiHandle {
     }
 }
 
-/// Session-scoped OpenAPI connections plus their validated catalog.
+/// Session-scoped OpenAPI connections plus their validated catalog and
+/// per-connection cached OAuth2 access tokens (redacted from Debug).
 #[derive(Debug, Default)]
 pub(crate) struct OpenApiConnections {
     connections: Vec<OpenApiConnection>,
     catalog: ToolCatalog,
+    tokens: RefCell<TokenCache>,
+}
+
+#[derive(Debug, Default)]
+struct TokenCache {
+    entries: Vec<TokenEntry>,
+}
+
+#[derive(Debug)]
+struct TokenEntry {
+    connection: String,
+    token: RedactedToken,
+    refresh_at: Instant,
+}
+
+struct RedactedToken(String);
+
+impl std::fmt::Debug for RedactedToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("\"<redacted>\"")
+    }
+}
+
+impl TokenCache {
+    fn cached(&self, connection: &str, now: Instant) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|entry| entry.connection == connection && now < entry.refresh_at)
+            .map(|entry| entry.token.0.clone())
+    }
+
+    fn store(&mut self, connection: &str, token: String, refresh_at: Instant) {
+        self.entries.retain(|entry| entry.connection != connection);
+        self.entries.push(TokenEntry {
+            connection: connection.to_string(),
+            token: RedactedToken(token),
+            refresh_at,
+        });
+    }
 }
 
 /// Shared ownership between the session and its executor.
@@ -101,41 +144,81 @@ impl OpenApiConnections {
         let Some((connection, operation)) = found else {
             return Err(format!("unknown OpenAPI connection tool {mapped:?}"));
         };
-        let auth_value = match &connection.auth {
-            Some(auth) => {
-                Some(auth_header_value(auth).map_err(|reason| format!("{mapped}: {reason}"))?)
-            }
-            None => None,
-        };
-        let auth_header = match (&connection.auth, auth_value.as_deref()) {
-            (Some(auth), Some(value)) => Some((auth.header.as_str(), value)),
-            _ => None,
-        };
-        let prepared = prepare_call(connection, operation, args, auth_header)
+        let mut prepared = prepare_call(connection, operation, args)
             .map_err(|reason| format!("{mapped}: {reason}"))?;
-        send_call(mapped, &prepared)
+        if let Some(auth) = &connection.auth {
+            let value = self
+                .auth_header_value(connection, auth)
+                .map_err(|reason| format!("{mapped}: {reason}"))?;
+            attach_auth_header(&mut prepared, auth.header(), &value)
+                .map_err(|reason| format!("{mapped}: {reason}"))?;
+        }
+        send_call(mapped, &prepared, connection.response.as_ref())
+    }
+
+    fn auth_header_value(
+        &self,
+        connection: &OpenApiConnection,
+        auth: &AuthConfig,
+    ) -> Result<String, String> {
+        match auth {
+            AuthConfig::Env(auth) => env_auth_value(auth),
+            AuthConfig::Basic(auth) => basic_auth_value(auth),
+            AuthConfig::OAuth2ClientCredentials(auth) => {
+                let token = self.oauth_access_token(connection, auth)?;
+                let rendered = format!("{}{}", auth.prefix, token);
+                if !valid_header_value(&rendered) {
+                    return Err(
+                        "token endpoint returned an access token with header-unsafe characters"
+                            .to_string(),
+                    );
+                }
+                Ok(rendered)
+            }
+        }
+    }
+
+    fn oauth_access_token(
+        &self,
+        connection: &OpenApiConnection,
+        auth: &OAuth2ClientCredentialsAuth,
+    ) -> Result<String, String> {
+        let now = Instant::now();
+        if let Some(token) = self.tokens.borrow().cached(&connection.name, now) {
+            return Ok(token);
+        }
+        let client_id = read_env_secret(&auth.client_id_env)?;
+        let client_secret = read_env_secret(&auth.client_secret_env)?;
+        let (token, ttl_ms) = fetch_oauth_token(auth, &client_id, &client_secret)?;
+        let effective_ms = ttl_ms.saturating_sub(auth.expiry_skew_ms);
+        let refresh_at = Instant::now() + Duration::from_millis(effective_ms);
+        self.tokens
+            .borrow_mut()
+            .store(&connection.name, token.clone(), refresh_at);
+        Ok(token)
     }
 }
 
-fn auth_header_value(auth: &AuthConfig) -> Result<String, String> {
-    let value = match std::env::var(&auth.env) {
+fn read_env_secret(env: &str) -> Result<String, String> {
+    let value = match std::env::var(env) {
         Ok(value) => value,
         Err(std::env::VarError::NotPresent) => {
-            return Err(format!("auth environment variable {} is unset", auth.env))
+            return Err(format!("auth environment variable {env} is unset"))
         }
         Err(std::env::VarError::NotUnicode(_)) => {
             return Err(format!(
-                "auth environment variable {} is not valid UTF-8",
-                auth.env
+                "auth environment variable {env} is not valid UTF-8"
             ))
         }
     };
     if value.trim().is_empty() {
-        return Err(format!(
-            "auth environment variable {} is unset or empty",
-            auth.env
-        ));
+        return Err(format!("auth environment variable {env} is unset or empty"));
     }
+    Ok(value)
+}
+
+fn env_auth_value(auth: &EnvAuth) -> Result<String, String> {
+    let value = read_env_secret(&auth.env)?;
     let rendered = format!("{}{}", auth.prefix, value);
     if !valid_header_value(&rendered) {
         return Err(format!(
@@ -144,6 +227,208 @@ fn auth_header_value(auth: &AuthConfig) -> Result<String, String> {
         ));
     }
     Ok(rendered)
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).map(|byte| u32::from(*byte)).unwrap_or(0);
+        let b2 = chunk.get(2).map(|byte| u32::from(*byte)).unwrap_or(0);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn basic_auth_value(auth: &BasicAuth) -> Result<String, String> {
+    let username = read_env_secret(&auth.username_env)?;
+    let password = read_env_secret(&auth.password_env)?;
+    if username.contains(':') {
+        return Err(format!(
+            "auth environment variable {} must not contain a colon",
+            auth.username_env
+        ));
+    }
+    let mut combined = Vec::with_capacity(username.len() + 1 + password.len());
+    combined.extend_from_slice(username.as_bytes());
+    combined.push(b':');
+    combined.extend_from_slice(password.as_bytes());
+    let rendered = format!("Basic {}", base64_encode(&combined));
+    if !valid_header_value(&rendered) {
+        return Err("basic auth credential is not header-safe".to_string());
+    }
+    Ok(rendered)
+}
+
+fn fetch_oauth_token(
+    auth: &OAuth2ClientCredentialsAuth,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<(String, u64), String> {
+    let endpoint =
+        ParsedUrl::parse(&auth.token_url).map_err(|reason| format!("token_url: {reason}"))?;
+    let deadline = Instant::now() + TOKEN_FETCH_DEADLINE;
+    let addrs = resolve_endpoint(&endpoint, deadline)
+        .map_err(|reason| format!("token endpoint resolve failed: {reason}"))?;
+    let host_header = endpoint.host_header();
+    let mut form = format!(
+        "grant_type=client_credentials&client_id={}&client_secret={}",
+        percent_encode(client_id),
+        percent_encode(client_secret)
+    );
+    if let Some(scope) = &auth.scope {
+        form.push_str("&scope=");
+        form.push_str(&percent_encode(scope));
+    }
+    let response = web_http::exchange(&ExchangeRequest {
+        method: "POST",
+        scheme: &endpoint.scheme,
+        tls_name: &endpoint.host,
+        host_header: &host_header,
+        path: &endpoint.path,
+        user_agent: USER_AGENT,
+        addrs: &addrs,
+        headers: &[
+            ("Accept", "application/json"),
+            ("Accept-Encoding", "identity"),
+        ],
+        body: Some(form.as_bytes()),
+        content_type: Some("application/x-www-form-urlencoded"),
+        max_body: openapi::MAX_TOKEN_RESPONSE_BYTES,
+        truncate_body: false,
+        deadline,
+    })
+    .map_err(|reason| {
+        if reason.contains("exceeds the bound") {
+            format!(
+                "token endpoint response exceeds {} bytes",
+                openapi::MAX_TOKEN_RESPONSE_BYTES
+            )
+        } else if reason.contains("timed out") {
+            format!(
+                "token endpoint request timed out after {}ms",
+                TOKEN_FETCH_DEADLINE.as_millis()
+            )
+        } else {
+            format!("token endpoint request failed: {reason}")
+        }
+    })?;
+    let status = response.head.status;
+    if (300..400).contains(&status) {
+        return Err(format!(
+            "token endpoint returned HTTP {status} redirect; redirects are not followed"
+        ));
+    }
+    if !(200..300).contains(&status) {
+        let reason_text = openapi::clean_error_body(
+            response.head.reason.as_bytes(),
+            openapi::MAX_STATUS_TEXT_BYTES,
+        );
+        let mut message = format!("token endpoint returned HTTP {status}");
+        if !reason_text.is_empty() {
+            message.push(' ');
+            message.push_str(&reason_text);
+        }
+        if let Some(code) = oauth_error_code(&response.body) {
+            message.push_str(" (");
+            message.push_str(&code);
+            message.push(')');
+        }
+        return Err(message);
+    }
+    let parsed = provider::parse_json_floats(&response.body)
+        .map_err(|_| "token endpoint response is not valid JSON".to_string())?;
+    let JVal::Obj(pairs) = parsed else {
+        return Err("token endpoint response must be a JSON object".to_string());
+    };
+    let access_token = pairs
+        .iter()
+        .find(|(key, _)| key == "access_token")
+        .and_then(|(_, value)| match value {
+            JVal::Str(text) => Some(text.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| "token endpoint response is missing a string access_token".to_string())?;
+    if access_token.is_empty()
+        || access_token.len() > openapi::MAX_ACCESS_TOKEN_BYTES
+        || !valid_header_value(&access_token)
+    {
+        return Err(
+            "token endpoint returned an access_token that is empty, overlong, or header-unsafe"
+                .to_string(),
+        );
+    }
+    let ttl_seconds = match pairs
+        .iter()
+        .find(|(key, _)| key == "expires_in")
+        .map(|(_, value)| value)
+    {
+        None => openapi::DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
+        Some(JVal::Int(raw)) => *raw as f64,
+        Some(JVal::Float(raw)) => *raw,
+        Some(_) => return Err("token endpoint expires_in must be a number".to_string()),
+    };
+    if !(ttl_seconds.is_finite()
+        && ttl_seconds > 0.0
+        && ttl_seconds <= openapi::MAX_OAUTH_TOKEN_TTL_SECONDS)
+    {
+        return Err(format!(
+            "token endpoint expires_in must be a positive number of at most {} seconds",
+            openapi::MAX_OAUTH_TOKEN_TTL_SECONDS
+        ));
+    }
+    let ttl_ms = (ttl_seconds * 1000.0).round() as u64;
+    Ok((access_token, ttl_ms))
+}
+
+fn oauth_error_code(body: &[u8]) -> Option<String> {
+    let parsed = provider::parse_json_floats(body).ok()?;
+    let JVal::Obj(pairs) = parsed else {
+        return None;
+    };
+    let error =
+        pairs
+            .iter()
+            .find(|(key, _)| key == "error")
+            .and_then(|(_, value)| match value {
+                JVal::Str(text) => Some(text.clone()),
+                _ => None,
+            })?;
+    let cleaned = openapi::clean_error_body(error.as_bytes(), 64);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn attach_auth_header(prepared: &mut PreparedCall, name: &str, value: &str) -> Result<(), String> {
+    let lower = name.to_ascii_lowercase();
+    if prepared
+        .headers
+        .iter()
+        .any(|(existing, _)| existing.eq_ignore_ascii_case(&lower))
+    {
+        return Err(format!("duplicate header {name:?}"));
+    }
+    if !valid_header_value(value) {
+        return Err(format!("auth header {name:?} is not header-safe"));
+    }
+    prepared.headers.push((name.to_string(), value.to_string()));
+    Ok(())
 }
 
 fn valid_header_value(value: &str) -> bool {
@@ -220,7 +505,6 @@ fn prepare_call(
     connection: &OpenApiConnection,
     operation: &OpenApiOperation,
     args: &[u8],
-    auth_header: Option<(&str, &str)>,
 ) -> Result<PreparedCall, String> {
     let parsed = provider::parse_json_floats(args)
         .map_err(|_| "arguments must be a JSON object".to_string())?;
@@ -313,17 +597,6 @@ fn prepare_call(
         }
         headers.push((name, value));
     }
-    if let Some((name, value)) = auth_header {
-        let lower = name.to_ascii_lowercase();
-        if !seen_headers.insert(lower) {
-            return Err(format!("duplicate header {name:?}"));
-        }
-        if !valid_header_value(value) {
-            return Err(format!("auth header {name:?} is not header-safe"));
-        }
-        headers.push((name.to_string(), value.to_string()));
-    }
-
     let body = match (operation.body_required, provided.get("body")) {
         (Some(_), Some(value)) => {
             let rendered = mcps::render_json(value);
@@ -374,7 +647,11 @@ fn resolve_endpoint(endpoint: &ParsedUrl, deadline: Instant) -> Result<Vec<Socke
     resolver.resolve(&endpoint.host, endpoint.port, deadline)
 }
 
-fn send_call(mapped: &str, prepared: &PreparedCall) -> Result<Vec<u8>, String> {
+fn send_call(
+    mapped: &str,
+    prepared: &PreparedCall,
+    connection_response: Option<&openapi::ResponseMap>,
+) -> Result<Vec<u8>, String> {
     let deadline = Instant::now() + Duration::from_millis(prepared.timeout_ms);
     let addrs = resolve_endpoint(&prepared.endpoint, deadline)
         .map_err(|reason| format!("{mapped}: {reason}"))?;
@@ -435,11 +712,12 @@ fn send_call(mapped: &str, prepared: &PreparedCall) -> Result<Vec<u8>, String> {
         }
         return Err(message);
     }
-    let shaped = openapi::shape_response(
+    let shaped = openapi::shape_response_mapped(
         status,
         &response.head.reason,
         &response.head.headers,
         &response.body,
+        connection_response,
     )
     .map_err(|reason| format!("{mapped}: {reason}"))?;
     Ok(shaped.into_bytes())
@@ -724,6 +1002,7 @@ pub(crate) fn build_runtime(
         OpenApiConnections {
             connections,
             catalog,
+            tokens: RefCell::new(TokenCache::default()),
         },
         notices,
     )
@@ -740,6 +1019,8 @@ pub(crate) mod test_support {
 
     pub(crate) const FIXTURE_SPEC: &str =
         include_str!("../tests/fixtures/openapi/petstore.openapi.json");
+    pub(crate) const CURSOR_SPEC: &str =
+        include_str!("../tests/fixtures/openapi/cursor.openapi.json");
 
     pub(crate) struct TempProject {
         root: PathBuf,
@@ -882,6 +1163,83 @@ pub(crate) mod test_support {
     }
 
     impl Drop for FixtureServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    pub(crate) struct ScriptedServer {
+        addr: SocketAddr,
+        requests: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl ScriptedServer {
+        pub(crate) fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&str, &str) -> (String, Option<&'static str>, String) + Send + Sync + 'static,
+        {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback scripted");
+            let addr = listener.local_addr().expect("listener address");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let handler = Arc::new(handler);
+            let thread_requests = Arc::clone(&requests);
+            let thread_stop = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let requests = Arc::clone(&thread_requests);
+                            let handler = Arc::clone(&handler);
+                            thread::spawn(move || {
+                                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                                let request = read_request(&mut stream);
+                                {
+                                    let mut recorded = requests.lock().expect("requests lock");
+                                    recorded.push(request.clone());
+                                }
+                                let first_line = request.lines().next().unwrap_or("");
+                                let mut parts = first_line.split_whitespace();
+                                let method = parts.next().unwrap_or("");
+                                let target = parts.next().unwrap_or("");
+                                let (status, content_type, body) = handler(method, target);
+                                write_response(&mut stream, &status, content_type, body.as_bytes());
+                            });
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                addr,
+                requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        pub(crate) fn addr(&self) -> SocketAddr {
+            self.addr
+        }
+
+        pub(crate) fn requests(&self) -> Vec<String> {
+            self.requests.lock().expect("requests lock").clone()
+        }
+    }
+
+    impl Drop for ScriptedServer {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
             if let Some(handle) = self.handle.take() {
@@ -1517,5 +1875,421 @@ mod tests {
         );
         gate.check("petstore__getPet", br#"{"petId":"x"}"#)
             .expect("read-only connection tool stays allowed");
+    }
+    fn cursor_declaration(base_url: &str, extra: &str) -> String {
+        let extra_part = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(",{extra}")
+        };
+        format!(
+            r#"{{"description":"Cursor API.","spec_path":"cursor.openapi.json","base_url":"{base_url}"{extra_part}}}"#
+        )
+    }
+
+    #[test]
+    fn basic_auth_reads_env_at_call_time_and_never_leaks() {
+        let server = FixtureServer::start();
+        let project = TempProject::new("basic-auth");
+        project.write_spec_fixture();
+        let base_url = format!("http://{}/v1", server.addr());
+        project.write_connection(
+            "petstore",
+            &cursor_declaration(
+                &base_url,
+                r#""auth":{"type":"basic","username_env":"WISP_TEST_BASIC_USER","password_env":"WISP_TEST_BASIC_PASS"}"#,
+            )
+            .replace("cursor.openapi.json", "petstore.openapi.json"),
+        );
+        let _removed_user = EnvGuard::remove("WISP_TEST_BASIC_USER");
+        let _removed_pass = EnvGuard::remove("WISP_TEST_BASIC_PASS");
+        let (runtime, notices) = build_runtime(project.root(), None, &[]);
+        assert!(!notices.iter().any(|notice| notice.contains("secret")));
+        let error = runtime
+            .execute("petstore__listPets", b"{}")
+            .expect_err("unset basic username fails before any socket");
+        assert!(
+            error.contains("WISP_TEST_BASIC_USER") && error.contains("unset"),
+            "{error}"
+        );
+        assert!(
+            server.requests().is_empty(),
+            "no socket for missing basic auth"
+        );
+
+        let _user = EnvGuard::set("WISP_TEST_BASIC_USER", "alice");
+        let _pass = EnvGuard::set("WISP_TEST_BASIC_PASS", "s3cret:pass");
+        runtime
+            .execute("petstore__listPets", b"{}")
+            .expect("basic auth call succeeds");
+        let requests = server.requests();
+        assert!(
+            requests.last().is_some_and(
+                |request| request.contains("Authorization: Basic YWxpY2U6czNjcmV0OnBhc3M=\r\n")
+            ),
+            "{requests:?}"
+        );
+        let debug = format!("{runtime:?}");
+        assert!(
+            !debug.contains("s3cret") && !debug.contains("YWxpY2U6czNjcmV0OnBhc3M="),
+            "Debug never carries basic credentials"
+        );
+
+        std::env::set_var("WISP_TEST_BASIC_USER", "al:ice");
+        let before = server.requests().len();
+        let error = runtime
+            .execute("petstore__listPets", b"{}")
+            .expect_err("colon in username refused");
+        assert!(error.contains("WISP_TEST_BASIC_USER"), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+        assert_eq!(
+            server.requests().len(),
+            before,
+            "no socket for refused username"
+        );
+
+        std::env::set_var("WISP_TEST_BASIC_USER", "alice");
+        let error = runtime
+            .execute("petstore__failRequest", b"{}")
+            .expect_err("non-2xx fails");
+        assert!(error.contains("HTTP 503"), "{error}");
+        assert!(
+            !error.contains("YWxpY2U6czNjcmV0OnBhc3M=") && !error.contains("s3cret"),
+            "error never carries basic credentials: {error}"
+        );
+    }
+
+    #[test]
+    fn oauth2_client_credentials_token_is_fetched_cached_refreshed_and_never_leaks() {
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let handler_counter = std::sync::Arc::clone(&counter);
+        let server = ScriptedServer::start(move |method, target| {
+            if method == "POST" && target == "/oauth/token" {
+                let n = handler_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    format!(
+                        r#"{{"access_token":"tok-{n}","token_type":"Bearer","expires_in":3600}}"#
+                    ),
+                )
+            } else if method == "GET" && target.starts_with("/v1/items") {
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    r#"{"items":[],"nextCursor":"c2"}"#.to_string(),
+                )
+            } else {
+                (
+                    "404 Not Found".to_string(),
+                    Some("text/plain"),
+                    "missing".to_string(),
+                )
+            }
+        });
+        let project = TempProject::new("oauth");
+        project.write_spec("cursor.openapi.json", CURSOR_SPEC);
+        let base_url = format!("http://{}/v1", server.addr());
+        let auth = format!(
+            r#""auth":{{"type":"oauth2_client_credentials","token_url":"http://{}/oauth/token","client_id_env":"WISP_TEST_OAUTH_ID","client_secret_env":"WISP_TEST_OAUTH_SECRET","scope":"items read"}}"#,
+            server.addr()
+        );
+        project.write_connection("items", &cursor_declaration(&base_url, &auth));
+        let _removed_id = EnvGuard::remove("WISP_TEST_OAUTH_ID");
+        let _removed_secret = EnvGuard::remove("WISP_TEST_OAUTH_SECRET");
+        let (runtime, notices) = build_runtime(project.root(), None, &[]);
+        assert!(!notices
+            .iter()
+            .any(|notice| notice.contains("client-secret")));
+
+        let error = runtime
+            .execute("items__listItems", b"{}")
+            .expect_err("unset client id fails before any socket");
+        assert!(
+            error.contains("WISP_TEST_OAUTH_ID") && error.contains("unset"),
+            "{error}"
+        );
+        assert!(
+            server.requests().is_empty(),
+            "no token request for unset env"
+        );
+
+        let _id = EnvGuard::set("WISP_TEST_OAUTH_ID", "client-id-1");
+        let _secret = EnvGuard::set("WISP_TEST_OAUTH_SECRET", "client-secret-xyz");
+        let error = runtime
+            .execute("items__listItems", br#"{"bogus":1}"#)
+            .expect_err("bad arguments fail before token fetch");
+        assert!(error.contains("unknown field \"bogus\""), "{error}");
+        assert!(
+            server.requests().is_empty(),
+            "argument refusal opens no socket, not even a token request"
+        );
+
+        let output = runtime
+            .execute("items__listItems", b"{}")
+            .expect("first oauth call succeeds");
+        let shaped = provider::parse_json(&output).expect("shaped JSON");
+        assert_eq!(
+            shaped
+                .get("body")
+                .and_then(|body| body.get("nextCursor"))
+                .and_then(JVal::as_str),
+            Some("c2")
+        );
+        assert!(!String::from_utf8_lossy(&output).contains("tok-1"));
+        assert!(!String::from_utf8_lossy(&output).contains("client-secret-xyz"));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2, "token + api call: {requests:?}");
+        assert!(requests[0].starts_with("POST /oauth/token HTTP/1.1\r\n"));
+        assert!(
+            requests[0].contains("Content-Type: application/x-www-form-urlencoded\r\n"),
+            "{}",
+            requests[0]
+        );
+        assert!(
+            requests[0]
+                .ends_with("grant_type=client_credentials&client_id=client-id-1&client_secret=client-secret-xyz&scope=items%20read"),
+            "{}",
+            requests[0]
+        );
+        assert!(requests[1].starts_with("GET /v1/items HTTP/1.1\r\n"));
+        assert!(
+            requests[1].contains("Authorization: Bearer tok-1\r\n"),
+            "{}",
+            requests[1]
+        );
+
+        runtime
+            .execute("items__listItems", b"{}")
+            .expect("cached token call succeeds");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3, "token cached: {requests:?}");
+        assert!(
+            requests[2].contains("Authorization: Bearer tok-1\r\n"),
+            "{}",
+            requests[2]
+        );
+        let debug = format!("{runtime:?}");
+        assert!(
+            !debug.contains("tok-1") && !debug.contains("client-secret-xyz"),
+            "Debug never carries tokens or secrets"
+        );
+    }
+
+    #[test]
+    fn oauth2_token_refreshes_on_expiry_and_endpoint_failures_are_clean() {
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let handler_counter = std::sync::Arc::clone(&counter);
+        let server = ScriptedServer::start(move |method, target| {
+            if method == "POST" && target == "/oauth/token" {
+                let n = handler_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    format!(r#"{{"access_token":"tok-{n}","expires_in":0.15}}"#),
+                )
+            } else if method == "GET" && target.starts_with("/v1/items") {
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    r#"{"items":[]}"#.to_string(),
+                )
+            } else {
+                (
+                    "404 Not Found".to_string(),
+                    Some("text/plain"),
+                    "missing".to_string(),
+                )
+            }
+        });
+        let project = TempProject::new("oauth-refresh");
+        project.write_spec("cursor.openapi.json", CURSOR_SPEC);
+        let base_url = format!("http://{}/v1", server.addr());
+        let auth = format!(
+            r#""auth":{{"type":"oauth2_client_credentials","token_url":"http://{}/oauth/token","client_id_env":"WISP_TEST_REFRESH_ID","client_secret_env":"WISP_TEST_REFRESH_SECRET","expiry_skew_ms":0}}"#,
+            server.addr()
+        );
+        project.write_connection("items", &cursor_declaration(&base_url, &auth));
+        let _id = EnvGuard::set("WISP_TEST_REFRESH_ID", "refresh-id");
+        let _secret = EnvGuard::set("WISP_TEST_REFRESH_SECRET", "refresh-secret");
+        let (runtime, _notices) = build_runtime(project.root(), None, &[]);
+        runtime
+            .execute("items__listItems", b"{}")
+            .expect("first call");
+        assert!(
+            server.requests()[1].contains("Authorization: Bearer tok-1\r\n"),
+            "{:?}",
+            server.requests()
+        );
+        std::thread::sleep(Duration::from_millis(220));
+        runtime
+            .execute("items__listItems", b"{}")
+            .expect("second call after expiry");
+        let requests = server.requests();
+        assert_eq!(
+            requests.len(),
+            4,
+            "refetched token after expiry: {requests:?}"
+        );
+        assert!(requests[2].starts_with("POST /oauth/token HTTP/1.1\r\n"));
+        assert!(requests[3].contains("Authorization: Bearer tok-2\r\n"));
+
+        let failing = ScriptedServer::start(|method, target| {
+            if method == "POST" && target == "/oauth/token" {
+                (
+                    "401 Unauthorized".to_string(),
+                    Some("application/json"),
+                    r#"{"error":"invalid_client"}"#.to_string(),
+                )
+            } else {
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    r#"{"items":[]}"#.to_string(),
+                )
+            }
+        });
+        let project = TempProject::new("oauth-fail");
+        project.write_spec("cursor.openapi.json", CURSOR_SPEC);
+        let base_url = format!("http://{}/v1", failing.addr());
+        let auth = format!(
+            r#""auth":{{"type":"oauth2_client_credentials","token_url":"http://{}/oauth/token","client_id_env":"WISP_TEST_FAIL_ID","client_secret_env":"WISP_TEST_FAIL_SECRET"}}"#,
+            failing.addr()
+        );
+        project.write_connection("items", &cursor_declaration(&base_url, &auth));
+        let _id = EnvGuard::set("WISP_TEST_FAIL_ID", "fail-id");
+        let _secret = EnvGuard::set("WISP_TEST_FAIL_SECRET", "fail-secret");
+        let (runtime, _notices) = build_runtime(project.root(), None, &[]);
+        let error = runtime
+            .execute("items__listItems", b"{}")
+            .expect_err("token endpoint failure fails the call");
+        assert!(
+            error.contains("token endpoint returned HTTP 401") && error.contains("invalid_client"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("fail-secret") && !error.contains("fail-id"),
+            "errors never carry client credentials: {error}"
+        );
+        assert!(
+            !format!("{runtime:?}").contains("fail-secret"),
+            "Debug never carries client credentials"
+        );
+        let requests = failing.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "no API call after token failure: {requests:?}"
+        );
+        assert!(requests[0].starts_with("POST /oauth/token HTTP/1.1\r\n"));
+
+        let malformed = ScriptedServer::start(|method, target| {
+            if method == "POST" && target == "/oauth/token" {
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    r#"{"token_type":"Bearer"}"#.to_string(),
+                )
+            } else {
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    r#"{"items":[]}"#.to_string(),
+                )
+            }
+        });
+        let project = TempProject::new("oauth-malformed");
+        project.write_spec("cursor.openapi.json", CURSOR_SPEC);
+        let base_url = format!("http://{}/v1", malformed.addr());
+        let auth = format!(
+            r#""auth":{{"type":"oauth2_client_credentials","token_url":"http://{}/oauth/token","client_id_env":"WISP_TEST_MALFORMED_ID","client_secret_env":"WISP_TEST_MALFORMED_SECRET"}}"#,
+            malformed.addr()
+        );
+        project.write_connection("items", &cursor_declaration(&base_url, &auth));
+        let _id = EnvGuard::set("WISP_TEST_MALFORMED_ID", "malformed-id");
+        let _secret = EnvGuard::set("WISP_TEST_MALFORMED_SECRET", "malformed-secret");
+        let (runtime, _notices) = build_runtime(project.root(), None, &[]);
+        let error = runtime
+            .execute("items__listItems", b"{}")
+            .expect_err("malformed token response fails the call");
+        assert!(error.contains("missing a string access_token"), "{error}");
+        assert!(malformed.requests().len() == 1, "no API call");
+    }
+
+    #[test]
+    fn response_mapping_projects_bodies_and_next_cursor_passes_through() {
+        let server = ScriptedServer::start(|method, target| {
+            if method == "GET" && target.starts_with("/v1/items") {
+                (
+                    "200 OK".to_string(),
+                    Some("application/json"),
+                    r#"{"id":"p1","name":"Rex","owner":{"name":"Ann","age":3},"nextCursor":"c2"}"#
+                        .to_string(),
+                )
+            } else {
+                (
+                    "404 Not Found".to_string(),
+                    Some("text/plain"),
+                    "missing".to_string(),
+                )
+            }
+        });
+        let project = TempProject::new("response-map");
+        project.write_spec("cursor.openapi.json", CURSOR_SPEC);
+        let base_url = format!("http://{}/v1", server.addr());
+        project.write_connection(
+            "items",
+            &cursor_declaration(
+                &base_url,
+                r#""response":{"pick":["id","owner.name","nextCursor"]}"#,
+            ),
+        );
+        let (runtime, _notices) = build_runtime(project.root(), None, &[]);
+        let output = runtime
+            .execute("items__listItems", br#"{"limit":10,"cursor":"c1"}"#)
+            .expect("mapped call succeeds");
+        let shaped = provider::parse_json(&output).expect("shaped JSON");
+        let body = shaped.get("body").expect("body");
+        assert_eq!(body.get("id").and_then(JVal::as_str), Some("p1"));
+        assert_eq!(body.get("nextCursor").and_then(JVal::as_str), Some("c2"));
+        assert_eq!(
+            body.get("owner")
+                .and_then(|owner| owner.get("name"))
+                .and_then(JVal::as_str),
+            Some("Ann")
+        );
+        assert!(body.get("name").is_none(), "unpicked field dropped");
+        assert!(
+            body.get("owner")
+                .and_then(|owner| owner.get("age"))
+                .is_none(),
+            "unpicked nested field dropped"
+        );
+        let requests = server.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "nextCursor is pass-through, never auto-followed: {requests:?}"
+        );
+        assert!(
+            requests[0].starts_with("GET /v1/items?limit=10&cursor=c1 HTTP/1.1\r\n"),
+            "{}",
+            requests[0]
+        );
+
+        let text_project = TempProject::new("response-map-text");
+        text_project.write_spec_fixture();
+        let fixture = FixtureServer::start();
+        let base_url = format!("http://{}/v1", fixture.addr());
+        text_project.write_connection(
+            "petstore",
+            &cursor_declaration(&base_url, r#""response":{"pick":["id"]}"#)
+                .replace("cursor.openapi.json", "petstore.openapi.json"),
+        );
+        let (runtime, _notices) = build_runtime(text_project.root(), None, &[]);
+        let error = runtime
+            .execute("petstore__textRequest", b"{}")
+            .expect_err("response mapping requires a JSON object body");
+        assert!(error.contains("JSON object body"), "{error}");
     }
 }

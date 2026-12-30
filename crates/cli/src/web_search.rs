@@ -289,6 +289,7 @@ impl SearchProvider for HttpSearchProvider {
             addrs: &addrs,
             headers: &headers,
             body: Some(body.as_bytes()),
+            content_type: None,
             max_body: MAX_RESPONSE_BYTES,
             truncate_body: false,
             deadline,

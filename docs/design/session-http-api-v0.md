@@ -52,7 +52,7 @@ existing steer inbox (`docs/design/steer-inbox-v0.md`).
 ## The command
 
 ```
-wisp serve [project-root] [--port <port>] [--demo]
+wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]
 ```
 
 - `project-root` is a project directory holding sibling session roots named
@@ -102,6 +102,12 @@ and write deadline.
    carries a JSON-RPC error body instead, `docs/design/mcp-server-v0.md`). The
    comparison is constant-time over the token bytes. The token is never echoed
    in a body, error, or event.
+   **Route auth verifiers.** The optional `--auth <shape>` flag selects the
+   verifier in front of route dispatch: default `bearer`, or `httpBasic`
+   (env-named user/password), `issuer` (OIDC-style EdDSA JWT against a static
+   JWKS or pinned file), and `placeholder` (fail-closed always-reject). The
+   verifier seam, its fail-closed rules, and the not-shipped hosted boundary
+   are in `docs/design/route-auth-v0.md`.
 4. **Responses.** JSON responses carry `Content-Type: application/json`, an
    exact `Content-Length`, `Connection: close`, `Cache-Control: no-store`,
    `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`. The

@@ -29,8 +29,8 @@ submission starts the same `wisp exec` runtime for the selected `chat`
 session. The web contract is in
 [`docs/design/web-companion-v0.md`](docs/design/web-companion-v0.md).
 
-`wisp serve [project-root] [--port <port>] [--demo]` starts the loopback
-session HTTP API on `127.0.0.1` (an ephemeral port by default): health and
+`wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]` starts the
+loopback session HTTP API on `127.0.0.1` (an ephemeral port by default): health and
 info, session create, send with steer or queue turns, cancel, compact,
 clear, end/reset, answering a parked approval or `ask_question` prompt,
 installable tool stubs, and a resumable NDJSON event stream projected from
@@ -42,6 +42,13 @@ before its deadline. It shares the session
 runtime and journal with `wisp exec` and adds no new authority. The
 contract is in
 [`docs/design/session-http-api-v0.md`](docs/design/session-http-api-v0.md).
+The optional `--auth <shape>` flag selects the route auth verifier in front of
+route dispatch: the default loopback `bearer` token, `httpBasic` (env-named
+user/password, constant-time compare), `issuer` (OIDC-style EdDSA JWT verified
+against a static JWKS file or URL, Ed25519 only), or `placeholder` (named but
+unconfigured, always rejects `401`). The verifier seam is fail-closed; no
+hosted listener, session cookie, or OAuth flow ships with it. The contract is
+in [`docs/design/route-auth-v0.md`](docs/design/route-auth-v0.md).
 The same listener publishes the agent as an A2A v1.0 server: a public Agent
 Card at `/.well-known/agent-card.json` and a bearer-authenticated JSON-RPC 2.0
 endpoint at `POST /eve/v1/a2a` (`SendMessage`, `GetTask`, `CancelTask`) whose

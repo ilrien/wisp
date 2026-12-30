@@ -46,11 +46,10 @@ wisp serve [project-root] [--port <port>] [--demo] [--auth <shape> [shape flags]
 | `issuer` | `--auth-issuer <URL> --auth-audience <AUD> [--auth-jwks <PATH\|URL>]` | OIDC-style issuer JWT (EdDSA only) |
 | `placeholder` | none | always rejects non-public requests with `401` |
 
-Malformed selection (unknown shape, a shape flag without its shape, a missing
-required shape flag) is a usage error before the listener binds (`exit 2`).
-Configuration that cannot be resolved (missing credential env var, unreadable
-or unusable JWKS, failed JWKS fetch) refuses to start (`exit 1`), prints only
-the configuration fact — never a secret value — and binds nothing.
+An unknown `--auth` shape is a usage error (`exit 2`) before the listener
+binds. A missing or misplaced shape flag, a missing credential env var, or an
+unreadable, malformed, or unfetchable JWKS refuses to start (`exit 1`), prints
+only the configuration fact — never a secret value — and binds nothing.
 
 Shape flags outside their shape are refused; no flag has a silent default
 beyond the loopback bearer shape.

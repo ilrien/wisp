@@ -347,7 +347,7 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 | Durable state (`defineState`) | missing | named checkpoints and goal ledger only | typed per-session slot API declared once at module scope |
 | Session context / session views | missing | none | authored `ctx` object and cross-surface session views/selectors |
 | Evals | have (three layers) | `docs/design/evals-v0.md`, `behavioral-evals-v0.md`, `replay-diff-evals-v0.md`; `wisp eval run\|behavior\|diff` | LLM judge, datasets, external reporters, `mockModel`, live per-model comparison (stays behind an opt-in live workflow) |
-| Identity / OIDC / route auth | partial | provider auth and loopback per-process bearer token (`session-http-api-v0.md`) | route auth verifiers (`vercelOidc`, `oidc`, `httpBasic`, `localDev`, `placeholderAuth`), sign-in-with-Vercel, forwarded principals |
+| Identity / OIDC / route auth | partial | provider auth and loopback per-process bearer token (`session-http-api-v0.md`); route auth verifier seam with `httpBasic`, EdDSA issuer JWT (pinned JWKS file or URL fetch), and fail-closed `placeholder` (`docs/design/route-auth-v0.md`, `crates/cli/src/route_auth.rs`) | `vercelOidc`, `localDev`, sign-in-with-Vercel, forwarded principals, hosted boundary (standing non-goal) |
 | Deployment | partial | native self-host install/release lane, OTel trace export `docs/design/otel-instrumentation-v0.md` (`crates/observe`, `crates/cli/src/otel.rs`) | workflow worlds (SQLite/Postgres replicas, multi-deployment routing), upgrade-stranding recovery; hosted managed stays a standing non-goal |
 | Frontend SDK / useEveAgent / framework integrations | partial | browser companion `docs/design/web-companion-v0.md`, host contract `frontend-host-v0.md`, `crates/frontend` | React/Vue/Svelte/Solid hook, Next/Nuxt/SvelteKit/Vite integrations, typed client SDK over `wisp serve` |
 | TUI | have | `docs/design/tui-return-v0.md`, `crates/tuilib` | `/deploy`, `/traces`, `/loglevel`, `/login` server controls; remote TUI connect |
@@ -379,9 +379,11 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 - **Multi-tenant patterns** — blocked on function-valued memory scope and
   route-auth verifiers; opening tenant hosting is an owner decision tied to
   the hosted boundary.
-- **Route auth verifiers** — the local shapes (`httpBasic`, issuer JWT,
-  placeholder fail-closed) are offline-testable; they also unblock remote
-  agent OIDC. No owner decision is needed unless hosted service is targeted.
+- **Route auth verifiers (follow-ups)** — the local shapes (`httpBasic`,
+  EdDSA issuer JWT, placeholder fail-closed) ship in
+  `docs/design/route-auth-v0.md`; `vercelOidc`, `localDev`, sign-in flows,
+  and forwarded principals remain. No owner decision is needed unless
+  hosted service is targeted.
 - **Benchmarks** — published per-model tables would need paid live runs
   outside the offline gates; needs an opt-in workflow and owner sign-off on
   paid calls.
@@ -781,6 +783,16 @@ core is hardened (workspace lints, O_EXCL placement, bounded reads,
   gRPC or protobuf bodies, logs/metrics pipelines, per-audience
   input/output capture, and a local trace UI.
   [OTel contract](design/otel-instrumentation-v0.md)
+- **Route auth verifiers v0 (done, Phase 4.2 parity slice).** `wisp serve`
+  accepts `--auth <shape>`: default loopback `bearer` is unchanged;
+  `httpBasic` compares env-named user/password in constant time; `issuer`
+  verifies OIDC-style EdDSA (Ed25519) JWTs against a static JWKS file or
+  bounded startup fetch, enforcing issuer, audience, expiry, and an
+  `EdDSA`-only algorithm allow-list; `placeholder` always rejects `401`.
+  Fail-closed before route dispatch; secrets are env-named and never
+  echoed. Not shipped: hosted listener/routing, session cookies, OAuth
+  flows, CSRF middleware, key rotation automation, forwarded principals.
+  [Route auth contract](design/route-auth-v0.md)
 - Guardrail (standing): any hosted marketplace, registry/index/upload,
   or network-distribution work stays out of scope and needs separate
   authorization plus a provenance, revocation, licensing, and offline

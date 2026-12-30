@@ -171,11 +171,14 @@ fn agent_minimal_template_lists_and_opens_cleanly() {
 
     assert_list_verbs(&project, &home, "project-notes", "daily-summary");
 
-    let (out, err) = chat(&scratch, &project, &home, "/agents\n/quit\n");
+    let (out, err) = chat(&scratch, &project, &home, "/agents assistant\n/quit\n");
     let text = format!("{out}{err}");
-    assert!(text.contains("assistant"), "agent brief listed: {text}");
     assert!(
-        !text.contains("invalid:"),
+        text.contains("agent set to assistant"),
+        "agent brief validates and selects: {text}"
+    );
+    assert!(
+        !text.contains("invalid:") && !text.contains("unknown agent"),
         "no agent or project asset is refused: {text}"
     );
     assert!(
@@ -197,17 +200,27 @@ fn agent_coding_template_lists_and_opens_cleanly() {
 
     assert_list_verbs(&project, &home, "turn-audit", "nightly-release-notes");
 
-    let (out, err) = chat(&scratch, &project, &home, "/agents\n/quit\n");
+    let (out, err) = chat(
+        &scratch,
+        &project,
+        &home,
+        "/agents coder\n/agents reviewer\n/agents researcher\n/quit\n",
+    );
     let text = format!("{out}{err}");
-    for agent in ["coder", "reviewer", "researcher"] {
-        assert!(text.contains(agent), "agent {agent} listed: {text}");
-    }
     assert!(
-        text.contains("[specialist]"),
-        "the researcher marks its specialist kind: {text}"
+        text.contains("agent set to coder"),
+        "coder validates and selects: {text}"
     );
     assert!(
-        !text.contains("invalid:"),
+        text.contains("agent set to reviewer"),
+        "reviewer validates and selects: {text}"
+    );
+    assert!(
+        text.contains("agent `researcher` is a declared specialist"),
+        "researcher parses as a declared specialist: {text}"
+    );
+    assert!(
+        !text.contains("invalid:") && !text.contains("unknown agent"),
         "no agent or project asset is refused: {text}"
     );
     assert!(

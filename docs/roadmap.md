@@ -334,7 +334,7 @@ this checkout; the evidence is the shipped contract and code, not a promise.
 | Base channel (session HTTP API + NDJSON stream) | have (v0) | `wisp serve`, `docs/design/session-http-api-v0.md`, `crates/cli/src/serve.rs` | control surface beyond create/send/cancel/compact/clear/end/reset/answer/stubs/stream, eve's `x-eve-stream-version: 27` wire, remote-subagent proxy/connection-callback routes |
 | Messaging adapters | partial | Discord, Slack, Telegram, GitHub, Linear, Twilio, Teams, the generic Chat SDK webhook adapter, and the iMessage (Linq) webhook adapter; `docs/design/channels-v0..v5.md`, `channels-host-v0.md`, `crates/channels`, `crates/cli/src/channel_host.rs`; delivery receipts `eve/channel-delivery-v0` (`crates/cli/src/channel_delivery.rs`) | Recall/Board adapters, channel semantics (audience, spaces, `principal match\|retain`, sign-in credential posting), outbound delivery queue/backoff, outbound streaming, approval cards, slash commands, attachments, tapbacks and iMessage group management, Bot Framework JWT validation |
 | Publish-side channels (A2A, MCP server, ACP) | have (v0) | `docs/design/a2a-server-v0.md`, `mcp-server-v0.md`, `acp-server-v0.md`; `crates/cli/src/{a2a,mcp_server,acp}.rs` | A2A streaming/push/history/extended card; MCP `oauthResource()`/RFC 9728, forwarded principals, `traceparent`, resources/prompts, sessions/SSE; ACP `--url`/OIDC, session load/resume, `session/request_permission`, non-text content |
-| Dynamic capabilities | missing | none | runtime `defineDynamic`, `ctx.memo` |
+| Dynamic capabilities | partial (v0) | declarative rules under `.wisp-chat/dynamics/*.md` (`crates/cli/src/dynamics.rs`, `docs/design/dynamic-capabilities-v0.md`) resolved per turn at the model-call seam (`crates/cli/src/session.rs`): model override, advertised tool allow/deny, skill allowlist, instruction fragment; decisions journaled as `eve/dynamic-resolution-v0` (`crates/looplib/src/lib.rs`), fail-closed on target errors | authored `defineDynamic(fn)` functions, `ctx.memo`, network fetch inside a rule, per-tenant principals until route auth forwards one, subagent selection target |
 | Skills | partial | `crates/skills`, `docs/design/skills-v0.md`, `docs/design/skills-interop-v0.md`; Agent Skills fixture and tolerance tests (`crates/skills/tests/agent_skills.rs`); catalog discovery `eve__search`/`eve__skill` (`crates/cli/src/catalog_tools.rs`, `docs/design/catalog-tools-v0.md`); MCP SEP-2640 client discovery and digest-verified file retrieval (`crates/mcps`, `wisp mcp probe`, `crates/mcps/tests/mcp.rs`); extension skills `<ext>-<skill>` (`docs/design/extensions-v0.md`) | custom-skills extension (versioned per-person/per-channel dynamic skills); mounting MCP-served skills into the session skill catalog and `eve__skill`; SEP-2640 against newer MCP protocol-version negotiation |
 | Tools + approval gating | have (v0) | approval shapes/`ask_question` (`docs/design/tool-approval-shapes-v0.md`, `crates/cli/src/ask_question.rs`), result shaping (`tool-result-shaping-v0.md`, `crates/cli/src/tool_result.rs`), `web_fetch`/`web_search` (`web-tools-v0.md`, `crates/cli/src/ssrf.rs`), `catalog-tools-v0.md`, `sleep-tool-v0.md`, `crates/pluginapi/src/approval.rs` | root-copy `agent` tool (specialist delegation ships instead), `eve__subscribe`/`eve__subscription_stop`, `glob`/`grep` built-ins, read_file image/PDF cap parity unverified |
 | Code mode | partial (v0) | Rust-native opt-in `tool/code` small-grammar script (`docs/design/code-mode-v0.md`, `crates/cli/src/code_mode.rs`, `crates/cli/src/session.rs`, `crates/looplib/src/lib.rs`): sequential steps through the one approval/admission/journal path, `$name` references, approval park+resume, `eve/code-start-v0` / `eve/code-terminal-v0` facts | bounded repeat/if control flow, parallel steps, durable resume of a mid-script approval wait, nested `ask_question`/`sleep` steps; owner decision taken 2026-12-30: Rust-native small grammar (no JS/WASM runtime) |
@@ -365,10 +365,14 @@ this checkout; the evidence is the shipped contract and code, not a promise.
   small-grammar `tool/code` (no JavaScript runtime, no WASM guest), and
   its v0 slice ships (`docs/design/code-mode-v0.md`). Bounded repeat/if,
   parallel steps, and durable resume of a mid-script approval wait remain.
-- **Dynamic capabilities, durable state, session context** — authored-code
-  contracts (`defineDynamic`, `defineState`, `ctx`) wait on the same
-  TS-vs-Rust direction decision recorded for the roadmap; nothing in the
-  plugin ABI v0 can carry them today without a new versioned contract.
+- **Dynamic capabilities, durable state, session context** — the
+  declarative dynamic-capability v0 slice ships
+  (`docs/design/dynamic-capabilities-v0.md`: `.wisp-chat/dynamics/*.md`
+  rules resolved per turn with a journaled decision). Authored-code
+  contracts (`defineDynamic` functions, `defineState`, `ctx`, `ctx.memo`)
+  wait on the same TS-vs-Rust direction decision recorded for the roadmap;
+  nothing in the plugin ABI v0 can carry them today without a new
+  versioned contract.
 - **UCP profile** — optional commerce protocol (JWK keys, signed responses);
   an owner decision whether the product targets it at all.
 - **Client SDK / `useEveAgent` hook / framework integrations** — no

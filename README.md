@@ -170,6 +170,21 @@ facts, and journals its cause under `eve/hook-retire-v0`. The contracts
 are in [`docs/design/hooks-v1.md`](docs/design/hooks-v1.md) and
 [`docs/design/hooks-wiring-v0.md`](docs/design/hooks-wiring-v0.md).
 
+Dynamic capability rules are declared in `.wisp-chat/dynamics/*.md`
+(frontmatter holds `name`, a closed-vocabulary `when` condition, optional
+`priority`, and targets `model`, `tools_allow`, `tools_deny`, `skills`,
+`instructions`; the body is operator notes and never runs). Before a live
+turn's model call the host evaluates enabled rules in priority then name
+order and applies the first match — swapping the provider/model pair,
+changing the provider-facing advertised tool schemas, setting the turn's
+exact skill allowlist, and appending an instruction fragment — and journals
+the decision as `eve/dynamic-resolution-v0`. A rule whose target cannot be
+validated fails closed with the session unchanged and the reason journaled;
+projects with no declarations write no fact. Rules are data only: there is
+no JavaScript runtime, no authored function, no `ctx.memo`, no network
+fetch inside a rule, and no per-tenant principal partition. The contract is
+[`docs/design/dynamic-capabilities-v0.md`](docs/design/dynamic-capabilities-v0.md).
+
 Project extensions mount declarative asset bundles from
 `.wisp-chat/extensions/<name>/` (required `extension.md` manifest with
 `name` and `description`). The recognized asset subdirectories are

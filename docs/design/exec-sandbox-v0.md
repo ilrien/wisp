@@ -63,6 +63,7 @@ open.
 |---|---|---|---|
 | `off` (default) | normal process CWD, no checks | no checks | unaffected |
 | `workspace` | host shell uses a Linux private namespace: minimal tmpfs root, read-only system binds, project mounted **read-only** at `/workspace`; loadout subprocesses remain ambient and are not contained | canonical host-edit target must stay under root; symlink escapes and hardlink aliases refuse; scoped loadout filesystem calls retain their plugin-root check | unaffected |
+| `docker` (opt-in) | host shell runs inside a per-session Docker container (`--network none`, project bind-mounted at `/workspace`, minimal env, no host credentials); see [docker-sandbox-v0.md](docker-sandbox-v0.md). Loadout subprocesses remain ambient | host resolver, same checks as `workspace` | unaffected |
 | `read-only` | host shell and mutating loadout calls are refused before dispatch | host and loadout edits/writes are refused before preview/dispatch | unaffected |
 
 `read-only` is a pre-dispatch refusal on both surfaces, and a refusal

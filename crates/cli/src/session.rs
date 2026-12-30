@@ -24045,14 +24045,14 @@ pub(crate) mod tests {
         (frames, admitted)
     }
 
-    /// Runs one scripted `tool/code` turn and returns the final reply
-    /// plus the provider request bodies.
+    /// Runs one scripted `tool/code` turn and returns the headless
+    /// outcome plus the provider request bodies.
     fn run_code_turn(
         dir: &Path,
         call: &str,
         args: &str,
         final_text: &str,
-    ) -> (String, Vec<String>) {
+    ) -> (Result<String, String>, Vec<String>) {
         let turns = vec![
             sse_tool_turn("", call, "tool/code", args),
             sse_text_turn(final_text),
@@ -24060,10 +24060,7 @@ pub(crate) mod tests {
         let (base_url, bodies, server) = script_server(turns);
         let mut session = test_session_code(dir, Some(mock_live_on("m1", &base_url)));
         let _project = bare_project(&mut session);
-        let reply = match session.exec_turn("compose") {
-            Ok(reply) => reply,
-            Err(error) => panic!("the code turn settles: {error}"),
-        };
+        let reply = session.exec_turn("compose");
         server.join().expect("server drains");
         let sent = bodies.lock().expect("bodies").clone();
         (reply, sent)
@@ -47345,6 +47342,7 @@ pub(crate) mod tests {
             provider::esc(script)
         );
         let (reply, sent) = run_code_turn(&dir, "call-code", &args, "code done");
+        let reply = reply.expect("the two-step script turn settles");
         assert!(reply.contains("code done"), "{reply:?}");
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert!(
@@ -47446,14 +47444,12 @@ pub(crate) mod tests {
                     Ok(PromptAnswer::approved(false))
                 },
             )
-            .expect("the denied code turn settles");
+            .expect_err("a denied step fails the turn like a denied direct call");
         server.join().expect("server drains");
         assert_eq!(approvals, 2, "outer call allowed, step 1 denied");
         assert!(
-            reply
-                .as_deref()
-                .is_some_and(|text| text.contains("denied code")),
-            "{reply:?}"
+            reply.contains("denied eve__search"),
+            "the denied step names itself: {reply}"
         );
         let sent = bodies.lock().expect("bodies");
         assert_eq!(sent.len(), 2, "{sent:?}");
@@ -47485,6 +47481,7 @@ pub(crate) mod tests {
             provider::esc("tool/shell {\"command\":\"true\"")
         );
         let (reply, sent) = run_code_turn(&dir, "call-code-bad", &args, "bad script read");
+        let reply = reply.expect("a grammar error is a tool result, not a turn failure");
         assert!(reply.contains("bad script read"), "{reply:?}");
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert!(
@@ -47504,7 +47501,11 @@ pub(crate) mod tests {
             .map(|_| "eve__search {\"query\":\"x\"}\n")
             .collect();
         let args = format!("{{\"script\":{}}}", provider::esc(&many));
-        let (_reply, sent) = run_code_turn(&dir, "call-code-many", &args, "too many read");
+        let (reply, sent) = run_code_turn(&dir, "call-code-many", &args, "too many read");
+        assert!(
+            reply.is_ok(),
+            "a bounds refusal is a tool result: {reply:?}"
+        );
         assert!(
             sent[1].contains("\\\"status\\\":\\\"error\\\"")
                 && sent[1].contains("exceeds 16 steps"),
@@ -47519,8 +47520,11 @@ pub(crate) mod tests {
         );
         let huge_args = format!("{{\"script\":{}}}", provider::esc(&huge));
         let huge_dir = scratch();
-        let (_reply, sent) =
-            run_code_turn(&huge_dir, "call-code-huge", &huge_args, "oversize read");
+        let (reply, sent) = run_code_turn(&huge_dir, "call-code-huge", &huge_args, "oversize read");
+        assert!(
+            reply.is_ok(),
+            "an oversize script is a tool result: {reply:?}"
+        );
         assert!(
             sent[1].contains("\\\"status\\\":\\\"error\\\"")
                 && sent[1].contains("exceeds 8192 bytes"),
@@ -47534,7 +47538,11 @@ pub(crate) mod tests {
         let dir = scratch();
         let args = format!("{{\"script\":{}}}", provider::esc("tool/nope {\"x\":1}"));
         let (reply, sent) = run_code_turn(&dir, "call-code-unknown", &args, "unknown handled");
-        assert!(reply.contains("unknown handled"), "{reply:?}");
+        let error = reply.expect_err("the unknown-tool refusal fails the turn like a direct call");
+        assert!(
+            error.contains("denied tool/nope"),
+            "the unknown tool names itself: {error}"
+        );
         assert!(
             sent[1].contains("\\\"status\\\":\\\"denied\\\"") && sent[1].contains("tool/nope"),
             "the unknown tool refusal reaches the model: {}",

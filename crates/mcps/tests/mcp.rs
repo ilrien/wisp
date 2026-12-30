@@ -254,7 +254,7 @@ fn stdio_skills_extension_lists_gets_and_verifies_files() {
     let mut client = spawn_fixture("skills", None);
     let caps = client.negotiate().expect("handshake");
     assert!(caps.skills, "skills extension detected: {caps:?}");
-    assert!(!caps.tools, "skills mode offers no tools");
+    assert!(caps.resources, "skills requires the resources capability");
     let skills = client.list_skills().expect("skills/list");
     assert_eq!(skills.len(), 1, "{skills:?}");
     assert_eq!(skills[0].uri, "skill://demo/SKILL.md");

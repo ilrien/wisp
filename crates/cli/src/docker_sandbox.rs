@@ -1261,6 +1261,10 @@ mod tests {
             error.contains("sandbox docker: container resume failed"),
             "{error}"
         );
+        let fresh = sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect("the next call creates a fresh container");
+        assert!(fresh.starts_with("wisp-sbx-"), "{fresh}");
         let verbs: Vec<String> = container_calls(&scripted)
             .into_iter()
             .map(|argv| argv.first().cloned().unwrap_or_default())
@@ -1270,10 +1274,6 @@ mod tests {
             vec!["create", "start", "inspect", "stop", "start", "rm", "create", "start", "inspect"],
             "the dead container is removed before a fresh create: {verbs:?}"
         );
-        let fresh = sandbox
-            .ensure(Path::new("/tmp/project"), &mut never)
-            .expect("the next call creates a fresh container");
-        assert!(fresh.starts_with("wisp-sbx-"), "{fresh}");
     }
 
     /// Real-daemon smoke test: never part of the default gate. Run

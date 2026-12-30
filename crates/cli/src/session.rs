@@ -395,6 +395,18 @@ impl Sandbox {
     fn stop_docker(&self) -> (Vec<String>, Option<String>) {
         self.docker.borrow_mut().stop()
     }
+
+    /// Session-open preparation for the Docker provider: confirms the
+    /// image exists locally and journals the `prepared` fact.
+    fn prepare_docker(&self, stop: &mut dyn FnMut() -> bool) -> Result<(), String> {
+        self.docker.borrow_mut().prepare(stop)
+    }
+
+    /// Idle sweep for the Docker provider: stops the container once the
+    /// idle window has elapsed and journals `idle_stopped`.
+    fn expire_docker_idle(&self) -> Option<String> {
+        self.docker.borrow_mut().expire_idle()
+    }
 }
 
 /// Resolves an existing edit target through the filesystem and
@@ -7038,6 +7050,53 @@ impl ChatSession {
         self.sandbox.borrow().docker.borrow_mut().set_image(image);
     }
 
+    /// Sets the Docker provider's network policy (only the deny-all
+    /// `none` policy ships; the CLI parses `WISP_SANDBOX_NETWORK`).
+    pub(crate) fn set_sandbox_network(&mut self, network: crate::docker_sandbox::NetworkPolicy) {
+        self.sandbox
+            .borrow()
+            .docker
+            .borrow_mut()
+            .set_network(network);
+    }
+
+    /// Sets the idle window after which the Docker container is
+    /// stopped; the next shell call resumes it.
+    pub(crate) fn set_sandbox_idle_timeout(&mut self, timeout: std::time::Duration) {
+        self.sandbox
+            .borrow()
+            .docker
+            .borrow_mut()
+            .set_idle_timeout(timeout);
+    }
+
+    /// Test seam: inject a manual clock for the Docker idle window.
+    #[cfg(test)]
+    pub(crate) fn set_sandbox_clock(&mut self, clock: Rc<dyn crate::docker_sandbox::SandboxClock>) {
+        self.sandbox.borrow().docker.borrow_mut().set_clock(clock);
+    }
+
+    /// Session-open preparation step for the Docker provider: confirms
+    /// the image is present locally and journals the `prepared` fact.
+    /// A missing image is fail-closed; with no image configured this is
+    /// a no-op and the first shell call refuses as before.
+    pub(crate) fn prepare_docker_sandbox(&mut self) -> Result<(), String> {
+        let mut never = || false;
+        let prepared = self.sandbox.borrow().prepare_docker(&mut never);
+        self.drain_sandbox_lifecycle();
+        prepared
+    }
+
+    /// Stops the Docker container when the idle window has elapsed and
+    /// journals the `idle_stopped` fact. The next shell call resumes it.
+    pub(crate) fn sweep_docker_idle(&mut self) {
+        let error = self.sandbox.borrow().expire_docker_idle();
+        if let Some(error) = error {
+            self.view.show_error(&error);
+        }
+        self.drain_sandbox_lifecycle();
+    }
+
     /// Test seam: inject a scripted Docker driver so gates never need a
     /// Docker daemon.
     #[cfg(test)]
@@ -7091,6 +7150,7 @@ impl ChatSession {
             self.journal_session_phase(SessionPhase::Running)?;
         }
         let result = self.prompt_turn_inner(text, pump, answer, &mut track_phase);
+        self.sweep_docker_idle();
         if track_phase {
             let terminal = if result.is_ok() {
                 SessionPhase::Done
@@ -7374,6 +7434,7 @@ impl ChatSession {
             self.journal_session_phase(SessionPhase::Running)?;
         }
         let result = self.exec_turn_inner(text, wait_ui_secs);
+        self.sweep_docker_idle();
         if track_phase {
             let terminal = if result.is_ok() && !(fail_on_partial && self.exec_output_limited) {
                 SessionPhase::Done
@@ -49058,6 +49119,190 @@ pub(crate) mod tests {
             calls2.last().map(|argv| argv[1].as_str()),
             Some("rm"),
             "drop removes the container even when the close path did not run: {calls2:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_sandbox_prepare_journals_and_fails_closed_when_image_missing() {
+        let dir = scratch();
+        let project = scratch();
+        let (mut chat, scripted) = docker_scripted_session(
+            &dir,
+            &project,
+            vec![
+                docker_ok(0, "sha256:image-id\n"),
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+                docker_ok(0, "true\n"),
+                docker_ok(0, "hi\n"),
+            ],
+        );
+        chat.prepare_docker_sandbox()
+            .expect("a present image prepares");
+        let payloads = docker_lifecycle_payloads(&dir);
+        assert!(
+            payloads
+                .iter()
+                .any(|payload| payload.contains("\"event\":\"prepared\"")),
+            "prepare is journaled: {payloads:?}"
+        );
+        type_line(&mut chat, "!echo hi");
+        let calls = scripted.calls();
+        let verbs: Vec<&str> = calls.iter().map(|argv| argv[1].as_str()).collect();
+        assert_eq!(
+            verbs,
+            vec!["image", "create", "start", "inspect", "exec"],
+            "prepare runs before the container is created: {calls:?}"
+        );
+        let payloads = docker_lifecycle_payloads(&dir);
+        assert_lifecycle_order(
+            &payloads,
+            &[
+                "\"event\":\"prepared\"",
+                "\"event\":\"created\"",
+                "\"event\":\"exec\"",
+                "\"event\":\"settled\"",
+            ],
+        );
+
+        let dir2 = scratch();
+        let project2 = scratch();
+        let missing = Ok(crate::docker_sandbox::DockerRun {
+            code: Some(1),
+            stdout: Vec::new(),
+            stderr: b"No such image".to_vec(),
+        });
+        let (mut chat2, scripted2) = docker_scripted_session(&dir2, &project2, vec![missing]);
+        let error = chat2
+            .prepare_docker_sandbox()
+            .expect_err("a missing image fails closed at prepare");
+        assert!(error.contains("not present"), "{error}");
+        assert!(error.contains("No such image"), "{error}");
+        let verbs2: Vec<&str> = scripted2
+            .calls()
+            .iter()
+            .map(|argv| argv[1].as_str())
+            .collect();
+        assert_eq!(verbs2, vec!["image"], "no container is created");
+        assert!(
+            docker_lifecycle_payloads(&dir2).is_empty(),
+            "a failed prepare journals no prepared fact"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_sandbox_idle_window_stops_and_next_call_resumes() {
+        let dir = scratch();
+        let project = scratch();
+        let (mut chat, scripted) = docker_scripted_session(
+            &dir,
+            &project,
+            vec![
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+                docker_ok(0, "true\n"),
+                docker_ok(0, "hi\n"),
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+                docker_ok(0, "true\n"),
+                docker_ok(0, "bye\n"),
+            ],
+        );
+        let clock = Rc::new(crate::docker_sandbox::ManualSandboxClock::new(1_000));
+        chat.set_sandbox_clock(clock.clone());
+        chat.set_sandbox_idle_timeout(std::time::Duration::from_secs(60));
+        type_line(&mut chat, "!echo hi");
+        let calls_after_first = scripted.calls().len();
+        clock.advance(59_000);
+        chat.sweep_docker_idle();
+        assert_eq!(
+            scripted.calls().len(),
+            calls_after_first,
+            "under the idle window no stop runs"
+        );
+        clock.advance(1_000);
+        chat.sweep_docker_idle();
+        let calls = scripted.calls();
+        assert_eq!(
+            calls.last().map(|argv| argv[1].as_str()),
+            Some("stop"),
+            "the idle window stops the container: {calls:?}"
+        );
+        let payloads = docker_lifecycle_payloads(&dir);
+        assert!(
+            payloads.iter().any(|payload| {
+                payload.contains("\"event\":\"idle_stopped\"")
+                    && payload.contains("\"stopped\":true")
+            }),
+            "the idle stop is journaled: {payloads:?}"
+        );
+        type_line(&mut chat, "!echo bye");
+        let calls = scripted.calls();
+        let resumed_verbs: Vec<&str> = calls
+            .iter()
+            .skip(calls_after_first + 1)
+            .map(|argv| argv[1].as_str())
+            .collect();
+        assert_eq!(
+            resumed_verbs,
+            vec!["start", "inspect", "exec"],
+            "the next shell call resumes the same container: {calls:?}"
+        );
+        let payloads = docker_lifecycle_payloads(&dir);
+        assert_lifecycle_order(
+            &payloads,
+            &[
+                "\"event\":\"exec\"",
+                "\"event\":\"idle_stopped\"",
+                "\"event\":\"resumed\"",
+                "\"event\":\"exec\"",
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_sandbox_session_end_deletes_an_idle_stopped_container() {
+        let dir = scratch();
+        let project = scratch();
+        let (mut chat, scripted) = docker_scripted_session(
+            &dir,
+            &project,
+            vec![
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+                docker_ok(0, "true\n"),
+                docker_ok(0, "hi\n"),
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+            ],
+        );
+        let clock = Rc::new(crate::docker_sandbox::ManualSandboxClock::new(1_000));
+        chat.set_sandbox_clock(clock.clone());
+        chat.set_sandbox_idle_timeout(std::time::Duration::from_secs(60));
+        type_line(&mut chat, "!echo hi");
+        clock.advance(60_000);
+        chat.sweep_docker_idle();
+        chat.shutdown_docker_sandbox();
+        let calls = scripted.calls();
+        let last = calls.last().expect("the rm call is recorded");
+        assert_eq!(last[1], "rm");
+        assert_eq!(last[2], "--force");
+        let payloads = docker_lifecycle_payloads(&dir);
+        assert!(
+            payloads.last().is_some_and(|payload| {
+                payload.contains("\"event\":\"stopped\"") && payload.contains("\"removed\":true")
+            }),
+            "session end deletes the idle-stopped container: {payloads:?}"
+        );
+        let after = scripted.calls().len();
+        chat.shutdown_docker_sandbox();
+        assert_eq!(
+            scripted.calls().len(),
+            after,
+            "a second session-end delete is a no-op"
         );
     }
 }

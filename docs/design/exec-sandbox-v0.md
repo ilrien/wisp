@@ -188,11 +188,17 @@ fails, the shell call fails closed with a `sandbox docker:` error and
 never falls back to the host shell. Edits stay on the host resolver
 with the same path checks as `workspace`; loadout subprocesses remain
 ambient and are not contained. Container lifecycle facts
-(`eve/sandbox-lifecycle-v0`: `created`, `exec`, `settled`, `stopped`)
-are journaled in order. The default level stays `off`, the
-not-a-sandbox wording above is unchanged, and no credential brokering
-or network allow-lists ship. The contract is
-[docker-sandbox-v0.md](docker-sandbox-v0.md).
+(`eve/sandbox-lifecycle-v0`: `prepared`, `created`, `exec`, `settled`,
+`idle_stopped`, `resumed`, `stopped`) are journaled in order. A
+session-open prepare step confirms the image is already local (never
+pulling or building), after an idle window (`WISP_SANDBOX_IDLE_SECS`,
+default 900) the container is stopped and the next shell call resumes
+it, and the container is deleted at session end including abnormal
+exits. `WISP_SANDBOX_NETWORK` accepts only `none` (deny-all) and
+refuses anything else. The default level stays `off`, the
+not-a-sandbox wording above is unchanged, and no credential brokering,
+network allow-lists, Vercel/just-bash/host providers, or `eve build`
+prep ship. The contract is [docker-sandbox-v0.md](docker-sandbox-v0.md).
 
 The provider's gate coverage uses a scripted driver, so no test needs a
 Docker daemon; the real-daemon path is an `#[ignore]`d env-guarded

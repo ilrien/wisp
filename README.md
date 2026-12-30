@@ -301,11 +301,17 @@ read-only) and `docker` (opt-in provider: host shell calls run in a
 per-session Docker container with `--network none`, the project
 bind-mounted at `/workspace`, only `HOME=/tmp` and a fixed `PATH` in the
 child environment, no host credentials, image from `--sandbox-image` or
-`WISP_SANDBOX_IMAGE`, no default image, no pull or build). Container
-lifecycle facts (`eve/sandbox-lifecycle-v0`) are journaled. Neither
-level contains loadout subprocess tools or plugins, and the docker
-provider ships no credential brokering, no network allow-lists, and no
-image building; the contract is in
+`WISP_SANDBOX_IMAGE`, no default image, no pull or build). A
+session-open prepare step confirms the image is already local (journaled
+`prepared`), the container is stopped after an idle window
+(`WISP_SANDBOX_IDLE_SECS`, default 900) and resumed on the next shell
+call, and it is deleted at session end including abnormal exits;
+`WISP_SANDBOX_NETWORK` accepts only `none`. Container lifecycle facts
+(`eve/sandbox-lifecycle-v0`) are journaled. Neither level contains
+loadout subprocess tools or plugins, and the docker provider ships no
+credential brokering, no network allow-lists, no image building or
+pulling, and no Vercel/just-bash/host providers (hosted is a standing
+non-goal); the contract is in
 [`docs/design/docker-sandbox-v0.md`](docs/design/docker-sandbox-v0.md).
 
 OpenAPI connections are declared per project under

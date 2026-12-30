@@ -3711,6 +3711,39 @@ fn run_exec(
             .filter(|value| !value.is_empty())
     });
     chat.set_sandbox_image(sandbox_image);
+    if level == session::SandboxLevel::Docker {
+        let sandbox_setup = (|| -> Result<(), String> {
+            if let Ok(raw) = std::env::var("WISP_SANDBOX_NETWORK") {
+                let network = crate::docker_sandbox::NetworkPolicy::parse(&raw)?;
+                chat.set_sandbox_network(network);
+            }
+            if let Ok(raw) = std::env::var("WISP_SANDBOX_IDLE_SECS") {
+                let secs: u64 = raw.trim().parse().map_err(|_| {
+                    format!("WISP_SANDBOX_IDLE_SECS must be a non-negative integer: {raw:?}")
+                })?;
+                chat.set_sandbox_idle_timeout(std::time::Duration::from_secs(secs));
+            }
+            chat.prepare_docker_sandbox()
+        })();
+        if let Err(error) = sandbox_setup {
+            if matches!(format, ExecFormat::FinalJson) {
+                print_final_result(
+                    None,
+                    demo,
+                    "failed",
+                    (None, None),
+                    None,
+                    None,
+                    Some(&error),
+                    &RunUsage::empty(),
+                    None,
+                );
+            }
+            eprintln!("wisp exec: {error}");
+            drop(chat);
+            std::process::exit(1);
+        }
+    }
     if let Some(cap) = budget {
         if matches!(cap, session::SpendLimit::StopAfter(_)) {
             eprintln!("wisp exec: estimated spend is checked between requests. One request can exceed the threshold.");

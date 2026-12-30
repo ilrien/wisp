@@ -26,6 +26,79 @@ pub(crate) const CONTROL_CAP: usize = 8 << 10;
 const COMMAND_EXCERPT: usize = 200;
 /// Longest sampled detail carried on a lifecycle failure fact.
 const DETAIL_EXCERPT: usize = 512;
+/// Default idle window before the session container is stopped. A
+/// session that sits idle longer than this has its container stopped
+/// (`docker stop`); the next shell call starts it again.
+pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// The container network policy. Only deny-all ships: `none` is the
+/// default and the only accepted value; allow-lists are not shipped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum NetworkPolicy {
+    #[default]
+    None,
+}
+
+impl NetworkPolicy {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        match text.trim() {
+            "none" => Ok(Self::None),
+            other => Err(format!(
+                "sandbox network {other:?} is not supported: only \"none\" (deny-all network) ships; network allow-lists are not shipped"
+            )),
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+        }
+    }
+}
+
+/// Clock seam for the idle window: production reads wall time, tests
+/// inject a manual clock so the offline gates advance time without
+/// sleeping.
+pub(crate) trait SandboxClock {
+    fn now_ms(&self) -> u64;
+}
+
+/// Wall-clock implementation used by the shipped provider.
+#[derive(Debug, Default)]
+pub(crate) struct SystemSandboxClock;
+
+impl SandboxClock for SystemSandboxClock {
+    fn now_ms(&self) -> u64 {
+        crate::sleep_tool::system_now_ms()
+    }
+}
+
+/// Manual clock for the offline gates.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct ManualSandboxClock {
+    now_ms: std::cell::Cell<u64>,
+}
+
+#[cfg(test)]
+impl ManualSandboxClock {
+    pub(crate) fn new(now_ms: u64) -> Self {
+        Self {
+            now_ms: std::cell::Cell::new(now_ms),
+        }
+    }
+
+    pub(crate) fn advance(&self, millis: u64) {
+        self.now_ms.set(self.now_ms.get().saturating_add(millis));
+    }
+}
+
+#[cfg(test)]
+impl SandboxClock for ManualSandboxClock {
+    fn now_ms(&self) -> u64 {
+        self.now_ms.get()
+    }
+}
 
 static CONTAINER_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -131,14 +204,19 @@ pub(crate) fn handle() -> DockerHandle {
     Rc::new(RefCell::new(DockerSandbox::new()))
 }
 
-pub(crate) fn create_argv(image: &str, container: &str, root: &Path) -> Vec<String> {
+pub(crate) fn create_argv_with_network(
+    image: &str,
+    container: &str,
+    root: &Path,
+    network: NetworkPolicy,
+) -> Vec<String> {
     vec![
         "docker".to_string(),
         "create".to_string(),
         "--name".to_string(),
         container.to_string(),
         "--network".to_string(),
-        "none".to_string(),
+        network.as_str().to_string(),
         "--workdir".to_string(),
         CONTAINER_WORKDIR.to_string(),
         "--env".to_string(),
@@ -198,13 +276,38 @@ pub(crate) fn remove_argv(container: &str) -> Vec<String> {
     ]
 }
 
+pub(crate) fn stop_argv(container: &str) -> Vec<String> {
+    vec![
+        "docker".to_string(),
+        "stop".to_string(),
+        container.to_string(),
+    ]
+}
+
+pub(crate) fn image_inspect_argv(image: &str) -> Vec<String> {
+    vec![
+        "docker".to_string(),
+        "image".to_string(),
+        "inspect".to_string(),
+        "--format".to_string(),
+        "{{.Id}}".to_string(),
+        image.to_string(),
+    ]
+}
+
 /// Per-session lifecycle: lazily creates one container, reuses it for
-/// shell calls, records journal-ready lifecycle facts, and removes it
-/// on stop.
+/// shell calls, stops it after an idle window and resumes it on the
+/// next call, records journal-ready lifecycle facts, and removes it on
+/// stop.
 pub(crate) struct DockerSandbox {
     driver: Rc<dyn DockerDriver>,
     image: Option<String>,
     container: Option<String>,
+    network: NetworkPolicy,
+    idle_timeout: Duration,
+    clock: Rc<dyn SandboxClock>,
+    last_activity_ms: u64,
+    idle_stopped: bool,
     events: Vec<String>,
 }
 
@@ -213,6 +316,9 @@ impl std::fmt::Debug for DockerSandbox {
         f.debug_struct("DockerSandbox")
             .field("image", &self.image)
             .field("container", &self.container)
+            .field("network", &self.network)
+            .field("idle_timeout", &self.idle_timeout)
+            .field("idle_stopped", &self.idle_stopped)
             .field("events", &self.events.len())
             .finish()
     }
@@ -224,6 +330,11 @@ impl DockerSandbox {
             driver: Rc::new(ProcessDockerDriver),
             image: None,
             container: None,
+            network: NetworkPolicy::None,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            clock: Rc::new(SystemSandboxClock),
+            last_activity_ms: 0,
+            idle_stopped: false,
             events: Vec::new(),
         }
     }
@@ -234,6 +345,11 @@ impl DockerSandbox {
             driver,
             image: None,
             container: None,
+            network: NetworkPolicy::None,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            clock: Rc::new(SystemSandboxClock),
+            last_activity_ms: 0,
+            idle_stopped: false,
             events: Vec::new(),
         }
     }
@@ -242,6 +358,19 @@ impl DockerSandbox {
         self.image = image
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+    }
+
+    pub(crate) fn set_network(&mut self, network: NetworkPolicy) {
+        self.network = network;
+    }
+
+    pub(crate) fn set_idle_timeout(&mut self, timeout: Duration) {
+        self.idle_timeout = timeout;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: Rc<dyn SandboxClock>) {
+        self.clock = clock;
     }
 
     #[cfg(test)]
@@ -263,17 +392,118 @@ impl DockerSandbox {
         }
     }
 
+    /// Session-open preparation step: confirms the configured image is
+    /// already present in the local daemon (`docker image inspect`) and
+    /// journals a `prepared` fact. The provider never pulls or builds
+    /// images. With no image configured this is a no-op so the refusal
+    /// stays at the first shell call (same message as before).
+    pub(crate) fn prepare(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), String> {
+        let Some(image) = self.image.clone() else {
+            return Ok(());
+        };
+        if self.container.is_some() {
+            return Ok(());
+        }
+        let argv = image_inspect_argv(&image);
+        let inspected = self
+            .driver
+            .run(&argv, CONTROL_TIMEOUT, CONTROL_CAP, stop)
+            .map_err(|error| format!("sandbox docker: image inspect failed: {error}"))?;
+        if inspected.code != Some(0) {
+            return Err(format!(
+                "sandbox docker: image {image} is not present in the local daemon (the provider never pulls or builds images): {}",
+                detail(&inspected)
+            ));
+        }
+        self.events.push(prepared_event(&image, self.network));
+        Ok(())
+    }
+
+    /// Stops the container after the idle window (`docker stop`) and
+    /// journals an `idle_stopped` fact. The next shell call resumes it
+    /// through `ensure`. Returns an optional error string when the stop
+    /// failed; the container then stays running and no idle stop is
+    /// recorded.
+    pub(crate) fn expire_idle(&mut self) -> Option<String> {
+        let container = self.container.clone()?;
+        if self.idle_stopped || self.idle_timeout.is_zero() {
+            return None;
+        }
+        let now = self.clock.now_ms();
+        if now.saturating_sub(self.last_activity_ms) < self.idle_timeout.as_millis() as u64 {
+            return None;
+        }
+        let mut never = || false;
+        let argv = stop_argv(&container);
+        let outcome = self
+            .driver
+            .run(&argv, CONTROL_TIMEOUT, CONTROL_CAP, &mut never);
+        let stopped = matches!(&outcome, Ok(run) if run.code == Some(0));
+        if stopped {
+            self.idle_stopped = true;
+            self.events.push(idle_stopped_event(&container, true, None));
+            return None;
+        }
+        let error = match &outcome {
+            Ok(run) => format!(
+                "sandbox docker: container idle stop failed: {}",
+                detail(run)
+            ),
+            Err(reason) => format!("sandbox docker: container idle stop failed: {reason}"),
+        };
+        self.events
+            .push(idle_stopped_event(&container, false, Some(&error)));
+        Some(error)
+    }
+
     /// Ensures the session container exists and is running; returns its
-    /// name. Fail-closed: any create/start/inspect failure returns an
-    /// error and removes a half-started container, and the caller never
-    /// falls back to the host shell.
+    /// name. A container stopped by the idle window is started again and
+    /// journaled as `resumed`. Fail-closed: any create/start/inspect
+    /// failure returns an error and removes a half-started container,
+    /// and the caller never falls back to the host shell.
     pub(crate) fn ensure(
         &mut self,
         root: &Path,
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<String, String> {
-        if let Some(container) = &self.container {
-            return Ok(container.clone());
+        if let Some(container) = self.container.clone() {
+            if !self.idle_stopped {
+                return Ok(container);
+            }
+            let start = start_argv(&container);
+            let started = self
+                .driver
+                .run(&start, CONTROL_TIMEOUT, CONTROL_CAP, stop)
+                .map_err(|error| format!("sandbox docker: container resume failed: {error}"))?;
+            if started.code != Some(0) {
+                self.remove_quietly(&container);
+                self.container = None;
+                self.idle_stopped = false;
+                return Err(format!(
+                    "sandbox docker: container resume failed: {}",
+                    detail(&started)
+                ));
+            }
+            let inspect = inspect_argv(&container);
+            let state = self
+                .driver
+                .run(&inspect, CONTROL_TIMEOUT, CONTROL_CAP, stop)
+                .map_err(|error| format!("sandbox docker: container inspect failed: {error}"))?;
+            let running =
+                state.code == Some(0) && String::from_utf8_lossy(&state.stdout).trim() == "true";
+            if !running {
+                self.remove_quietly(&container);
+                self.container = None;
+                self.idle_stopped = false;
+                return Err(format!(
+                    "sandbox docker: container is not running after resume: {}",
+                    detail(&state)
+                ));
+            }
+            self.idle_stopped = false;
+            self.last_activity_ms = self.clock.now_ms();
+            self.events.push(resumed_event(&container));
+            return Ok(container);
         }
         let image = self.image()?;
         let container = format!(
@@ -281,7 +511,7 @@ impl DockerSandbox {
             std::process::id(),
             CONTAINER_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let create = create_argv(&image, &container, root);
+        let create = create_argv_with_network(&image, &container, root, self.network);
         let created = self
             .driver
             .run(&create, CONTROL_TIMEOUT, CONTROL_CAP, stop)
@@ -319,7 +549,10 @@ impl DockerSandbox {
             ));
         }
         self.container = Some(container.clone());
-        self.events.push(created_event(&container, &image));
+        self.idle_stopped = false;
+        self.last_activity_ms = self.clock.now_ms();
+        self.events
+            .push(created_event(&container, &image, self.network));
         Ok(container)
     }
 
@@ -341,6 +574,7 @@ impl DockerSandbox {
         cap: usize,
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<DockerRun, String> {
+        self.last_activity_ms = self.clock.now_ms();
         self.events.push(exec_event(container, command));
         let argv = exec_argv(container, command);
         match self.driver.run(&argv, timeout, cap, stop) {
@@ -389,6 +623,7 @@ impl DockerSandbox {
             self.events
                 .push(stopped_event(&container, removed, error.as_deref()));
         }
+        self.idle_stopped = false;
         let events = std::mem::take(&mut self.events);
         (events, error)
     }
@@ -431,11 +666,39 @@ fn json_escape(text: &str) -> String {
     out
 }
 
-fn created_event(container: &str, image: &str) -> String {
+fn created_event(container: &str, image: &str, network: NetworkPolicy) -> String {
     format!(
-        "{{\"v\":1,\"event\":\"created\",\"container\":\"{}\",\"image\":\"{}\",\"network\":\"none\"}}",
+        "{{\"v\":1,\"event\":\"created\",\"container\":\"{}\",\"image\":\"{}\",\"network\":\"{}\"}}",
         json_escape(container),
-        json_escape(image)
+        json_escape(image),
+        network.as_str()
+    )
+}
+
+fn prepared_event(image: &str, network: NetworkPolicy) -> String {
+    format!(
+        "{{\"v\":1,\"event\":\"prepared\",\"image\":\"{}\",\"network\":\"{}\"}}",
+        json_escape(image),
+        network.as_str()
+    )
+}
+
+fn idle_stopped_event(container: &str, stopped: bool, error: Option<&str>) -> String {
+    let mut out = format!(
+        "{{\"v\":1,\"event\":\"idle_stopped\",\"container\":\"{}\",\"stopped\":{stopped}",
+        json_escape(container)
+    );
+    if let Some(error) = error {
+        out.push_str(&format!(",\"error\":\"{}\"", json_escape(error)));
+    }
+    out.push('}');
+    out
+}
+
+fn resumed_event(container: &str) -> String {
+    format!(
+        "{{\"v\":1,\"event\":\"resumed\",\"container\":\"{}\"}}",
+        json_escape(container)
     )
 }
 
@@ -509,7 +772,12 @@ mod tests {
     #[test]
     fn create_argv_pins_network_none_and_project_bind() {
         let root = Path::new("/tmp/project-root");
-        let argv = create_argv("wisp-test:latest", "wisp-sbx-1-2", root);
+        let argv = create_argv_with_network(
+            "wisp-test:latest",
+            "wisp-sbx-1-2",
+            root,
+            NetworkPolicy::None,
+        );
         assert_eq!(
             argv,
             vec![
@@ -735,6 +1003,281 @@ mod tests {
             "the fact tells the truth about removal: {}",
             events[0]
         );
+    }
+
+    #[test]
+    fn network_policy_parse_keeps_deny_all_default() {
+        assert_eq!(
+            NetworkPolicy::parse("none").expect("none is the shipped policy"),
+            NetworkPolicy::None
+        );
+        assert_eq!(
+            NetworkPolicy::parse(" none ").expect("surrounding whitespace is trimmed"),
+            NetworkPolicy::None
+        );
+        assert_eq!(NetworkPolicy::default(), NetworkPolicy::None);
+        for refused in ["allow-all", "egress", "host", "0.0.0.0/0"] {
+            let error = NetworkPolicy::parse(refused)
+                .expect_err("only deny-all ships; allow-lists are not shipped");
+            assert!(
+                error.contains("not shipped") && error.contains("none"),
+                "the refusal names the shipped policy: {error}"
+            );
+        }
+        let argv = create_argv_with_network(
+            "wisp-test:latest",
+            "wisp-sbx-1-2",
+            Path::new("/tmp/project-root"),
+            NetworkPolicy::None,
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair[0] == "--network" && pair[1] == "none"),
+            "the default create argv is deny-all: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn prepare_journals_prepared_and_fails_closed_when_image_is_missing() {
+        let (scripted, mut sandbox) = scripted(vec![ok(0, "sha256:image-id\n")]);
+        let mut never = || false;
+        sandbox
+            .prepare(&mut never)
+            .expect("a present image prepares");
+        let calls = scripted.calls();
+        assert_eq!(
+            calls[0],
+            vec![
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                "wisp-test:latest",
+            ],
+            "prepare inspects the local image without pulling or building"
+        );
+        let events = sandbox.take_events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(
+            events[0].contains("\"event\":\"prepared\""),
+            "{}",
+            events[0]
+        );
+        assert!(
+            events[0].contains("\"image\":\"wisp-test:latest\""),
+            "{}",
+            events[0]
+        );
+        assert!(events[0].contains("\"network\":\"none\""), "{}", events[0]);
+
+        let (scripted, mut sandbox) = scripted(vec![fail(1, "No such image: wisp-test:latest")]);
+        let error = sandbox
+            .prepare(&mut never)
+            .expect_err("a missing image fails closed at prepare");
+        assert!(error.contains("not present"), "{error}");
+        assert!(error.contains("never pulls or builds"), "{error}");
+        assert!(
+            error.contains("No such image"),
+            "the daemon's own words survive: {error}"
+        );
+        let verbs: Vec<String> = scripted
+            .calls()
+            .iter()
+            .map(|argv| argv[1].clone())
+            .collect();
+        assert_eq!(verbs, vec!["image"], "no container is created");
+        assert!(
+            sandbox.take_events().is_empty(),
+            "a failed prepare leaves no prepared fact"
+        );
+
+        let scripted = Rc::new(ScriptedDockerDriver::new(Vec::new()));
+        let driver: Rc<dyn DockerDriver> = scripted.clone();
+        let mut sandbox = DockerSandbox::with_driver(driver);
+        sandbox
+            .prepare(&mut never)
+            .expect("without an image prepare is a no-op");
+        assert!(
+            scripted.calls().is_empty(),
+            "prepare runs no docker command without an image"
+        );
+    }
+
+    #[test]
+    fn idle_window_stops_container_once_and_next_call_resumes_it() {
+        let (scripted, mut sandbox) = scripted(vec![
+            ok(0, ""),
+            ok(0, ""),
+            ok(0, "true\n"),
+            ok(0, "hi\n"),
+            ok(0, ""),
+            ok(0, ""),
+            ok(0, "true\n"),
+            ok(0, "bye\n"),
+        ]);
+        let clock = Rc::new(ManualSandboxClock::new(1_000));
+        sandbox.set_clock(clock.clone());
+        sandbox.set_idle_timeout(Duration::from_secs(60));
+        let mut never = || false;
+        let container = sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect("the scripted container comes up");
+        sandbox
+            .exec(
+                &container,
+                "echo hi",
+                Duration::from_secs(5),
+                1024,
+                &mut never,
+            )
+            .expect("the scripted exec answers");
+        let _ = sandbox.take_events();
+
+        clock.advance(59_000);
+        assert!(
+            sandbox.expire_idle().is_none(),
+            "under the idle window nothing stops"
+        );
+        assert!(
+            sandbox.take_events().is_empty(),
+            "no idle fact under the window"
+        );
+        assert_eq!(scripted.calls().len(), 4);
+
+        clock.advance(1_000);
+        assert!(
+            sandbox.expire_idle().is_none(),
+            "a clean idle stop is not an error"
+        );
+        let events = sandbox.take_events();
+        assert_eq!(events.len(), 1, "one idle_stopped fact: {events:?}");
+        assert!(
+            events[0].contains("\"event\":\"idle_stopped\"")
+                && events[0].contains("\"stopped\":true"),
+            "{}",
+            events[0]
+        );
+        let stop_call = scripted.calls().pop().expect("a stop call was recorded");
+        assert_eq!(stop_call[1], "stop");
+        assert_eq!(stop_call[2], container);
+        assert!(
+            sandbox.expire_idle().is_none(),
+            "an already stopped container is not stopped twice"
+        );
+        assert!(sandbox.take_events().is_empty(), "no duplicate idle fact");
+        let calls_after_stop = scripted.calls().len();
+
+        let resumed = sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect("the next call resumes the same container");
+        assert_eq!(resumed, container, "resume reuses the same container");
+        let verbs: Vec<String> = scripted
+            .calls()
+            .into_iter()
+            .skip(calls_after_stop)
+            .map(|argv| argv[1].clone())
+            .collect();
+        assert_eq!(
+            verbs,
+            vec!["start", "inspect"],
+            "resume starts and inspects"
+        );
+        let events = sandbox.take_events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(
+            events[0].contains("\"event\":\"resumed\"") && events[0].contains(&container),
+            "{}",
+            events[0]
+        );
+        let run = sandbox
+            .exec(
+                &container,
+                "echo bye",
+                Duration::from_secs(5),
+                1024,
+                &mut never,
+            )
+            .expect("the resumed container runs");
+        assert_eq!(run.code, Some(0));
+    }
+
+    #[test]
+    fn idle_stop_failure_is_reported_and_journaled_as_not_stopped() {
+        let (_scripted, mut sandbox) = scripted(vec![
+            ok(0, ""),
+            ok(0, ""),
+            ok(0, "true\n"),
+            fail(1, "permission denied"),
+        ]);
+        let clock = Rc::new(ManualSandboxClock::new(1_000));
+        sandbox.set_clock(clock.clone());
+        sandbox.set_idle_timeout(Duration::from_secs(60));
+        let mut never = || false;
+        sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect("the scripted container comes up");
+        let _ = sandbox.take_events();
+        clock.advance(60_000);
+        let error = sandbox
+            .expire_idle()
+            .expect("a failed idle stop is surfaced");
+        assert!(error.contains("permission denied"), "{error}");
+        let events = sandbox.take_events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(
+            events[0].contains("\"event\":\"idle_stopped\"")
+                && events[0].contains("\"stopped\":false"),
+            "{}",
+            events[0]
+        );
+        sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect("a failed stop leaves the container running");
+    }
+
+    #[test]
+    fn resume_failure_fails_closed_and_clears_state_for_a_fresh_create() {
+        let (scripted, mut sandbox) = scripted(vec![
+            ok(0, ""),
+            ok(0, ""),
+            ok(0, "true\n"),
+            ok(0, ""),
+            fail(1, "No such container"),
+            ok(0, ""),
+            ok(0, ""),
+            ok(0, ""),
+            ok(0, "true\n"),
+        ]);
+        let clock = Rc::new(ManualSandboxClock::new(1_000));
+        sandbox.set_clock(clock.clone());
+        sandbox.set_idle_timeout(Duration::from_secs(60));
+        let mut never = || false;
+        sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect("the scripted container comes up");
+        clock.advance(60_000);
+        sandbox.expire_idle();
+        let error = sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect_err("a failed resume refuses the call");
+        assert!(
+            error.contains("sandbox docker: container resume failed"),
+            "{error}"
+        );
+        let verbs: Vec<String> = container_calls(&scripted)
+            .into_iter()
+            .map(|argv| argv.first().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            verbs,
+            vec!["create", "start", "inspect", "stop", "start", "rm", "create", "start", "inspect"],
+            "the dead container is removed before a fresh create: {verbs:?}"
+        );
+        let fresh = sandbox
+            .ensure(Path::new("/tmp/project"), &mut never)
+            .expect("the next call creates a fresh container");
+        assert!(fresh.starts_with("wisp-sbx-"), "{fresh}");
     }
 
     /// Real-daemon smoke test: never part of the default gate. Run

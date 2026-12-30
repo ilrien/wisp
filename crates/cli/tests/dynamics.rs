@@ -403,10 +403,7 @@ fn dynamic_rule_changes_advertised_tools_and_appends_instructions() {
 fn dynamic_rule_selects_a_skill_allowlist_enforced_by_the_executor() {
     let mut fixture = Fixture::new(
         "skills",
-        vec![
-            tool_response_with_args("eve__skill", r#"{"name":"beta"}"#),
-            text_response("skill refused"),
-        ],
+        vec![tool_response_with_args("eve__skill", r#"{"name":"beta"}"#)],
     );
     fixture.trust();
     fixture.write_skill("alpha", "Allowed skill");
@@ -418,26 +415,23 @@ fn dynamic_rule_selects_a_skill_allowlist_enforced_by_the_executor() {
     let session = fixture.temp.join("session");
     let output = fixture.run_allowed(&session, &[], "use a skill");
     assert!(
-        output.status.success(),
-        "status {:?}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        !output.status.success(),
+        "the refused skill call fails the run: {output:?}"
     );
     let first = fixture.body();
     assert!(
         first.contains("eve__skill"),
         "catalog tool is advertised: {first}"
     );
-    let second = fixture.body();
-    assert!(
-        second.contains("skills allowlist") || second.contains("not in"),
-        "blocked skill was refused through the chosen allowlist: {second}"
-    );
     fixture.finish();
     let journal = fixture.export(&session, "chat");
     assert!(
         journal.contains("\"skills\":[\"alpha\"]"),
         "journal fact records the chosen skill set: {journal}"
+    );
+    assert!(
+        journal.contains("allowlist") || journal.contains("not in"),
+        "blocked skill was refused through the chosen allowlist: {journal}"
     );
 }
 

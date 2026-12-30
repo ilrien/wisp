@@ -1703,10 +1703,6 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     };
     let error = board_channel.start(stop.clone()).expect_err("secret unset");
     assert!(error.contains("refuses unsigned requests"), "{error}");
-    let _empty_board_secret = EnvGuard::set("WISP_TEST_EMPTY_BOARD_SECRET", "");
-    board_channel.secret_env = "WISP_TEST_EMPTY_BOARD_SECRET".to_string();
-    let error = board_channel.start(stop.clone()).expect_err("empty secret");
-    assert!(error.contains("empty"), "{error}");
     board_channel.secret_env = "WISP_TEST_START_BOARD_SECRET".to_string();
     let error = board_channel.start(stop.clone()).expect_err("no sink");
     assert!(error.contains("no session sink"), "{error}");

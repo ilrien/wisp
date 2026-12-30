@@ -470,7 +470,7 @@ fn the_receiver_acknowledges_before_delivery_and_logs_a_sink_failure() {
     let (status, reply) = http(port, "POST", board::WEBHOOK_PATH, &headers, &body);
     assert_eq!(status, 200, "{reply}");
     assert_eq!(reply, "{\"ok\":true}");
-    assert!(wait_until(|| !logs
+    assert!(wait_until(|| logs
         .lock()
         .expect("log lock")
         .iter()

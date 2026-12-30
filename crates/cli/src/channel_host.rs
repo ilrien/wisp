@@ -284,6 +284,9 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
                 .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'"' && byte != b'\\')
     };
     match scope {
+        "dm" | "channel" if adapter == "board" => Err(format!(
+            "conversation {conversation:?} names no dm or channel for adapter board"
+        )),
         "dm" | "channel" => {
             // Teams conversation ids carry colons (`19:...@thread.tacv2`,
             // `a:1...`); the split is already bounded at three parts, so a

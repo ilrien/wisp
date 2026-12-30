@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn the_listing_names_each_adapter_its_env_vars_and_no_values() {
         let lines = render_list(&|name| name == "WISP_DISCORD_TOKEN");
-        assert_eq!(lines.len(), 9, "{lines:?}");
+        assert_eq!(lines.len(), 10, "{lines:?}");
         assert!(lines[0].contains("discord gateway channel"), "{lines:?}");
         assert!(
             lines[0].contains("token=WISP_DISCORD_TOKEN:set"),
@@ -847,6 +847,23 @@ mod tests {
             lines[8].contains("api_base=WISP_IMESSAGE_API_BASE:unset"),
             "{lines:?}"
         );
+        assert!(lines[9].contains("board webhook channel"), "{lines:?}");
+        assert!(
+            lines[9].contains("secret=WISP_BOARD_SECRET:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[9].contains("owner=WISP_BOARD_OWNER_ID:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[9].contains("token=WISP_BOARD_TOKEN:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[9].contains("api_base=WISP_BOARD_API_BASE:unset"),
+            "{lines:?}"
+        );
         let joined = lines.join("\n");
         assert!(!joined.contains("Bearer"), "{joined}");
     }
@@ -862,6 +879,7 @@ mod tests {
         let teams = TeamsChannel::new();
         let chatsdk = ChatSdkChannel::new();
         let imessage = ImessageChannel::new();
+        let board = BoardChannel::new();
         let lines = render_list(&|_| false);
         assert!(lines[0].contains(&discord.token_env), "{lines:?}");
         assert!(lines[0].contains(&discord.owner_id_env), "{lines:?}");
@@ -896,6 +914,10 @@ mod tests {
         assert!(lines[8].contains(&imessage.owner_handle_env), "{lines:?}");
         assert!(lines[8].contains(&imessage.api_key_env), "{lines:?}");
         assert!(lines[8].contains(&imessage.api_base_env), "{lines:?}");
+        assert!(lines[9].contains(&board.secret_env), "{lines:?}");
+        assert!(lines[9].contains(&board.owner_id_env), "{lines:?}");
+        assert!(lines[9].contains(&board.token_env), "{lines:?}");
+        assert!(lines[9].contains(&board.api_base_env), "{lines:?}");
     }
 
     #[test]
@@ -941,6 +963,7 @@ mod tests {
             ("teams", ServeAdapter::Teams),
             ("chatsdk", ServeAdapter::ChatSdk),
             ("imessage", ServeAdapter::Imessage),
+            ("board", ServeAdapter::Board),
         ] {
             let request = parse_serve(&strings(&[word, "--dir", "/tmp/channels", "--port", "0"]))
                 .expect("receiver plan");
@@ -992,6 +1015,7 @@ mod tests {
             &["teams", "--dir", "/a", "--port", "70000"],
             &["chatsdk", "--dir", "/a", "--port", "70000"],
             &["imessage", "--dir", "/a", "--port", "70000"],
+            &["board", "--dir", "/a", "--port", "70000"],
             &[
                 "chatsdk",
                 "--dir",
@@ -1116,6 +1140,16 @@ mod tests {
             "satisfied variables are not named as missing: {imessage}"
         );
         assert!(check_required_env(ServeAdapter::Imessage, &|_: &str| true).is_ok());
+
+        let board = check_required_env(ServeAdapter::Board, &|name| name == "WISP_BOARD_OWNER_ID")
+            .expect_err("board needs the rest");
+        assert!(board.contains("WISP_BOARD_SECRET"), "{board}");
+        assert!(board.contains("WISP_BOARD_TOKEN"), "{board}");
+        assert!(
+            !board.contains("WISP_BOARD_OWNER_ID"),
+            "satisfied variables are not named as missing: {board}"
+        );
+        assert!(check_required_env(ServeAdapter::Board, &|_: &str| true).is_ok());
     }
 
     #[test]
@@ -1171,5 +1205,11 @@ mod tests {
         assert!(vars.contains(&imessage.webhook_secret_env.as_str()));
         assert!(vars.contains(&imessage.api_key_env.as_str()));
         assert!(!vars.contains(&imessage.api_base_env.as_str()));
+        let board = BoardChannel::new();
+        let vars = ServeAdapter::Board.required_vars();
+        assert!(vars.contains(&board.owner_id_env.as_str()));
+        assert!(vars.contains(&board.secret_env.as_str()));
+        assert!(vars.contains(&board.token_env.as_str()));
+        assert!(!vars.contains(&board.api_base_env.as_str()));
     }
 }

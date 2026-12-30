@@ -135,6 +135,16 @@ pub const SESSION_PHASE_SCHEMA: &str = "eve/session-phase-v0";
 /// Version of the session-phase payload shape.
 pub const SESSION_PHASE_VERSION: u32 = 1;
 
+/// Schema tag for journaled sandbox lifecycle facts
+/// (`created` / `exec` / `settled` / `stopped`, one JSON object per
+/// frame). The opt-in Docker sandbox provider writes them so every
+/// container lifecycle step is auditable; they ride the existing
+/// `Custom` envelope, leaving the frozen event-kind contract
+/// unchanged. See `docs/design/docker-sandbox-v0.md`.
+pub const SANDBOX_LIFECYCLE_SCHEMA: &str = "eve/sandbox-lifecycle-v0";
+/// Largest sandbox lifecycle payload the loop will write.
+pub const MAX_SANDBOX_LIFECYCLE_BYTES: usize = 4096;
+
 /// Schema tag of a journaled provider failure. Like the session-phase
 /// fact it rides the existing `Custom` envelope, so the frozen
 /// event-kind contract is unchanged. The transcript draws one human
@@ -2820,6 +2830,18 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
     /// the transition while the run is still in progress.
     pub fn append_session_phase(&mut self, phase: SessionPhase) -> Result<(), WriterError> {
         self.append_custom(SESSION_PHASE_SCHEMA, phase.encode_payload())?;
+        self.writer.commit()?;
+        Ok(())
+    }
+
+    /// Journals one sandbox lifecycle fact and commits it before
+    /// returning, so the auditable lifecycle record survives crashes and
+    /// stays in order.
+    pub fn append_sandbox_lifecycle(&mut self, payload: &[u8]) -> Result<(), WriterError> {
+        if payload.len() > MAX_SANDBOX_LIFECYCLE_BYTES {
+            return Err(WriterError::InvalidMetadata);
+        }
+        self.append_custom(SANDBOX_LIFECYCLE_SCHEMA, payload.to_vec())?;
         self.writer.commit()?;
         Ok(())
     }

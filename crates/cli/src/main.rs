@@ -32,6 +32,7 @@ mod complete;
 mod connections;
 mod context;
 mod diagnostics;
+mod docker_sandbox;
 mod doctor;
 mod eval_cli;
 mod events;
@@ -683,6 +684,7 @@ fn main() {
             run_exec(
                 Path::new(parsed.root.as_deref().unwrap_or(".wisp-chat")),
                 parsed.level,
+                parsed.sandbox_image,
                 parsed.budget,
                 parsed.format,
                 parsed.demo,
@@ -969,6 +971,7 @@ fn run_changes_or_review(invoked: &str, args: &[String]) {
         run_exec(
             Path::new(".wisp-chat"),
             session::SandboxLevel::Off,
+            None,
             None,
             ExecFormat::Text,
             false,
@@ -3207,6 +3210,7 @@ struct ExecArgs {
     model: Option<String>,
     demo: bool,
     level: session::SandboxLevel,
+    sandbox_image: Option<String>,
     budget: Option<session::SpendLimit>,
     format: ExecFormat,
     output_schema: Option<String>,
@@ -3239,6 +3243,17 @@ fn validate_exec_model(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
+fn validate_exec_image(raw: &str) -> Result<String, String> {
+    if raw.is_empty()
+        || raw.len() > 512
+        || raw.starts_with('-')
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("invalid sandbox image {raw:?}"));
+    }
+    Ok(raw.to_string())
+}
+
 fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
     if matches!(rest, [flag] if flag == "--help" || flag == "-h") {
         return Err(ExecParseError::Help);
@@ -3248,6 +3263,7 @@ fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
     let mut model: Option<String> = None;
     let mut demo = false;
     let mut level = session::SandboxLevel::Off;
+    let mut sandbox_image: Option<String> = None;
     let mut budget = None;
     let mut format = ExecFormat::Text;
     let mut output_schema: Option<String> = None;
@@ -3317,6 +3333,27 @@ fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
                 return Err(ExecParseError::FullUsage);
             };
             level = session::Sandbox::parse(name).map_err(ExecParseError::DirectExit2)?;
+        } else if !flags_done && arg == "--sandbox-image" {
+            if sandbox_image.is_some() {
+                return Err(ExecParseError::ExecUsage(
+                    "specify at most one --sandbox-image".to_string(),
+                ));
+            }
+            index += 1;
+            let Some(raw) = rest.get(index) else {
+                return Err(ExecParseError::ExecUsage(
+                    "--sandbox-image requires a value".to_string(),
+                ));
+            };
+            sandbox_image = Some(validate_exec_image(raw).map_err(ExecParseError::ExecUsage)?);
+        } else if !flags_done && arg.starts_with("--sandbox-image=") {
+            if sandbox_image.is_some() {
+                return Err(ExecParseError::ExecUsage(
+                    "specify at most one --sandbox-image".to_string(),
+                ));
+            }
+            let raw = arg.strip_prefix("--sandbox-image=").unwrap_or("");
+            sandbox_image = Some(validate_exec_image(raw).map_err(ExecParseError::ExecUsage)?);
         } else if !flags_done
             && matches!(arg.as_str(), "--max-budget-usd" | "--stop-after-budget-usd")
         {
@@ -3421,6 +3458,7 @@ fn parse_exec_args(rest: &[String]) -> Result<ExecArgs, ExecParseError> {
         model,
         demo,
         level,
+        sandbox_image,
         budget,
         format,
         output_schema,
@@ -3438,6 +3476,7 @@ fn exec_usage(reason: &str) -> ! {
 fn run_exec(
     root: &Path,
     level: session::SandboxLevel,
+    sandbox_image: Option<String>,
     budget: Option<session::SpendLimit>,
     format: ExecFormat,
     demo: bool,
@@ -3601,6 +3640,13 @@ fn run_exec(
     stop::install_sigint(&stop);
     chat.set_exec_stop(&stop);
     chat.set_sandbox(level);
+    let sandbox_image = sandbox_image.or_else(|| {
+        std::env::var("WISP_SANDBOX_IMAGE")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    });
+    chat.set_sandbox_image(sandbox_image);
     if let Some(cap) = budget {
         if matches!(cap, session::SpendLimit::StopAfter(_)) {
             eprintln!("wisp exec: estimated spend is checked between requests. One request can exceed the threshold.");

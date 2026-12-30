@@ -231,6 +231,10 @@ struct ShellLimits {
 ///   reject escaping links and multiply-linked files.
 /// - `ReadOnly`: shells and edits refuse before dispatch; reads
 ///   (`@mentions`, plain chat) are unaffected.
+/// - `Docker`: opt-in provider — shell calls run inside a per-session
+///   Docker container (`--network none`, project at `/workspace`,
+///   minimal env, no host credentials). Edit checks stay on the host
+///   resolver. See `docs/design/docker-sandbox-v0.md`.
 ///
 /// Workspace is fail-closed: on Linux, unavailable namespace
 /// setup is an execution error; non-Linux builds reject the level
@@ -241,6 +245,7 @@ pub(crate) enum SandboxLevel {
     Off,
     Workspace,
     ReadOnly,
+    Docker,
 }
 
 /// Sandbox state shared by the session (pre-approval refusal) and
@@ -249,16 +254,26 @@ pub(crate) enum SandboxLevel {
 pub(crate) struct Sandbox {
     level: SandboxLevel,
     root: PathBuf,
+    docker: crate::docker_sandbox::DockerHandle,
 }
 
 impl Sandbox {
+    pub(crate) fn new(level: SandboxLevel, root: PathBuf) -> Self {
+        Self {
+            level,
+            root,
+            docker: crate::docker_sandbox::handle(),
+        }
+    }
+
     pub(crate) fn parse(text: &str) -> Result<SandboxLevel, String> {
         match text {
             "off" => Ok(SandboxLevel::Off),
             "workspace" => Ok(SandboxLevel::Workspace),
             "read-only" => Ok(SandboxLevel::ReadOnly),
+            "docker" => Ok(SandboxLevel::Docker),
             _ => Err(format!(
-                "unknown sandbox {text:?} (off, workspace, read-only)"
+                "unknown sandbox {text:?} (off, workspace, read-only, docker)"
             )),
         }
     }
@@ -341,6 +356,42 @@ impl Sandbox {
         } else {
             Some(&self.root)
         }
+    }
+
+    /// Runs one `tool/shell` command inside the session's Docker
+    /// container and maps the result exactly like the host shell path
+    /// (same verdict words, same truncation markers).
+    fn run_docker_shell(
+        &self,
+        command: &str,
+        timeout: std::time::Duration,
+        cap: usize,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<(String, Option<String>), String> {
+        let run = {
+            let mut docker = self.docker.borrow_mut();
+            let container = docker.ensure(&self.root, stop)?;
+            docker.exec(&container, command, timeout, cap, stop)?
+        };
+        let (stdout, stderr) = (run.stdout, run.stderr);
+        let verdict = match run.code {
+            None => format!("timed out after {}s; partial output", timeout.as_secs()),
+            Some(code) => format!("exit {code}"),
+        };
+        let report = render_shell_output(command, &stdout, &stderr, cap, &verdict);
+        let failure = (!run.code.is_some_and(|code| code == 0)).then_some(verdict);
+        Ok((report, failure))
+    }
+
+    /// Drains pending Docker lifecycle facts for journaling.
+    fn take_docker_events(&self) -> Vec<String> {
+        self.docker.borrow_mut().take_events()
+    }
+
+    /// Removes the session's Docker container and returns the final
+    /// lifecycle facts plus an optional removal error.
+    fn stop_docker(&self) -> (Vec<String>, Option<String>) {
+        self.docker.borrow_mut().stop()
     }
 }
 
@@ -1132,13 +1183,18 @@ impl ChatExecutor {
                         }
                         ctx.cancelled()
                     };
-                    match run_shell(
-                        &command,
-                        limits.timeout,
-                        limits.cap,
-                        sandbox.workdir(),
-                        &mut stop,
-                    ) {
+                    let captured = if sandbox.level == SandboxLevel::Docker {
+                        sandbox.run_docker_shell(&command, limits.timeout, limits.cap, &mut stop)
+                    } else {
+                        run_shell(
+                            &command,
+                            limits.timeout,
+                            limits.cap,
+                            sandbox.workdir(),
+                            &mut stop,
+                        )
+                    };
+                    match captured {
                         Ok((output, Some(reason))) => {
                             let output = output.into_bytes();
                             *self.last_output.borrow_mut() = output.clone();
@@ -5529,10 +5585,10 @@ impl ChatSession {
         } else {
             Self::read_keybindings()
         };
-        let sandbox: Rc<RefCell<Sandbox>> = Rc::new(RefCell::new(Sandbox {
-            level: SandboxLevel::Off,
-            root: project_dir.clone(),
-        }));
+        let sandbox: Rc<RefCell<Sandbox>> = Rc::new(RefCell::new(Sandbox::new(
+            SandboxLevel::Off,
+            project_dir.clone(),
+        )));
         let active_loadout = if cfg!(test) {
             // Unit tests intentionally exercise the durable host path
             // without requiring sibling plugin binaries. Production
@@ -6902,7 +6958,57 @@ impl ChatSession {
     pub(crate) fn set_sandbox(&mut self, level: SandboxLevel) {
         let root =
             std::fs::canonicalize(&self.project_dir).unwrap_or_else(|_| self.project_dir.clone());
-        *self.sandbox.borrow_mut() = Sandbox { level, root };
+        let docker = Rc::clone(&self.sandbox.borrow().docker);
+        *self.sandbox.borrow_mut() = Sandbox {
+            level,
+            root,
+            docker,
+        };
+    }
+
+    /// Sets the image the opt-in Docker sandbox creates its container
+    /// from (the CLI resolves `--sandbox-image` over
+    /// `WISP_SANDBOX_IMAGE`). The image is never pulled or built.
+    pub(crate) fn set_sandbox_image(&mut self, image: Option<String>) {
+        self.sandbox.borrow().docker.borrow_mut().set_image(image);
+    }
+
+    /// Test seam: inject a scripted Docker driver so gates never need a
+    /// Docker daemon.
+    #[cfg(test)]
+    pub(crate) fn set_docker_driver(
+        &mut self,
+        driver: Rc<dyn crate::docker_sandbox::DockerDriver>,
+    ) {
+        self.sandbox.borrow().docker.borrow_mut().set_driver(driver);
+    }
+
+    /// Journals pending Docker sandbox lifecycle facts
+    /// (`eve/sandbox-lifecycle-v0`) in the order they were produced.
+    fn drain_sandbox_lifecycle(&mut self) {
+        let events = self.sandbox.borrow().take_docker_events();
+        self.journal_sandbox_events(events);
+    }
+
+    fn journal_sandbox_events(&mut self, events: Vec<String>) {
+        for payload in events {
+            if let Err(error) = self.agent_loop.append_sandbox_lifecycle(payload.as_bytes()) {
+                self.view
+                    .show_error(&format!("sandbox lifecycle fact not journaled: {error}"));
+                break;
+            }
+        }
+    }
+
+    /// Stops the Docker sandbox container and journals the `stopped`
+    /// fact. Runs on the normal end path, on cancel, and from `Drop`,
+    /// so every path out of a session removes the container.
+    pub(crate) fn shutdown_docker_sandbox(&mut self) {
+        let (events, error) = self.sandbox.borrow().stop_docker();
+        if let Some(error) = error {
+            self.view.show_error(&error);
+        }
+        self.journal_sandbox_events(events);
     }
 
     /// Execute one plain-CLI input, exposing only necessary questions
@@ -12795,6 +12901,7 @@ impl ChatSession {
             });
         }
         self.drain_run_facts();
+        self.drain_sandbox_lifecycle();
     }
 
     /// Runs one slash line. Returns [`KeyResult::QUIT`] for the
@@ -20140,14 +20247,14 @@ fn run_shell(
 /// Poll both pipes alongside the child and the live input. The read ends
 /// stay nonblocking even if a descendant inherits a writer after the
 /// direct child exits.
-struct ShellCapture {
-    status: Option<std::process::ExitStatus>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct ShellCapture {
+    pub(crate) status: Option<std::process::ExitStatus>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
 #[cfg(unix)]
-fn capture_shell(
+pub(crate) fn capture_shell(
     mut spawn: std::process::Command,
     workdir: Option<&Path>,
     timeout: std::time::Duration,
@@ -20221,7 +20328,7 @@ fn capture_shell(
 }
 
 #[cfg(not(unix))]
-fn capture_shell(
+pub(crate) fn capture_shell(
     mut spawn: std::process::Command,
     workdir: Option<&Path>,
     timeout: std::time::Duration,
@@ -21085,6 +21192,12 @@ fn shell_args_codec_accepts_only_the_command_object_and_not_its_neighbours() {
         Ok("echo \"hi\"".to_string()),
         "an escaped quote stays inside the command"
     );
+}
+
+impl Drop for ChatSession {
+    fn drop(&mut self) {
+        self.shutdown_docker_sandbox();
+    }
 }
 
 #[cfg(test)]
@@ -36612,10 +36725,10 @@ pub(crate) mod tests {
             last_failure: Rc::new(RefCell::new(None)),
             applied_edits: Rc::new(RefCell::new(Vec::new())),
             edit_receipt: RefCell::new(None),
-            sandbox: Rc::new(RefCell::new(Sandbox {
-                level: SandboxLevel::Off,
-                root: dir.to_path_buf(),
-            })),
+            sandbox: Rc::new(RefCell::new(Sandbox::new(
+                SandboxLevel::Off,
+                dir.to_path_buf(),
+            ))),
             memory: Rc::new(RefCell::new(memlib::MemoryRuntime::disabled())),
             catalog_tools: crate::catalog_tools::inert_for_tests(&dir),
             loadout_catalog: ToolCatalog::default(),
@@ -36671,10 +36784,7 @@ pub(crate) mod tests {
 
     #[test]
     fn read_only_refuses_mutating_loadout_tools_before_dispatch() {
-        let sandbox = Sandbox {
-            level: SandboxLevel::ReadOnly,
-            root: scratch().to_path_buf(),
-        };
+        let sandbox = Sandbox::new(SandboxLevel::ReadOnly, scratch().to_path_buf());
         assert!(sandbox.check_loadout_tool("bash/run").is_err());
         assert!(sandbox.check_loadout_tool("fs/edit").is_err());
         assert!(sandbox.check_loadout_tool("fs/write").is_err());
@@ -44941,10 +45051,7 @@ pub(crate) mod tests {
     /// approval gate already uses, so the two agree on what a name does.
     #[test]
     fn read_only_refuses_a_mutating_loadout_tool_by_shape() {
-        let sandbox = Sandbox {
-            level: SandboxLevel::ReadOnly,
-            root: std::path::PathBuf::from("/tmp"),
-        };
+        let sandbox = Sandbox::new(SandboxLevel::ReadOnly, std::path::PathBuf::from("/tmp"));
         for name in ["fs/edit", "fs/write", "bash/run", "git/commit", "skill/run"] {
             assert!(
                 sandbox.check_loadout_tool(name).is_err(),
@@ -44959,10 +45066,7 @@ pub(crate) mod tests {
         }
         // The same names dispatch under the other levels: the refusal is
         // the read-only level's, not a global ban.
-        let workspace = Sandbox {
-            level: SandboxLevel::Workspace,
-            root: std::path::PathBuf::from("/tmp"),
-        };
+        let workspace = Sandbox::new(SandboxLevel::Workspace, std::path::PathBuf::from("/tmp"));
         assert!(
             workspace.check_loadout_tool("git/commit").is_ok(),
             "workspace dispatches the mutating tool"

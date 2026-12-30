@@ -259,7 +259,15 @@ pub(crate) fn route_for_conversation(conversation: &str) -> Result<String, Strin
     };
     if !matches!(
         adapter,
-        "discord" | "slack" | "telegram" | "github" | "linear" | "twilio" | "teams" | "chatsdk"
+        "discord"
+            | "slack"
+            | "telegram"
+            | "github"
+            | "linear"
+            | "twilio"
+            | "teams"
+            | "chatsdk"
+            | "imessage"
     ) {
         return Err(format!(
             "conversation {conversation:?} names no known adapter"
@@ -1110,6 +1118,20 @@ mod tests {
                 ConversationKey::new(Adapter::ChatSdk, Scope::Channel, "room-1").expect("key"),
                 "room-1",
             ),
+            (
+                ConversationKey::new(
+                    Adapter::Imessage,
+                    Scope::Dm,
+                    "32432477-2d2f-4f0a-9a10-3c7f1b3c9a20",
+                )
+                .expect("key"),
+                "32432477-2d2f-4f0a-9a10-3c7f1b3c9a20",
+            ),
+            (
+                ConversationKey::new(Adapter::Imessage, Scope::Channel, "chat-group-1")
+                    .expect("key"),
+                "chat-group-1",
+            ),
         ];
         for (key, route) in cases {
             assert_eq!(
@@ -1135,6 +1157,8 @@ mod tests {
             "discord:channel:a:b",
             "chatsdk:channel:a:b",
             "chatsdk:channel:",
+            "imessage:channel:a:b",
+            "imessage:channel:",
             "bogus:dm:C1",
             "slack:channel:C 1",
         ] {

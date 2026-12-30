@@ -11,8 +11,8 @@
 use crate::channel_host::{ChannelHost, ExecRunner, LogFn, TurnRunner};
 use crate::channel_http::RealHttpTransport;
 use channels::{
-    ChatSdkChannel, DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel,
-    TelegramChannel, TwilioChannel,
+    ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel, SlackChannel,
+    TeamsChannel, TelegramChannel, TwilioChannel,
 };
 use looplib::channel::{Channel, ChannelReply, SessionSink};
 use std::io::Write;
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const USAGE: &str = "usage: wisp channels list";
-pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+pub(crate) const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServeAdapter {
@@ -35,6 +35,7 @@ pub(crate) enum ServeAdapter {
     Twilio,
     Teams,
     ChatSdk,
+    Imessage,
 }
 
 impl ServeAdapter {
@@ -48,6 +49,7 @@ impl ServeAdapter {
             "twilio" => Some(Self::Twilio),
             "teams" => Some(Self::Teams),
             "chatsdk" => Some(Self::ChatSdk),
+            "imessage" => Some(Self::Imessage),
             _ => None,
         }
     }
@@ -62,6 +64,7 @@ impl ServeAdapter {
             Self::Twilio => "twilio",
             Self::Teams => "teams",
             Self::ChatSdk => "chatsdk",
+            Self::Imessage => "imessage",
         }
     }
 
@@ -103,6 +106,11 @@ impl ServeAdapter {
                 "WISP_CHATSDK_OWNER_ID",
                 "WISP_CHATSDK_SECRET",
                 "WISP_CHATSDK_REPLY_URL",
+            ],
+            Self::Imessage => &[
+                "WISP_IMESSAGE_OWNER_HANDLE",
+                "WISP_IMESSAGE_WEBHOOK_SECRET",
+                "WISP_IMESSAGE_API_KEY",
             ],
         }
     }
@@ -161,7 +169,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
     };
     let Some(adapter) = ServeAdapter::parse(first) else {
         return Err(format!(
-            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, teams, or chatsdk; {SERVE_USAGE}"
+            "unknown serve adapter {first:?}; expected discord, slack, telegram, github, linear, twilio, teams, chatsdk, or imessage; {SERVE_USAGE}"
         ));
     };
     let mut dir: Option<PathBuf> = None;
@@ -197,7 +205,7 @@ pub(crate) fn parse_serve(args: &[String]) -> Result<ServeRequest, String> {
             "--port" => {
                 if adapter == ServeAdapter::Discord {
                     return Err(format!(
-                        "--port applies only to slack, telegram, github, linear, twilio, teams, and chatsdk; {SERVE_USAGE}"
+                        "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, and imessage; {SERVE_USAGE}"
                     ));
                 }
                 index += 1;
@@ -381,6 +389,18 @@ fn serve(plan: ServePlan) -> Result<(), String> {
             bound_port = Some(slot);
             Box::new(chatsdk)
         }
+        ServeAdapter::Imessage => {
+            let slot = Arc::new(AtomicU16::new(0));
+            let mut imessage = ImessageChannel::new();
+            imessage.port = port;
+            imessage.sink = Some(Arc::clone(&sink));
+            imessage.post = Some(Arc::clone(&post));
+            imessage.api_base = api_base;
+            imessage.log = Some(Arc::clone(&log));
+            imessage.bound_port = Some(Arc::clone(&slot));
+            bound_port = Some(slot);
+            Box::new(imessage)
+        }
     };
     adapter
         .start(stop.shared())
@@ -395,7 +415,8 @@ fn serve(plan: ServePlan) -> Result<(), String> {
         | ServeAdapter::Linear
         | ServeAdapter::Twilio
         | ServeAdapter::Teams
-        | ServeAdapter::ChatSdk => {
+        | ServeAdapter::ChatSdk
+        | ServeAdapter::Imessage => {
             let Some(slot) = bound_port else {
                 return Err(format!("{} receiver bound no port", kind.word()));
             };
@@ -433,6 +454,11 @@ fn serve(plan: ServePlan) -> Result<(), String> {
                 ServeAdapter::ChatSdk => {
                     println!(
                         "Chat SDK receiver listening at http://127.0.0.1:{actual}/chatsdk/webhook"
+                    );
+                }
+                ServeAdapter::Imessage => {
+                    println!(
+                        "iMessage receiver listening at http://127.0.0.1:{actual}/imessage/webhook"
                     );
                 }
                 ServeAdapter::Discord => {}
@@ -482,6 +508,7 @@ fn adapters() -> Vec<AdapterLine> {
     let twilio = TwilioChannel::new();
     let teams = TeamsChannel::new();
     let chatsdk = ChatSdkChannel::new();
+    let imessage = ImessageChannel::new();
     vec![
         AdapterLine {
             name: "discord",
@@ -560,6 +587,16 @@ fn adapters() -> Vec<AdapterLine> {
                 ("owner", chatsdk.owner_id_env),
                 ("reply_url", chatsdk.reply_url_env),
                 ("reply_token", chatsdk.reply_token_env),
+            ],
+        },
+        AdapterLine {
+            name: "imessage",
+            describe: Channel::describe(&imessage),
+            vars: vec![
+                ("webhook_secret", imessage.webhook_secret_env),
+                ("owner_handle", imessage.owner_handle_env),
+                ("api_key", imessage.api_key_env),
+                ("api_base", imessage.api_base_env),
             ],
         },
     ]
@@ -653,7 +690,7 @@ mod tests {
     #[test]
     fn the_listing_names_each_adapter_its_env_vars_and_no_values() {
         let lines = render_list(&|name| name == "WISP_DISCORD_TOKEN");
-        assert_eq!(lines.len(), 8, "{lines:?}");
+        assert_eq!(lines.len(), 9, "{lines:?}");
         assert!(lines[0].contains("discord gateway channel"), "{lines:?}");
         assert!(
             lines[0].contains("token=WISP_DISCORD_TOKEN:set"),
@@ -758,6 +795,23 @@ mod tests {
             lines[7].contains("reply_token=WISP_CHATSDK_REPLY_TOKEN:unset"),
             "{lines:?}"
         );
+        assert!(lines[8].contains("imessage webhook channel"), "{lines:?}");
+        assert!(
+            lines[8].contains("webhook_secret=WISP_IMESSAGE_WEBHOOK_SECRET:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[8].contains("owner_handle=WISP_IMESSAGE_OWNER_HANDLE:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[8].contains("api_key=WISP_IMESSAGE_API_KEY:unset"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[8].contains("api_base=WISP_IMESSAGE_API_BASE:unset"),
+            "{lines:?}"
+        );
         let joined = lines.join("\n");
         assert!(!joined.contains("Bearer"), "{joined}");
     }
@@ -772,6 +826,7 @@ mod tests {
         let twilio = TwilioChannel::new();
         let teams = TeamsChannel::new();
         let chatsdk = ChatSdkChannel::new();
+        let imessage = ImessageChannel::new();
         let lines = render_list(&|_| false);
         assert!(lines[0].contains(&discord.token_env), "{lines:?}");
         assert!(lines[0].contains(&discord.owner_id_env), "{lines:?}");
@@ -802,6 +857,10 @@ mod tests {
         assert!(lines[7].contains(&chatsdk.owner_id_env), "{lines:?}");
         assert!(lines[7].contains(&chatsdk.reply_url_env), "{lines:?}");
         assert!(lines[7].contains(&chatsdk.reply_token_env), "{lines:?}");
+        assert!(lines[8].contains(&imessage.webhook_secret_env), "{lines:?}");
+        assert!(lines[8].contains(&imessage.owner_handle_env), "{lines:?}");
+        assert!(lines[8].contains(&imessage.api_key_env), "{lines:?}");
+        assert!(lines[8].contains(&imessage.api_base_env), "{lines:?}");
     }
 
     #[test]
@@ -846,6 +905,7 @@ mod tests {
             ("twilio", ServeAdapter::Twilio),
             ("teams", ServeAdapter::Teams),
             ("chatsdk", ServeAdapter::ChatSdk),
+            ("imessage", ServeAdapter::Imessage),
         ] {
             let request = parse_serve(&strings(&[word, "--dir", "/tmp/channels", "--port", "0"]))
                 .expect("receiver plan");
@@ -896,6 +956,7 @@ mod tests {
             &["twilio", "--dir", "/a", "--port", "not-a-port"],
             &["teams", "--dir", "/a", "--port", "70000"],
             &["chatsdk", "--dir", "/a", "--port", "70000"],
+            &["imessage", "--dir", "/a", "--port", "70000"],
             &[
                 "chatsdk",
                 "--dir",
@@ -1005,6 +1066,21 @@ mod tests {
             "satisfied variables are not named as missing: {chatsdk}"
         );
         assert!(check_required_env(ServeAdapter::ChatSdk, &|_: &str| true).is_ok());
+
+        let imessage = check_required_env(ServeAdapter::Imessage, &|name| {
+            name == "WISP_IMESSAGE_OWNER_HANDLE"
+        })
+        .expect_err("imessage needs the rest");
+        assert!(
+            imessage.contains("WISP_IMESSAGE_WEBHOOK_SECRET"),
+            "{imessage}"
+        );
+        assert!(imessage.contains("WISP_IMESSAGE_API_KEY"), "{imessage}");
+        assert!(
+            !imessage.contains("WISP_IMESSAGE_OWNER_HANDLE"),
+            "satisfied variables are not named as missing: {imessage}"
+        );
+        assert!(check_required_env(ServeAdapter::Imessage, &|_: &str| true).is_ok());
     }
 
     #[test]
@@ -1054,5 +1130,11 @@ mod tests {
         assert!(vars.contains(&chatsdk.secret_env.as_str()));
         assert!(vars.contains(&chatsdk.reply_url_env.as_str()));
         assert!(!vars.contains(&chatsdk.reply_token_env.as_str()));
+        let imessage = ImessageChannel::new();
+        let vars = ServeAdapter::Imessage.required_vars();
+        assert!(vars.contains(&imessage.owner_handle_env.as_str()));
+        assert!(vars.contains(&imessage.webhook_secret_env.as_str()));
+        assert!(vars.contains(&imessage.api_key_env.as_str()));
+        assert!(!vars.contains(&imessage.api_base_env.as_str()));
     }
 }

@@ -924,7 +924,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandCategory::Session,
             CommandSurface::Argv,
             "list and serve the messaging channel adapters and their env-name configuration",
-            "wisp channels list; wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]",
+            "wisp channels list; wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]",
         ),
         spec(
             CommandId::Schedules,
@@ -1676,7 +1676,7 @@ fn spec(
         ),
         CommandId::Acp => ("[project-root] [--demo]", CommandTrust::Builtin, false),
         CommandId::Channels => (
-            "list | serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]",
+            "list | serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]",
             CommandTrust::Builtin,
             false,
         ),

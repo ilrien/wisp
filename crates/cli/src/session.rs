@@ -92,6 +92,8 @@ pub(crate) struct BuiltinFlags {
     pub(crate) web_search: bool,
     pub(crate) schedule: bool,
     pub(crate) agent: bool,
+    pub(crate) sleep: bool,
+    pub(crate) sleep_max_seconds: u64,
     pub(crate) web: config::WebSettings,
 }
 
@@ -104,6 +106,12 @@ impl BuiltinFlags {
             web_search: setting.web_search,
             schedule: setting.schedule,
             agent: setting.agent,
+            sleep: setting.sleep,
+            sleep_max_seconds: if setting.sleep_max_seconds == 0 {
+                config::DEFAULT_SLEEP_MAX_SECONDS
+            } else {
+                setting.sleep_max_seconds
+            },
             web: setting.web.clone(),
         }
     }
@@ -569,6 +577,11 @@ pub(crate) struct ChatExecutor {
     /// dispatches the call, so the executor arm returns it as the
     /// ordinary journaled tool result.
     question_answers: BTreeMap<String, QuestionOutcome>,
+    /// Staged outcomes for settled `tool/sleep` parks, keyed by durable
+    /// call id. The park wrote the journal fact and waited before the
+    /// call dispatched, so the executor arm returns the elapsed result
+    /// as the ordinary journaled tool output.
+    sleep_outcomes: BTreeMap<String, crate::sleep_tool::SleepOutcome>,
     /// Tool stubs from the session server's `WISP_SESSION_STUBS` launch
     /// seam: an admitted call naming a stubbed tool returns the stub
     /// output verbatim and never reaches a dispatch arm.
@@ -872,6 +885,7 @@ impl ChatExecutor {
                 | SEARCH_TOOL
                 | crate::diagnostics::DIAGNOSTICS_TOOL
                 | crate::ask_question::ASK_QUESTION_TOOL
+                | crate::sleep_tool::TOOL
                 | crate::web_fetch::WEB_FETCH_TOOL
                 | crate::web_search::WEB_SEARCH_TOOL
                 | crate::schedule_tool::TOOL
@@ -1002,6 +1016,32 @@ impl ChatExecutor {
                 }
                 Some(QuestionOutcome::Interrupted) => crate::ask_question::interrupted_result(),
                 None => crate::ask_question::unavailable_result(),
+            }
+        } else if name == crate::sleep_tool::TOOL {
+            if !self.builtins.sleep {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in sleep is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            let request =
+                match crate::sleep_tool::parse_request(args, self.builtins.sleep_max_seconds) {
+                    Ok(request) => request,
+                    Err(reason) => {
+                        *self.last_failure.borrow_mut() = Some(reason.clone());
+                        return Err(looplib::ToolError::Failed(reason.into_bytes()));
+                    }
+                };
+            let outcome = ctx
+                .call()
+                .and_then(|call| self.sleep_outcomes.remove(call.as_str()));
+            match outcome {
+                Some(crate::sleep_tool::SleepOutcome::Elapsed { elapsed_seconds }) => {
+                    crate::sleep_tool::slept_result(request.seconds, elapsed_seconds)
+                }
+                Some(crate::sleep_tool::SleepOutcome::Cancelled { elapsed_seconds }) => {
+                    crate::sleep_tool::cancelled_result(request.seconds, elapsed_seconds)
+                }
+                None => crate::sleep_tool::unavailable_result(),
             }
         } else if name == crate::web_fetch::WEB_FETCH_TOOL {
             if !self.builtins.web_fetch {
@@ -1785,6 +1825,25 @@ struct PendingTool {
     /// instead of dispatching; denying it dispatches the refusal so
     /// the gate records the denial and the question never parks.
     question: Option<PendingQuestion>,
+    /// When the pending call is `tool/sleep` and the built-in is
+    /// enabled with valid arguments, the timer park to run once a
+    /// person approves the call. Approving parks the wait instead of
+    /// dispatching; denying dispatches the refusal so the gate records
+    /// the denial and nothing parks.
+    sleep: Option<PendingSleep>,
+}
+
+/// One `tool/sleep` call waiting for its approval prompt or running its
+/// durable park.
+struct PendingSleep {
+    name: String,
+    args: Vec<u8>,
+    id: String,
+    seconds: u64,
+    /// True when the call passed an approval prompt; the dispatch
+    /// re-seeds the one-shot approval answer so the gate check admits
+    /// this exact call.
+    approved: bool,
 }
 
 /// One parked `tool/ask_question` call waiting for its answer.
@@ -5088,6 +5147,11 @@ pub(crate) struct ChatSession {
     policy_rule: PolicyRule,
     /// A parked `tool/ask_question` call waiting for its answer.
     pending_question: Option<PendingQuestion>,
+    /// A `tool/sleep` park left open in the journal when the wait was
+    /// abandoned (the test seam for a process death). Live sessions
+    /// never keep one after a wait settles; a set value pauses the
+    /// follow-up chain until the session reopens and resumes it.
+    parked_sleep: Option<crate::sleep_tool::SleepPark>,
     /// The bounded UI wait configured for this headless exec turn
     /// (`WISP_WEB_UI_APPROVAL=1` + `WISP_UI_ANSWER_WAIT_SECS`). A
     /// question can park on that wait even with no interactive caller.
@@ -5277,6 +5341,9 @@ pub(crate) struct ChatSession {
     /// borrowed by. It is replaced at the start of every turn: a flag
     /// that outlived its turn made the *next* turn start cancelled.
     turn_cancel: std::rc::Rc<provider::CancelFlag>,
+    /// The clock seam for a parked `tool/sleep` wait. Production uses
+    /// wall time; tests inject a manual clock (`docs/design/sleep-tool-v0.md`).
+    sleep_clock: Rc<dyn crate::sleep_tool::SleepClock>,
     exec_output_limited: bool,
     exec_provider: Option<(String, String)>,
     /// Stop signal for a fan-out in flight. The signal is installed
@@ -5371,9 +5438,12 @@ impl ChatSession {
                 web_search: false,
                 schedule: false,
                 agent: false,
+                sleep: false,
+                sleep_max_seconds: 0,
                 web: config::WebSettings::default(),
                 notices: Vec::new(),
             }),
+            None,
         )
     }
 
@@ -5391,6 +5461,7 @@ impl ChatSession {
             policy_notice,
             approval_shapes,
             None,
+            None,
         )
     }
 
@@ -5401,6 +5472,7 @@ impl ChatSession {
         policy_notice: Option<String>,
         approval_shapes: config::ApprovalShapes,
         builtin_setting: Option<crate::diagnostics::BuiltinSetting>,
+        sleep_clock: Option<Rc<dyn crate::sleep_tool::SleepClock>>,
     ) -> Result<Self, String> {
         // A hard kill leaves the CLI's own scratch trees behind, and the
         // quota walk charges the staged copy of the journal as journal
@@ -5505,6 +5577,7 @@ impl ChatSession {
             builtins.web_search,
             builtins.schedule,
             builtins.agent,
+            builtins.sleep,
         )
         .merge(
             &active_loadout
@@ -5723,6 +5796,7 @@ impl ChatSession {
             goals,
             policy_rule: DEFAULT_TOOL_POLICY,
             pending_question: None,
+            parked_sleep: None,
             ask_question_wait_secs: None,
             hard_deny_tools,
             approval_shapes,
@@ -5765,6 +5839,8 @@ impl ChatSession {
             turn_buffer: Vec::new(),
             pending_messages: Vec::new(),
             turn_cancel: std::rc::Rc::new(provider::CancelFlag::new()),
+            sleep_clock: sleep_clock
+                .unwrap_or_else(|| Rc::new(crate::sleep_tool::SystemSleepClock)),
             exec_output_limited: false,
             exec_provider: None,
             fanout_stop: fanoutlib::StopFlag::new(),
@@ -5950,6 +6026,16 @@ impl ChatSession {
                     "session state unreadable ({error}); tools ask first (journal intact)"
                 ));
             }
+        }
+        // Durable timer parks (`tool/sleep`, docs/design/sleep-tool-v0.md):
+        // a park recorded by a previous process resumes here — an
+        // unexpired park waits to its deadline, an expired one settles
+        // at once, and a call whose frames already reached the journal
+        // is skipped.
+        {
+            let mut draw = |_: &ChatView| {};
+            let mut pump = NullPump;
+            session.resume_open_sleep_parks(&mut draw, &mut pump);
         }
         // Surface a recorded restore failure. `record_restore_failure`
         // writes a durable marker under the root "so a later session
@@ -8603,6 +8689,7 @@ impl ChatSession {
             builtins.web_search,
             builtins.schedule,
             builtins.agent,
+            builtins.sleep,
         )
         .merge(&loadout_catalog)
         .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
@@ -8690,6 +8777,7 @@ impl ChatSession {
                 project_dir: sandbox.borrow().root.clone(),
                 web,
                 question_answers: BTreeMap::new(),
+                sleep_outcomes: BTreeMap::new(),
                 stubs,
             },
             QueueProvider {
@@ -10734,6 +10822,7 @@ impl ChatSession {
         if self.pending_tool.is_some()
             || self.pending_import.is_some()
             || self.pending_question.is_some()
+            || self.parked_sleep.is_some()
         {
             return false;
         }
@@ -10862,6 +10951,7 @@ impl ChatSession {
             // perform. Under `Ask` the gate consults the answer itself,
             // which is the whole point of the rule.
             let question = self.prepare_ask_question(&plan.id, &plan.name, &plan.args);
+            let sleep = self.prepare_pending_sleep(&plan.id, &plan.name, &plan.args);
             self.pending_tool = Some(PendingTool {
                 name: plan.name,
                 args: plan.args,
@@ -10869,6 +10959,7 @@ impl ChatSession {
                 model_origin: true,
                 diff_base,
                 question,
+                sleep,
             });
             let pending = self.pending_tool.as_ref().expect("pending tool");
             let destructive = is_destructive_tool_name(&pending.name);
@@ -10895,6 +10986,9 @@ impl ChatSession {
             if let Some(question) = self.prepare_ask_question(&plan.id, &plan.name, &plan.args) {
                 self.park_pending_question(question);
                 return false;
+            }
+            if let Some(sleep) = self.prepare_pending_sleep(&plan.id, &plan.name, &plan.args) {
+                return self.run_sleep_park(sleep, draw, pump);
             }
         }
         self.update_status("tool", plan.name.as_str());
@@ -11167,6 +11261,265 @@ impl ChatSession {
         self.pending_question = Some(question);
     }
 
+    /// Builds the pending timer park for a `tool/sleep` call when the
+    /// built-in is enabled and the arguments validate. A disabled
+    /// built-in or invalid arguments leave the call to dispatch; a
+    /// valid call parks once it passes the approval gate.
+    fn prepare_pending_sleep(&self, id: &str, name: &str, args: &[u8]) -> Option<PendingSleep> {
+        if !self.builtins.sleep || name != crate::sleep_tool::TOOL {
+            return None;
+        }
+        let request =
+            crate::sleep_tool::parse_request(args, self.builtins.sleep_max_seconds).ok()?;
+        Some(PendingSleep {
+            name: name.to_string(),
+            args: args.to_vec(),
+            id: id.to_string(),
+            seconds: request.seconds,
+            approved: false,
+        })
+    }
+
+    /// Polls the input pump while a sleep wait runs: Escape/`Ctrl+C`
+    /// ends the wait, any other key is buffered for after the wait.
+    fn wait_sleep_park(
+        &mut self,
+        deadline_ms: u64,
+        pump: &mut dyn TurnPump,
+    ) -> crate::sleep_tool::SleepWait {
+        let clock = self.sleep_clock.clone();
+        let turn_cancel = self.turn_cancel.clone();
+        let mut buffered: Vec<InputKey> = Vec::new();
+        let mut cancel_requested = false;
+        let outcome = {
+            let mut cancelled = || {
+                while let Some(key) = pump.poll_turn_key() {
+                    match key {
+                        InputKey::Esc | InputKey::ControlC => cancel_requested = true,
+                        other => buffered.push(other),
+                    }
+                }
+                cancel_requested || turn_cancel.is_cancelled()
+            };
+            clock.wait_until(deadline_ms, &mut cancelled)
+        };
+        self.turn_buffer.extend(buffered);
+        outcome
+    }
+
+    /// Parks one `tool/sleep` call until its deadline: the park fact is
+    /// committed before the wait, the clock seam waits, and the original
+    /// call is dispatched through the ordinary gate/journal with the
+    /// staged elapsed or cancelled outcome. Returns whether the dispatch
+    /// committed. An abandoned wait (the test seam for a process death)
+    /// leaves the journaled park open for a reopened session.
+    fn run_sleep_park(
+        &mut self,
+        sleep: PendingSleep,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        let tool_name = sleep.name.clone();
+        let subject = crate::callargs::subject(&tool_name, &sleep.args);
+        let parked_ms = self.sleep_clock.now_ms();
+        let deadline_ms = parked_ms.saturating_add(sleep.seconds.saturating_mul(1000));
+        let park = crate::sleep_tool::SleepPark {
+            call: sleep.id.clone(),
+            name: sleep.name.clone(),
+            args: String::from_utf8_lossy(&sleep.args).into_owned(),
+            seconds: sleep.seconds,
+            parked_ms,
+            deadline_ms,
+            approved: sleep.approved,
+        };
+        if let Err(error) = self.agent_loop.append_sleep_park(park.encode().as_bytes()) {
+            let reason = format!("sleep park not journaled: {error}");
+            self.view.show_error(&reason);
+            self.view
+                .set_tool_detail(&tool_name, ToolStatus::Failed, &subject, &reason);
+            self.push_tool_result(ToolResult {
+                call_id: sleep.id.clone(),
+                name: sleep.name.clone(),
+                success: false,
+                output: cap_result_output(&reason),
+            });
+            return false;
+        }
+        self.update_status("tool", "sleeping");
+        self.view
+            .set_tool_detail(&tool_name, ToolStatus::Pending, &subject, "");
+        draw(&self.view);
+        let waited = self.wait_sleep_park(deadline_ms, pump);
+        if waited == crate::sleep_tool::SleepWait::Abandoned {
+            self.update_status("tool", "parked");
+            self.parked_sleep = Some(park);
+            return false;
+        }
+        let elapsed_seconds = self.sleep_clock.now_ms().saturating_sub(park.parked_ms) / 1000;
+        let outcome = match waited {
+            crate::sleep_tool::SleepWait::Cancelled => {
+                crate::sleep_tool::SleepOutcome::Cancelled { elapsed_seconds }
+            }
+            _ => crate::sleep_tool::SleepOutcome::Elapsed { elapsed_seconds },
+        };
+        self.agent_loop
+            .executor_mut()
+            .sleep_outcomes
+            .insert(sleep.id.clone(), outcome.clone());
+        let mut approved = false;
+        if park.approved {
+            self.agent_loop.set_approver(Box::new(OneShot::new(
+                sleep.name.clone(),
+                sleep.args.clone(),
+                Some(true),
+            )));
+            approved = true;
+        }
+        let committed =
+            self.dispatch_model_plan(&sleep.id, &sleep.name, &sleep.args, draw, pump, true);
+        if approved {
+            self.agent_loop.clear_approver();
+        }
+        if committed {
+            let settle = crate::sleep_tool::SleepSettle {
+                call: sleep.id.clone(),
+                outcome,
+            };
+            if let Err(error) = self
+                .agent_loop
+                .append_sleep_settle(settle.encode().as_bytes())
+            {
+                self.view
+                    .push_system(&format!("sleep settle fact not journaled: {error}"));
+            }
+            if self.process_next_model_call(draw, pump) {
+                self.update_status("journal", "committed");
+            }
+        } else {
+            self.pending_model_calls.clear();
+            self.update_status("tool", "failed");
+            self.end_chain();
+        }
+        committed
+    }
+
+    /// Rebuilds the follow-up chain for a sleep park resumed from the
+    /// journal so the settled tool result reaches the model. No chain
+    /// when the reopened session has no live provider: the call still
+    /// settles and journals its result.
+    fn seed_resumed_sleep_followup(&mut self, park: &crate::sleep_tool::SleepPark) {
+        if self.followup.is_some() {
+            return;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let provider_name = live.name.clone();
+        let model = live.model.clone();
+        let call = provider::WireToolCall {
+            id: park.call.clone(),
+            name: park.name.clone(),
+            arguments: park.args.clone(),
+        };
+        let mut history = self.model_conversation().all_messages();
+        match history.last_mut() {
+            Some(last) if last.role == provider::ChatRole::Assistant => {
+                last.tool_calls.push(call);
+            }
+            _ => history.push(provider::ChatMessage {
+                role: provider::ChatRole::Assistant,
+                content: String::new(),
+                tool_call_id: None,
+                tool_calls: vec![call],
+                images: Vec::new(),
+            }),
+        }
+        self.followup = Some(FollowupChain {
+            rounds: 0,
+            history,
+            provider: provider_name,
+            model,
+            via: None,
+        });
+    }
+
+    /// Resumes durable `tool/sleep` parks left open by a previous
+    /// process (`docs/design/sleep-tool-v0.md`): a call whose frames
+    /// already reached the journal is skipped, an unexpired park keeps
+    /// waiting until its deadline, and an expired one settles at once.
+    fn resume_open_sleep_parks(
+        &mut self,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) {
+        if !self.builtins.sleep {
+            return;
+        }
+        let session_id = self.agent_loop.session_id().clone();
+        let parks = crate::sleep_tool::open_parks(&self.root, &session_id);
+        for park in parks {
+            if self.model_call_ids.contains(&park.call) {
+                continue;
+            }
+            let waited = self.wait_sleep_park(park.deadline_ms, pump);
+            if waited == crate::sleep_tool::SleepWait::Abandoned {
+                continue;
+            }
+            let elapsed_seconds = self.sleep_clock.now_ms().saturating_sub(park.parked_ms) / 1000;
+            let outcome = match waited {
+                crate::sleep_tool::SleepWait::Cancelled => {
+                    crate::sleep_tool::SleepOutcome::Cancelled { elapsed_seconds }
+                }
+                _ => crate::sleep_tool::SleepOutcome::Elapsed { elapsed_seconds },
+            };
+            self.seed_resumed_sleep_followup(&park);
+            self.agent_loop
+                .executor_mut()
+                .sleep_outcomes
+                .insert(park.call.clone(), outcome.clone());
+            let mut approved = false;
+            if park.approved {
+                self.agent_loop.set_approver(Box::new(OneShot::new(
+                    park.name.clone(),
+                    park.args.clone().into_bytes(),
+                    Some(true),
+                )));
+                approved = true;
+            }
+            let committed = self.dispatch_model_plan(
+                &park.call,
+                &park.name,
+                park.args.as_bytes(),
+                draw,
+                pump,
+                true,
+            );
+            if approved {
+                self.agent_loop.clear_approver();
+            }
+            if committed {
+                let settle = crate::sleep_tool::SleepSettle {
+                    call: park.call.clone(),
+                    outcome,
+                };
+                if let Err(error) = self
+                    .agent_loop
+                    .append_sleep_settle(settle.encode().as_bytes())
+                {
+                    self.view
+                        .push_system(&format!("sleep settle fact not journaled: {error}"));
+                }
+                self.view.push_system(&format!(
+                    "resumed a parked timer wait ({}s requested, {}s elapsed)",
+                    park.seconds, elapsed_seconds
+                ));
+                self.maybe_follow_up_with_pump(draw, pump);
+            } else {
+                self.end_chain();
+            }
+        }
+    }
+
     /// Settles one parked question: stages its outcome for the
     /// executor, dispatches the original model plan through the same
     /// gate/journal path as every tool call, and resumes the chain.
@@ -11264,6 +11617,7 @@ impl ChatSession {
                 model_origin: false,
                 diff_base,
                 question: None,
+                sleep: None,
             });
             let destructive = is_destructive_tool_name(name);
             self.view.show_permission(name, &detail, false, destructive);
@@ -11306,6 +11660,13 @@ impl ChatSession {
                             self.park_pending_question(question);
                             self.persist_ui_state();
                             return false;
+                        }
+                        if let Some(mut sleep) = pending.sleep {
+                            sleep.approved = true;
+                            self.run_sleep_park(sleep, draw, pump);
+                            self.maybe_follow_up_with_pump(draw, pump);
+                            self.persist_ui_state();
+                            return self.settle_turn(draw, pump);
                         }
                     }
                     let first_line = self.view.lines().len();
@@ -11896,6 +12257,7 @@ impl ChatSession {
             if !self.pending_model_calls.is_empty()
                 || self.pending_tool.is_some()
                 || self.pending_question.is_some()
+                || self.parked_sleep.is_some()
             {
                 return;
             }
@@ -18007,6 +18369,7 @@ impl ChatSession {
         self.reattach_root_state(false);
         self.pending_tool = None;
         self.pending_question = None;
+        self.parked_sleep = None;
         self.view.clear_permission();
         self.view.clear_question();
         self.shell_output.borrow_mut().clear();
@@ -22854,6 +23217,92 @@ pub(crate) mod tests {
         }
     }
 
+    /// Opens a session with the durable `tool/sleep` built-in enabled
+    /// and the injected clock seam, retrying the lock-held race the way
+    /// `test_session` does.
+    fn test_session_sleep(
+        dir: &Path,
+        live: Option<LiveProvider>,
+        sleep_max_seconds: u64,
+        clock: Rc<dyn crate::sleep_tool::SleepClock>,
+    ) -> ChatSession {
+        let start = std::time::Instant::now();
+        loop {
+            match ChatSession::open_with_policy_builtins(
+                dir,
+                live.clone(),
+                BTreeSet::new(),
+                None,
+                config::ApprovalShapes::default(),
+                Some(crate::diagnostics::BuiltinSetting {
+                    sleep: true,
+                    sleep_max_seconds,
+                    ..crate::diagnostics::BuiltinSetting::default()
+                }),
+                Some(clock.clone()),
+            ) {
+                Ok(session) => return session,
+                Err(error)
+                    if error.contains("lock held")
+                        && start.elapsed() < std::time::Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("session opens: {error}"),
+            }
+        }
+    }
+
+    /// Counts the sleep park facts, settle facts, and call frames for one
+    /// call id in the session journal.
+    fn sleep_journal_counts(dir: &Path, call: &str) -> (usize, usize, usize) {
+        let session = corelib::segments::existing_session_in_dir(&dir.join("segments"))
+            .unwrap_or_else(|| {
+                corelib::SessionId::new(INITIAL_SESSION_ID).expect("static session id")
+            });
+        let mut parks = 0;
+        let mut settles = 0;
+        let mut frames = 0;
+        let _ = corelib::segments::replay_session_dir(&dir.join("segments"), &session, |item| {
+            let corelib::journal::ReplayItem::Record(record) = item else {
+                return true;
+            };
+            let event = record.event();
+            if matches!(
+                event.kind,
+                corelib::EventKind::CallAdmitted | corelib::EventKind::CallSettled
+            ) && event
+                .call
+                .as_ref()
+                .is_some_and(|owner| owner.as_str() == call)
+            {
+                frames += 1;
+                return true;
+            }
+            if event.kind != corelib::EventKind::Custom {
+                return true;
+            }
+            let text = String::from_utf8_lossy(&event.payload);
+            if let Some(body) = text
+                .strip_prefix(looplib::SLEEP_PARK_SCHEMA)
+                .and_then(|body| body.strip_prefix('\n'))
+            {
+                if body.contains(call) {
+                    parks += 1;
+                }
+            } else if let Some(body) = text
+                .strip_prefix(looplib::SLEEP_SETTLE_SCHEMA)
+                .and_then(|body| body.strip_prefix('\n'))
+            {
+                if body.contains(call) {
+                    settles += 1;
+                }
+            }
+            true
+        });
+        (parks, settles, frames)
+    }
+
     /// Types `text` char-by-char through the keystroke path, then Enter.
     fn type_line(session: &mut ChatSession, text: &str) {
         let mut noop = |_: &ChatView| {};
@@ -25492,6 +25941,7 @@ pub(crate) mod tests {
             None,
             config::ApprovalShapes::default(),
             Some(builtins),
+            None,
         ) {
             Ok(chat) => chat,
             Err(error) => panic!("session opens: {error}"),
@@ -36187,6 +36637,7 @@ pub(crate) mod tests {
             project_dir: dir.to_path_buf(),
             web: crate::web_tools::inert_for_tests(&dir),
             question_answers: BTreeMap::new(),
+            sleep_outcomes: BTreeMap::new(),
             stubs: Vec::new(),
         };
         let ctx = looplib::ExecutorCtx::for_tests();
@@ -45712,6 +46163,369 @@ pub(crate) mod tests {
             sent[2].contains("DeniedBySteered"),
             "the headless denial reaches the model: {}",
             sent[2]
+        );
+    }
+
+    #[test]
+    fn sleep_parks_and_resumes_with_the_elapsed_result() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-sleep", "tool/sleep", r#"{"seconds":5}"#),
+            sse_text_turn("slept done"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let clock = crate::sleep_tool::ManualSleepClock::new(1000);
+        let background = clock.clone();
+        let journal_dir: PathBuf = dir.clone();
+        let advance = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if sleep_journal_counts(&journal_dir, "call-sleep").0 > 0 {
+                    background.advance(5000);
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        });
+        let mut session = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            300,
+            Rc::new(clock),
+        );
+        let _project = bare_project(&mut session);
+        let reply = session
+            .exec_turn("sleep five")
+            .expect("the sleep turn settles");
+        assert!(
+            advance.join().expect("advance thread joins"),
+            "the park fact reached the journal before the deadline"
+        );
+        server.join().expect("server drains");
+        assert!(reply.contains("slept done"), "{reply:?}");
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("\"status\":\"slept\"")
+                && sent[1].contains("\"requested_seconds\":5")
+                && sent[1].contains("\"elapsed_seconds\":5"),
+            "the elapsed result reaches the model: {}",
+            sent[1]
+        );
+        let (parks, settles, frames) = sleep_journal_counts(&dir, "call-sleep");
+        assert_eq!((parks, settles), (1, 1), "one park and one settle fact");
+        assert!(frames >= 2, "admitted and settled call frames: {frames}");
+    }
+
+    #[test]
+    fn sleep_park_survives_a_restart_and_settles_at_the_deadline() {
+        // First process: a real turn parks the sleep call, then the
+        // wait is abandoned (process death), leaving the park open.
+        let dir = scratch();
+        let first_turns = vec![sse_tool_turn(
+            "",
+            "call-resume",
+            "tool/sleep",
+            r#"{"seconds":5}"#,
+        )];
+        let (first_url, _first_bodies, first_server) = script_server(first_turns);
+        let clock = crate::sleep_tool::ManualSleepClock::new(1000);
+        clock.abandon();
+        let mut first = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &first_url)),
+            300,
+            Rc::new(clock),
+        );
+        let _first_project = bare_project(&mut first);
+        let _ = first.exec_turn("sleep mid-wait");
+        first_server.join().expect("first server drains");
+        let (parks, settles, frames) = sleep_journal_counts(&dir, "call-resume");
+        assert_eq!((parks, settles, frames), (1, 0, 0), "the park is open");
+        drop(first);
+
+        // Second process: opens mid-wait with the clock before the
+        // deadline, keeps waiting, and settles at the deadline.
+        let second_turns = vec![sse_text_turn("resume done")];
+        let (second_url, second_bodies, second_server) = script_server(second_turns);
+        let reopened = crate::sleep_tool::ManualSleepClock::new(1000);
+        let background = reopened.clone();
+        let advance = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            background.advance(5000);
+        });
+        let mut second = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &second_url)),
+            300,
+            Rc::new(reopened),
+        );
+        advance.join().expect("advance thread joins");
+        second_server.join().expect("second server drains");
+        assert!(
+            second
+                .view
+                .lines()
+                .iter()
+                .any(|line| line.text.contains("resume done")),
+            "the follow-up round lands on the reopened view"
+        );
+        let sent = second_bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].contains("\"status\":\"slept\"") && sent[0].contains("\"elapsed_seconds\":5"),
+            "the resumed result reaches the model: {}",
+            sent[0]
+        );
+        let (parks, settles, frames_after_second) = sleep_journal_counts(&dir, "call-resume");
+        assert_eq!((parks, settles), (1, 1), "settled once");
+        assert!(
+            frames_after_second >= 2,
+            "the call frames reached the journal: {frames_after_second}"
+        );
+        drop(second);
+
+        // Third open: nothing is left to resume or dispatch twice.
+        let third = test_session_sleep(
+            &dir,
+            None,
+            300,
+            Rc::new(crate::sleep_tool::ManualSleepClock::new(9999)),
+        );
+        let (parks, settles, frames) = sleep_journal_counts(&dir, "call-resume");
+        assert_eq!(
+            (parks, settles, frames),
+            (1, 1, frames_after_second),
+            "no duplicate dispatch on a second reopen"
+        );
+        let _ = third;
+    }
+
+    #[test]
+    fn an_expired_sleep_park_settles_immediately_on_open() {
+        let dir = scratch();
+        let first_turns = vec![sse_tool_turn(
+            "",
+            "call-expired",
+            "tool/sleep",
+            r#"{"seconds":5}"#,
+        )];
+        let (first_url, _first_bodies, first_server) = script_server(first_turns);
+        let clock = crate::sleep_tool::ManualSleepClock::new(1000);
+        clock.abandon();
+        let mut first = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &first_url)),
+            300,
+            Rc::new(clock),
+        );
+        let _first_project = bare_project(&mut first);
+        let _ = first.exec_turn("sleep expired");
+        first_server.join().expect("first server drains");
+        drop(first);
+
+        let second_turns = vec![sse_text_turn("expired done")];
+        let (second_url, second_bodies, second_server) = script_server(second_turns);
+        let reopened = crate::sleep_tool::ManualSleepClock::new(7000);
+        let second = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &second_url)),
+            300,
+            Rc::new(reopened),
+        );
+        second_server.join().expect("second server drains");
+        let sent = second_bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].contains("\"status\":\"slept\"") && sent[0].contains("\"elapsed_seconds\":6"),
+            "an expired park settles with the wall elapsed: {}",
+            sent[0]
+        );
+        let (parks, settles, _frames) = sleep_journal_counts(&dir, "call-expired");
+        assert_eq!((parks, settles), (1, 1));
+    }
+
+    #[test]
+    fn sleep_wait_cancels_on_escape_before_the_deadline() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-cancel-sleep", "tool/sleep", r#"{"seconds":60}"#),
+            sse_text_turn("cancel done"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let clock = crate::sleep_tool::ManualSleepClock::new(1000);
+        let mut session = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            300,
+            Rc::new(clock),
+        );
+        let _project = bare_project(&mut session);
+        struct SingleEsc {
+            given: bool,
+        }
+        impl TurnPump for SingleEsc {
+            fn poll_turn_key(&mut self) -> Option<InputKey> {
+                if self.given {
+                    return None;
+                }
+                self.given = true;
+                Some(InputKey::Esc)
+            }
+        }
+        let mut pump = SingleEsc { given: false };
+        let reply = session
+            .prompt_turn(
+                "sleep cancel",
+                &mut pump,
+                &mut |_id: &str, _kind: PromptKind, _body: &str| Err("no input".to_string()),
+            )
+            .expect("the cancelled sleep turn settles");
+        server.join().expect("server drains");
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("cancel done")),
+            "{reply:?}"
+        );
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("\"status\":\"cancelled\""),
+            "the cancelled result reaches the model: {}",
+            sent[1]
+        );
+        let (parks, settles, _frames) = sleep_journal_counts(&dir, "call-cancel-sleep");
+        assert_eq!((parks, settles), (1, 1));
+    }
+
+    #[test]
+    fn sleep_over_the_configured_max_is_refused_without_parking() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-over", "tool/sleep", r#"{"seconds":2}"#),
+            sse_text_turn("over done"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let clock = crate::sleep_tool::ManualSleepClock::new(1000);
+        let mut session =
+            test_session_sleep(&dir, Some(mock_live_on("m1", &base_url)), 1, Rc::new(clock));
+        let _project = bare_project(&mut session);
+        let reply = session.exec_turn("sleep too long").expect("exec settles");
+        server.join().expect("server drains");
+        assert!(reply.contains("over done"), "{reply:?}");
+        let (parks, settles, _frames) = sleep_journal_counts(&dir, "call-over");
+        assert_eq!((parks, settles), (0, 0), "a refused call never parks");
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("configured maximum of 1"),
+            "the refusal reason reaches the model: {}",
+            sent[1]
+        );
+    }
+
+    #[test]
+    fn sleep_is_confirmed_before_the_wait_parks_under_ask() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-gated-sleep", "tool/sleep", r#"{"seconds":5}"#),
+            sse_text_turn("gated slept"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let clock = crate::sleep_tool::ManualSleepClock::new(1000);
+        let background = clock.clone();
+        let journal_dir: PathBuf = dir.clone();
+        let advance = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if sleep_journal_counts(&journal_dir, "call-gated-sleep").0 > 0 {
+                    background.advance(5000);
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        });
+        let mut session = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            300,
+            Rc::new(clock),
+        );
+        let _project = bare_project(&mut session);
+        session.apply_policy_rule(PolicyRule::Ask);
+        let mut events = Vec::new();
+        let reply = session
+            .prompt_turn(
+                "sleep gated",
+                &mut NullPump,
+                &mut |_id: &str, kind: PromptKind, _body: &str| {
+                    if matches!(kind, PromptKind::Approval) {
+                        events.push("approval".to_string());
+                    }
+                    Ok(PromptAnswer::approved(true))
+                },
+            )
+            .expect("the gated sleep turn settles");
+        assert!(advance.join().expect("advance thread joins"));
+        server.join().expect("server drains");
+        assert_eq!(events, vec!["approval".to_string()]);
+        assert!(
+            reply
+                .as_deref()
+                .is_some_and(|text| text.contains("gated slept")),
+            "{reply:?}"
+        );
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[1].contains("\"status\":\"slept\"") && sent[1].contains("\"elapsed_seconds\":5"),
+            "the elapsed result reaches the model: {}",
+            sent[1]
+        );
+        let (parks, settles, _frames) = sleep_journal_counts(&dir, "call-gated-sleep");
+        assert_eq!((parks, settles), (1, 1));
+    }
+
+    #[test]
+    fn sleep_under_deny_policy_never_parks() {
+        let dir = scratch();
+        let turns = vec![
+            sse_tool_turn("", "call-denied-sleep", "tool/sleep", r#"{"seconds":1}"#),
+            sse_text_turn("denied done"),
+        ];
+        let (base_url, bodies, server) = script_server(turns);
+        let clock = crate::sleep_tool::ManualSleepClock::new(1000);
+        let mut session = test_session_sleep(
+            &dir,
+            Some(mock_live_on("m1", &base_url)),
+            300,
+            Rc::new(clock),
+        );
+        let _project = bare_project(&mut session);
+        session.apply_policy_rule(PolicyRule::Deny);
+        let _ = session.exec_turn("sleep denied");
+        server.join().expect("server drains");
+        let (parks, settles, _frames) = sleep_journal_counts(&dir, "call-denied-sleep");
+        assert_eq!((parks, settles), (0, 0), "a denied call never parks");
+        let sent = bodies.lock().expect("bodies");
+        assert_eq!(sent.len(), 2, "{sent:?}");
+    }
+
+    #[test]
+    fn sleep_builtin_is_absent_from_the_catalog_when_disabled() {
+        let dir = scratch();
+        let mut session = test_session(&dir, None, config::ApprovalShapes::default(), false);
+        let _project = bare_project(&mut session);
+        assert!(
+            session
+                .agent_loop
+                .catalog()
+                .get(crate::sleep_tool::TOOL)
+                .is_none(),
+            "tool/sleep is opt-in"
         );
     }
 

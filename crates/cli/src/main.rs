@@ -75,6 +75,7 @@ mod schedules_cli;
 mod serve;
 mod session;
 mod share;
+mod sleep_tool;
 mod spend;
 mod ssrf;
 mod steer;

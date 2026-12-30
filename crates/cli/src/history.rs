@@ -398,6 +398,27 @@ impl Conversation {
         }
         Bound { messages, dropped }
     }
+
+    /// Every message in the conversation, oldest first and unbounded.
+    /// Used to rebuild a follow-up chain for a durable park resumed on
+    /// open: the parked turn's own exchange is already journaled, so
+    /// it leads the history the follow-up model request starts from.
+    pub fn all_messages(&self) -> Vec<ChatMessage> {
+        let mut messages: Vec<ChatMessage> = Vec::new();
+        if let Some(account) = &self.account {
+            messages.push(ChatMessage {
+                role: ChatRole::System,
+                content: format!("Summary of the conversation so far:\n\n{account}"),
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+                images: Vec::new(),
+            });
+        }
+        for exchange in &self.exchanges {
+            messages.extend(exchange.messages());
+        }
+        messages
+    }
 }
 
 #[cfg(test)]

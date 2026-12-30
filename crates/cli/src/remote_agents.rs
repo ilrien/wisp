@@ -1920,10 +1920,11 @@ mod tests {
         let project = root.as_path();
         write_remote_agent(project, "weather", "http://127.0.0.1:9", "");
         let (runtime, _notices) = runtime_for(project);
-        let catalog =
-            crate::authority::chat_catalog_with_builtins(false, false, false, false, false, false)
-                .merge(runtime.catalog())
-                .expect("catalog merges");
+        let catalog = crate::authority::chat_catalog_with_builtins(
+            false, false, false, false, false, false, false,
+        )
+        .merge(runtime.catalog())
+        .expect("catalog merges");
         let descriptor = catalog
             .get("weather__remote")
             .expect("remote tool staged")

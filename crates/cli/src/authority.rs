@@ -181,15 +181,16 @@ pub(crate) fn chat_catalog() -> ToolCatalog {
 /// `tools.builtins = diagnostics` offers it.
 #[cfg(test)]
 pub(crate) fn chat_catalog_with(diagnostics: bool) -> ToolCatalog {
-    chat_catalog_with_builtins(diagnostics, false, false, false, false, false)
+    chat_catalog_with_builtins(diagnostics, false, false, false, false, false, false)
 }
 
 /// Builds the host tool catalog with any optional built-ins enabled:
 /// `diagnostics` (`tool/diagnostics`), `ask_question`
 /// (`tool/ask_question`), `web_fetch` (`tool/web_fetch`),
-/// `web_search` (`tool/web_search`), `schedule` (`tool/schedule`), and
-/// `agent` (`tool/agent`). None is in the default catalog; each is
-/// user-config opt-in (`tools.builtins`).
+/// `web_search` (`tool/web_search`), `schedule` (`tool/schedule`),
+/// `agent` (`tool/agent`), and `sleep` (`tool/sleep`). None is in the
+/// default catalog; each is user-config opt-in (`tools.builtins`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn chat_catalog_with_builtins(
     diagnostics: bool,
     ask_question: bool,
@@ -197,6 +198,7 @@ pub(crate) fn chat_catalog_with_builtins(
     web_search: bool,
     schedule: bool,
     agent: bool,
+    sleep: bool,
 ) -> ToolCatalog {
     use pluginapi::approval::{ParamField, ParamKind, ParamSchema, ToolDescriptor};
     use pluginapi::registry::{Activator, Contribution, ContributionKind, Registry};
@@ -229,6 +231,9 @@ pub(crate) fn chat_catalog_with_builtins(
     }
     if agent {
         names.push(crate::agent_tool::TOOL);
+    }
+    if sleep {
+        names.push(crate::sleep_tool::TOOL);
     }
     let activate = || -> Activator {
         Box::new(|| Ok(Box::new(HostTool) as Box<dyn pluginapi::registry::Disposable>))
@@ -423,6 +428,20 @@ pub(crate) fn chat_catalog_with_builtins(
                         kind: ParamKind::String,
                     },
                 ],
+                optional: Vec::new(),
+            },
+            shaping: Default::default(),
+        });
+    }
+    if sleep {
+        descriptors.push(ToolDescriptor {
+            name: crate::sleep_tool::TOOL.to_string(),
+            description: crate::sleep_tool::TOOL_DESCRIPTION.to_string(),
+            params: ParamSchema {
+                required: vec![ParamField {
+                    name: "seconds".to_string(),
+                    kind: ParamKind::Integer,
+                }],
                 optional: Vec::new(),
             },
             shaping: Default::default(),
@@ -1071,8 +1090,13 @@ mod tests {
         }
         assert!(catalog.get("eve__subscribe").is_none());
         assert!(catalog.get("eve__subscription_stop").is_none());
-        let enabled = chat_catalog_with_builtins(true, true, true, true, true, true);
+        let enabled = chat_catalog_with_builtins(true, true, true, true, true, true, true);
         assert!(enabled.get(crate::schedule_tool::TOOL).is_some());
+        assert!(catalog.get(crate::sleep_tool::TOOL).is_none());
+        assert!(
+            enabled.get(crate::sleep_tool::TOOL).is_some(),
+            "tool/sleep is opt-in"
+        );
         assert!(
             catalog.get(crate::agent_tool::TOOL).is_none(),
             "tool/agent is opt-in"

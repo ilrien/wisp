@@ -48,6 +48,8 @@ pub(crate) struct BuiltinSetting {
     pub(crate) web_search: bool,
     pub(crate) schedule: bool,
     pub(crate) agent: bool,
+    pub(crate) sleep: bool,
+    pub(crate) sleep_max_seconds: u64,
     pub(crate) web: config::WebSettings,
     pub(crate) notices: Vec<String>,
 }
@@ -100,6 +102,12 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
                 .to_string(),
         );
     }
+    if config.project_sleep_suggestion() {
+        notices.push(
+            "project tools.sleep_max_seconds is ignored; the timer wait bound is configured only in the user config"
+                .to_string(),
+        );
+    }
     match config.builtin_tools() {
         Ok(names) => {
             let (web, web_ok) = match config.web_settings() {
@@ -107,6 +115,16 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
                 Err(error) => {
                     notices.push(format!("web tools disabled: {error}"));
                     (config::WebSettings::default(), false)
+                }
+            };
+            let sleep_max_seconds = match config.sleep_max_seconds() {
+                Ok(seconds) => seconds,
+                Err(error) => {
+                    notices.push(format!(
+                        "sleep tool bound invalid: {error}; using the default {}s",
+                        config::DEFAULT_SLEEP_MAX_SECONDS
+                    ));
+                    config::DEFAULT_SLEEP_MAX_SECONDS
                 }
             };
             BuiltinSetting {
@@ -128,6 +146,10 @@ pub(crate) fn read_setting_from_files(user: &Path, project: &Path) -> BuiltinSet
                 agent: names
                     .iter()
                     .any(|name| name == crate::agent_tool::BUILTIN_NAME),
+                sleep: names
+                    .iter()
+                    .any(|name| name == crate::sleep_tool::BUILTIN_NAME),
+                sleep_max_seconds,
                 web,
                 notices,
             }

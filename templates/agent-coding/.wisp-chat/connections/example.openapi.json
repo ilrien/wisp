@@ -1,0 +1,21 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Example status API",
+    "version": "1.0.0"
+  },
+  "servers": [
+    { "url": "https://api.example.com/v1" }
+  ],
+  "paths": {
+    "/status": {
+      "get": {
+        "operationId": "status",
+        "description": "Read the service status.",
+        "responses": {
+          "200": { "description": "OK" }
+        }
+      }
+    }
+  }
+}

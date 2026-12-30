@@ -211,10 +211,20 @@ fn every_template_directory_is_a_gated_template() {
         .collect();
     present.sort();
 
-    let gated: Vec<String> = ["plugin-python", "plugin-rust", "plugin-typescript"]
-        .iter()
-        .map(|name| (*name).to_string())
-        .collect();
+    // Agent-facing templates are gated beside this test:
+    // `agent_templates.rs` validates them with the library parsers and
+    // `crates/cli/tests/agent_templates.rs` through the shipped binary.
+    let gated: Vec<String> = [
+        "agent-coding",
+        "agent-minimal",
+        "agent-skill",
+        "plugin-python",
+        "plugin-rust",
+        "plugin-typescript",
+    ]
+    .iter()
+    .map(|name| (*name).to_string())
+    .collect();
 
     assert_eq!(
         present,

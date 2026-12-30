@@ -1745,7 +1745,13 @@ version = "0.1.0"
 name = "templates"
 version = "0.1.0"
 dependencies = [
+ "commands",
  "conformance",
+ "hooks",
+ "mcps",
+ "memory",
+ "schedules",
+ "skills",
 ]
 
 [[package]]

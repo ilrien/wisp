@@ -1,0 +1,4 @@
+{
+  "description": "Example read-only status endpoint.",
+  "spec_path": "example.openapi.json"
+}

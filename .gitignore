@@ -169,3 +169,12 @@ target/
 /conversation-*.txt
 /pi-session-*.html
 /session-*.md
+
+# Starter agent templates ship project-authoring assets under
+# `.wisp-chat/`. The ignore above stays for local operator state; these
+# explicit negations are ordered last so git can re-include the template
+# trees (the parent directory must be un-ignored for its files to show).
+!templates/agent-minimal/.wisp-chat/
+!templates/agent-minimal/.wisp-chat/**
+!templates/agent-coding/.wisp-chat/
+!templates/agent-coding/.wisp-chat/**

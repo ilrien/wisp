@@ -9,7 +9,13 @@ license.workspace = true
 [dependencies]
 
 [dev-dependencies]
+commands = { path = "../commands" }
 conformance = { path = "../conformance" }
+hooks = { path = "../hooks" }
+mcps = { path = "../mcps" }
+memory = { path = "../memory" }
+schedules = { path = "../schedules" }
+skills = { path = "../skills" }
 
 [lints]
 workspace = true

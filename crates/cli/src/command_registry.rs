@@ -908,7 +908,7 @@ fn builtin_specs() -> Vec<CommandSpec> {
             CommandCategory::Session,
             CommandSurface::Argv,
             "serve the loopback session HTTP API and NDJSON event stream",
-            "wisp serve [project-root] [--port <port>] [--demo]",
+            "wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]",
         ),
         spec(
             CommandId::Acp,

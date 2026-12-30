@@ -201,7 +201,9 @@ impl OperatorKey {
         &self.pkcs8
     }
 
-    fn sign(&self, msg: &[u8]) -> Result<[u8; SIGNATURE_LEN], ShareError> {
+    /// Signs arbitrary message bytes with the operator key. Used by
+    /// envelope export and by local test fixtures.
+    pub fn sign_bytes(&self, msg: &[u8]) -> Result<[u8; SIGNATURE_LEN], ShareError> {
         let pair = Ed25519KeyPair::from_pkcs8(&self.pkcs8)
             .map_err(|_| ShareError::Crypto("bad PKCS#8".to_string()))?;
         let sig = pair.sign(msg);
@@ -210,6 +212,17 @@ impl OperatorKey {
             .try_into()
             .map_err(|_| ShareError::Crypto("bad signature length".to_string()))
     }
+}
+
+/// Verifies an Ed25519 signature over arbitrary message bytes against a
+/// raw public key. Fail-closed: a wrong length or bad signature is false.
+pub fn verify_ed25519(public: &[u8; PUBLIC_LEN], message: &[u8], signature: &[u8]) -> bool {
+    let Ok(signature) = <[u8; SIGNATURE_LEN]>::try_from(signature) else {
+        return false;
+    };
+    UnparsedPublicKey::new(&signature::ED25519, public)
+        .verify(message, &signature)
+        .is_ok()
 }
 
 /// Key id: first 8 bytes of sha256(public), hex for diagnostics.
@@ -436,7 +449,7 @@ pub fn export(
     if total > MAX_TOTAL_BYTES {
         return Err(ShareError::OversizeEnvelope { len: total });
     }
-    let signature = key.sign(&body)?;
+    let signature = key.sign_bytes(&body)?;
     body.extend_from_slice(&signature);
     Ok(body)
 }

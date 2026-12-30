@@ -72,6 +72,7 @@ mod remote_agents;
 mod repo;
 mod report;
 mod result_schema;
+mod route_auth;
 mod schedule_tool;
 mod schedules_cli;
 mod serve;
@@ -131,7 +132,7 @@ fn usage() -> ! {
     eprintln!("usage: wisp [chat [session-root]]");
     eprintln!("       wisp web [workspace-root] [--port <port>] [--demo]");
     eprintln!("       wisp acp [project-root] [--demo]");
-    eprintln!("       wisp serve [project-root] [--port <port>] [--demo]");
+    eprintln!("       wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]");
     eprintln!("       wisp channels list");
     eprintln!("       wisp channels serve <discord|slack|telegram|github|linear|twilio> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]");
     eprintln!("       {}", EXEC_USAGE);
@@ -566,11 +567,12 @@ fn main() {
             let mut root = None;
             let mut port = 0_u16;
             let mut demo = false;
+            let mut auth = route_auth::AuthFlags::default();
             let mut index = 0;
             while index < rest.len() {
                 match rest[index].as_str() {
                     "--help" | "-h" => {
-                        println!("usage: wisp serve [project-root] [--port <port>] [--demo]");
+                        println!("usage: wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]");
                         return;
                     }
                     "--demo" => demo = true,
@@ -584,6 +586,48 @@ fn main() {
                             std::process::exit(2);
                         });
                     }
+                    "--auth" => {
+                        index += 1;
+                        let Some(value) = rest.get(index) else {
+                            usage()
+                        };
+                        auth.shape = Some(value.clone());
+                    }
+                    "--auth-user-env" => {
+                        index += 1;
+                        let Some(value) = rest.get(index) else {
+                            usage()
+                        };
+                        auth.user_env = Some(value.clone());
+                    }
+                    "--auth-password-env" => {
+                        index += 1;
+                        let Some(value) = rest.get(index) else {
+                            usage()
+                        };
+                        auth.password_env = Some(value.clone());
+                    }
+                    "--auth-issuer" => {
+                        index += 1;
+                        let Some(value) = rest.get(index) else {
+                            usage()
+                        };
+                        auth.issuer = Some(value.clone());
+                    }
+                    "--auth-audience" => {
+                        index += 1;
+                        let Some(value) = rest.get(index) else {
+                            usage()
+                        };
+                        auth.audience = Some(value.clone());
+                    }
+                    "--auth-jwks" => {
+                        index += 1;
+                        let Some(value) = rest.get(index) else {
+                            usage()
+                        };
+                        auth.jwks = Some(value.clone());
+                    }
                     value if value.starts_with('-') => {
                         eprintln!("wisp serve: unknown flag {value:?}");
                         usage();
@@ -595,16 +639,32 @@ fn main() {
                         root = Some(argv_path(
                             value.to_string(),
                             "serve",
-                            "wisp serve [project-root] [--port <port>] [--demo]",
+                            "wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]",
                         ));
                     }
                 }
                 index += 1;
             }
+            if let Some(shape) = auth.shape.as_deref() {
+                if !matches!(shape, "bearer" | "httpBasic" | "issuer" | "placeholder") {
+                    eprintln!(
+                        "wisp serve: unknown --auth shape {shape:?}; expected bearer, httpBasic, issuer, or placeholder"
+                    );
+                    std::process::exit(2);
+                }
+            }
+            let selection = match auth.resolve() {
+                Ok(selection) => selection,
+                Err(error) => {
+                    eprintln!("wisp serve: {error}");
+                    std::process::exit(1);
+                }
+            };
             serve::run(
                 root.as_deref().unwrap_or_else(|| Path::new(".")),
                 port,
                 demo,
+                selection,
             );
         }
         CommandId::Chat => {

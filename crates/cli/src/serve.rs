@@ -1,4 +1,4 @@
-//! `wisp serve [project-root] [--port <port>] [--demo]`: the loopback
+//! `wisp serve [project-root] [--port <port>] [--demo] [--auth <shape>]`: the loopback
 //! session HTTP API and NDJSON event stream.
 //!
 //! The contract is `docs/design/session-http-api-v0.md`. The server is
@@ -8,6 +8,7 @@
 //! journals under through the `WISP_SESSION_ID` launch seam.
 
 use crate::answer::{self, AnswerKind, ParkKind, SubmitOutcome};
+use crate::route_auth::{self, AuthSelection, RouteAuth};
 use crate::web::query_params;
 use crate::web::read_result;
 use crate::web::FinalResult;
@@ -47,8 +48,8 @@ const MAX_STUB_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_STUB_TOTAL_BYTES: usize = 32 * 1024;
 const STUB_ENV: &str = "WISP_SESSION_STUBS";
 
-pub fn run(root: &Path, port: u16, demo: bool) {
-    if let Err(error) = listen(root, port, demo) {
+pub fn run(root: &Path, port: u16, demo: bool, auth: AuthSelection) {
+    if let Err(error) = listen(root, port, demo, auth) {
         eprintln!("wisp serve: {error}");
         std::process::exit(1);
     }
@@ -73,7 +74,7 @@ pub(crate) struct ServeState {
 pub(crate) struct Host {
     pub(crate) root: PathBuf,
     pub(crate) address: String,
-    token: String,
+    auth: RouteAuth,
     demo: bool,
     state: Mutex<ServeState>,
 }
@@ -135,7 +136,7 @@ impl Run {
     }
 }
 
-fn listen(root: &Path, port: u16, demo: bool) -> Result<(), String> {
+fn listen(root: &Path, port: u16, demo: bool, auth: AuthSelection) -> Result<(), String> {
     let root = root
         .canonicalize()
         .map_err(|error| format!("cannot resolve project root {}: {error}", root.display()))?;
@@ -163,7 +164,7 @@ fn listen(root: &Path, port: u16, demo: bool) -> Result<(), String> {
     let host = Arc::new(Host {
         root,
         address,
-        token,
+        auth: RouteAuth::from_selection(auth, token),
         demo,
         state: Mutex::new(ServeState::default()),
     });
@@ -314,7 +315,9 @@ pub(crate) fn embedded_host(root: PathBuf, demo: bool) -> Host {
     Host {
         root,
         address: String::new(),
-        token: String::new(),
+        auth: RouteAuth::Bearer {
+            token: String::new(),
+        },
         demo,
         state: Mutex::new(ServeState::default()),
     }
@@ -497,11 +500,20 @@ fn reason_phrase(status: u16) -> &'static str {
 }
 
 pub(crate) fn respond_json(stream: &mut TcpStream, status: u16, body: &str) {
+    let challenge = if status == 401 { Some("Bearer") } else { None };
+    respond_json_with_challenge(stream, status, body, challenge);
+}
+
+pub(crate) fn respond_json_with_challenge(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &str,
+    challenge: Option<&str>,
+) {
     let reason = reason_phrase(status);
-    let authenticate = if status == 401 {
-        "WWW-Authenticate: Bearer\r\n"
-    } else {
-        ""
+    let authenticate = match challenge {
+        Some(value) => format!("WWW-Authenticate: {value}\r\n"),
+        None => String::new(),
     };
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n{authenticate}\r\n",
@@ -521,12 +533,21 @@ pub(crate) fn respond_empty(stream: &mut TcpStream, status: u16) {
 }
 
 fn respond_error(stream: &mut TcpStream, error: &ApiError) {
+    let challenge = if error.status == 401 {
+        Some("Bearer")
+    } else {
+        None
+    };
+    respond_error_with_challenge(stream, error, challenge);
+}
+
+fn respond_error_with_challenge(stream: &mut TcpStream, error: &ApiError, challenge: Option<&str>) {
     let body = format!(
         r#"{{"ok":false,"code":{},"error":{}}}"#,
         json_string(error.code),
         json_string(&error.message)
     );
-    respond_json(stream, error.status, &body);
+    respond_json_with_challenge(stream, error.status, &body, challenge);
 }
 
 enum Route {
@@ -619,26 +640,6 @@ fn classify(path: &str) -> Result<Route, ApiError> {
     })
 }
 
-fn token_matches(presented: &str, expected: &str) -> bool {
-    let a = presented.as_bytes();
-    let b = expected.as_bytes();
-    let mut diff = a.len() ^ b.len();
-    for (left, right) in a.iter().zip(b.iter()) {
-        diff |= usize::from(*left ^ *right);
-    }
-    diff == 0
-}
-
-fn authorized(headers: &BTreeMap<String, String>, token: &str) -> bool {
-    let Some(value) = headers.get("authorization") else {
-        return false;
-    };
-    let Some(presented) = value.strip_prefix("Bearer ") else {
-        return false;
-    };
-    token_matches(presented, token)
-}
-
 fn handle(stream: &mut TcpStream, host: &Host) {
     let limit = Duration::from_secs(5);
     let _ = stream.set_read_timeout(Some(limit));
@@ -667,14 +668,15 @@ fn handle(stream: &mut TcpStream, host: &Host) {
         .unwrap_or((request.target.as_str(), ""));
     let public = request.method == "GET"
         && (path == "/eve/v1/health" || path == "/.well-known/agent-card.json");
-    if !public && !authorized(&request.headers, &host.token) {
+    if !public && !host.auth.verify(&request.headers, route_auth::now_secs()) {
         if path == crate::mcp_server::MCP_PATH {
             crate::mcp_server::unauthorized(stream);
             return;
         }
-        respond_error(
+        respond_error_with_challenge(
             stream,
-            &ApiError::new(401, "unauthorized", "Missing or invalid bearer token"),
+            &ApiError::new(401, "unauthorized", host.auth.unauthorized_message()),
+            host.auth.challenge(),
         );
         return;
     }

@@ -334,6 +334,37 @@ pub fn chatsdk_signature(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), body)))
 }
 
+/// The Standard Webhooks signing key for Linq webhooks: the configured
+/// secret with its `whsec_` prefix stripped and the remainder Base64-decoded.
+/// `None` when the secret is empty or not valid Base64.
+pub fn imessage_key(secret: &str) -> Option<Vec<u8>> {
+    let raw = secret.strip_prefix("whsec_").unwrap_or(secret);
+    if raw.is_empty() {
+        return None;
+    }
+    let key = base64_decode(raw)?;
+    (!key.is_empty()).then_some(key)
+}
+
+/// The Standard Webhooks signature for a Linq iMessage webhook:
+/// `Base64(HMAC-SHA256(key, "{webhook-id}.{webhook-timestamp}.{raw body}"))`.
+/// `None` when the configured secret is not a usable `whsec_` Base64 secret.
+pub fn imessage_signature(
+    secret: &str,
+    webhook_id: &str,
+    timestamp: &str,
+    body: &[u8],
+) -> Option<String> {
+    let key = imessage_key(secret)?;
+    let mut message = Vec::with_capacity(webhook_id.len() + timestamp.len() + body.len() + 2);
+    message.extend_from_slice(webhook_id.as_bytes());
+    message.push(b'.');
+    message.extend_from_slice(timestamp.as_bytes());
+    message.push(b'.');
+    message.extend_from_slice(body);
+    Some(base64_encode(&hmac_sha256(&key, &message)))
+}
+
 /// The Twilio webhook signature (`X-Twilio-Signature`): Base64 of
 /// HMAC-SHA1 keyed by the account auth token over the configured webhook
 /// URL followed by every form parameter's name and value in sorted
@@ -831,5 +862,56 @@ mod tests {
         assert_ne!(signed, chatsdk_signature("other", b"{}"));
         assert_ne!(signed, chatsdk_signature("secret", b"[]"));
         assert_eq!(signed, github_signature("secret", b"{}"));
+    }
+
+    #[test]
+    fn imessage_signature_is_standard_webhooks_base64_hmac_sha256() {
+        let secret = format!("whsec_{}", base64_encode(b"linq-webhook-key"));
+        let signed = imessage_signature(&secret, "msg_1", "1700000000", b"{}")
+            .expect("a whsec_ Base64 secret decodes");
+        let mut content = Vec::new();
+        content.extend_from_slice(b"msg_1.1700000000.");
+        content.extend_from_slice(b"{}");
+        assert_eq!(
+            signed,
+            base64_encode(&hmac_sha256(b"linq-webhook-key", &content))
+        );
+        assert_eq!(
+            imessage_signature("linq-webhook-key", "msg_1", "1700000000", b"{}"),
+            None,
+            "a bare non-Base64 secret is refused, not guessed"
+        );
+        let bare = base64_encode(b"linq-webhook-key");
+        assert_eq!(
+            imessage_signature(&bare, "msg_1", "1700000000", b"{}").as_deref(),
+            Some(signed.as_str()),
+            "the whsec_ prefix is stripped when present, not required"
+        );
+        assert_ne!(
+            signed,
+            imessage_signature(&secret, "msg_2", "1700000000", b"{}").expect("decodes")
+        );
+        assert_ne!(
+            signed,
+            imessage_signature(&secret, "msg_1", "1700000001", b"{}").expect("decodes")
+        );
+        assert_ne!(
+            signed,
+            imessage_signature(&secret, "msg_1", "1700000000", b"[]").expect("decodes")
+        );
+        assert_eq!(imessage_signature("", "msg_1", "1700000000", b"{}"), None);
+        assert_eq!(
+            imessage_signature("whsec_", "msg_1", "1700000000", b"{}"),
+            None
+        );
+        assert_eq!(
+            imessage_signature("whsec_not*base64", "msg_1", "1700000000", b"{}"),
+            None
+        );
+        assert_eq!(
+            imessage_signature("whsec_====", "msg_1", "1700000000", b"{}"),
+            None,
+            "malformed Base64 padding is refused"
+        );
     }
 }

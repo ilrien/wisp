@@ -3,8 +3,9 @@
 //! `docs/design/channels-v2.md`, `docs/design/channels-v3.md`,
 //! `docs/design/channels-v4.md`): a Discord gateway, a Slack webhook
 //! receiver, Telegram and GitHub mention webhook receivers, the Linear and
-//! Twilio SMS webhook receivers, the Microsoft Teams webhook receiver, and
-//! the generic Chat SDK webhook receiver, all mapping platform events
+//! Twilio SMS webhook receivers, the Microsoft Teams webhook receiver, the
+//! generic Chat SDK webhook receiver, and the iMessage (Linq) webhook
+//! receiver, all mapping platform events
 //! to [`looplib::channel::ChannelTurn`] and
 //! [`looplib::channel::ChannelDecision`] values a host [`SessionSink`]
 //! consumes.
@@ -27,6 +28,7 @@ pub mod chatsdk;
 pub mod gateway;
 pub mod github;
 pub mod http;
+pub mod imessage;
 pub mod linear;
 pub mod mention;
 pub mod sign;
@@ -1552,6 +1554,213 @@ pub fn chatsdk_send(
     if !response.ok() {
         return Err(format!(
             "chatsdk send refused with status {}",
+            response.status
+        ));
+    }
+    Ok(())
+}
+
+/// The iMessage (Linq) webhook adapter as the host holds it.
+pub struct ImessageChannel {
+    pub webhook_secret_env: String,
+    pub owner_handle_env: String,
+    pub api_key_env: String,
+    pub api_base_env: String,
+    /// An explicit API origin override (the host's `--api-base`); `None`
+    /// reads the env variable and falls back to the documented default.
+    pub api_base: Option<String>,
+    pub sink: Option<Arc<dyn SessionSink>>,
+    pub post: Option<Arc<dyn http::HttpTransport>>,
+    /// The loopback port the receiver binds; `0` is ephemeral.
+    pub port: u16,
+    /// Optional log seam the host wires to its own diagnostics.
+    pub log: Option<imessage::LogFn>,
+    /// Filled with the actual bound loopback port by `start`.
+    pub bound_port: Option<Arc<std::sync::atomic::AtomicU16>>,
+}
+
+impl core::fmt::Debug for ImessageChannel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ImessageChannel")
+            .field("webhook_secret_env", &self.webhook_secret_env)
+            .field("owner_handle_env", &self.owner_handle_env)
+            .field("api_key_env", &self.api_key_env)
+            .field("api_base_env", &self.api_base_env)
+            .field("api_base", &self.api_base)
+            .field("has_sink", &self.sink.is_some())
+            .field("has_post", &self.post.is_some())
+            .field("port", &self.port)
+            .field("has_log", &self.log.is_some())
+            .field("has_bound_port", &self.bound_port.is_some())
+            .finish()
+    }
+}
+
+impl ImessageChannel {
+    pub fn new() -> Self {
+        Self {
+            webhook_secret_env: "WISP_IMESSAGE_WEBHOOK_SECRET".to_string(),
+            owner_handle_env: "WISP_IMESSAGE_OWNER_HANDLE".to_string(),
+            api_key_env: "WISP_IMESSAGE_API_KEY".to_string(),
+            api_base_env: "WISP_IMESSAGE_API_BASE".to_string(),
+            api_base: None,
+            sink: None,
+            post: None,
+            port: 0,
+            log: None,
+            bound_port: None,
+        }
+    }
+
+    fn resolve_api_base(&self) -> Result<String, String> {
+        let (base, name) = match &self.api_base {
+            Some(base) => (base.clone(), "api base".to_string()),
+            None => match env_value(&self.api_base_env)? {
+                Some(base) => (base, self.api_base_env.clone()),
+                None => (DEFAULT_IMESSAGE_API.to_string(), String::new()),
+            },
+        };
+        if !imessage::is_api_base(&base) {
+            return Err(format!("{name} is not an absolute http:// or https:// URL"));
+        }
+        Ok(base)
+    }
+}
+
+impl Default for ImessageChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Disposable for ImessageChannel {
+    fn describe(&self) -> String {
+        "imessage".to_string()
+    }
+    fn dispose(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Channel for ImessageChannel {
+    fn start(&mut self, stop: Arc<std::sync::atomic::AtomicBool>) -> Result<(), String> {
+        let Some(secret) = env_value(&self.webhook_secret_env)? else {
+            return Err(format!(
+                "{} unset: the receiver refuses unsigned requests",
+                self.webhook_secret_env
+            ));
+        };
+        if sign::imessage_key(&secret).is_none() {
+            return Err(format!(
+                "{} is not a Standard Webhooks whsec_ Base64 secret",
+                self.webhook_secret_env
+            ));
+        }
+        let Some(owner) = env_value(&self.owner_handle_env)? else {
+            return Err(format!(
+                "{} unset: the owner gate has nothing to compare",
+                self.owner_handle_env
+            ));
+        };
+        if env_value(&self.api_key_env)?.is_none() {
+            return Err(format!(
+                "{} unset: outbound Messages API has no token",
+                self.api_key_env
+            ));
+        }
+        self.resolve_api_base()?;
+        let Some(sink) = self.sink.clone() else {
+            return Err("no session sink: the adapter has nowhere to deliver".to_string());
+        };
+        let receiver = imessage::Receiver::bind(self.port)?;
+        if let Some(slot) = &self.bound_port {
+            let bound = receiver.port()?;
+            slot.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        let config = imessage::ReceiverConfig {
+            owner_handle: owner,
+            secret,
+            sink,
+            log: self.log.clone(),
+            now: None,
+        };
+        std::thread::spawn(move || {
+            let _ = receiver.serve(config, stop);
+        });
+        Ok(())
+    }
+
+    fn describe(&self) -> String {
+        "imessage webhook channel".to_string()
+    }
+
+    fn deliver(&mut self, reply: &ChannelReply) -> Result<(), String> {
+        let Some(post) = self.post.clone() else {
+            return Err("no transport for outbound replies".to_string());
+        };
+        let base = self.resolve_api_base()?;
+        let token = std::env::var(&self.api_key_env).unwrap_or_default();
+        if token.is_empty() {
+            return Err(format!("{} unset", self.api_key_env));
+        }
+        imessage_send(post.as_ref(), &base, &token, reply)
+    }
+}
+
+/// The documented Linq API origin, for a host that wants the default.
+pub const DEFAULT_IMESSAGE_API: &str = "https://api.linqapp.com/api/partner";
+
+/// The reply text bound, in bytes. Longer replies are clipped on a
+/// character boundary and marked with the host's marker.
+const IMESSAGE_TEXT_BYTES: usize = 8192;
+
+fn bound_imessage_text(text: &str) -> String {
+    if text.len() <= IMESSAGE_TEXT_BYTES {
+        return text.to_string();
+    }
+    let marker = "\n…[truncated]";
+    let limit = IMESSAGE_TEXT_BYTES.saturating_sub(marker.len());
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{}", &text[..end], marker)
+}
+
+/// Posts one reply to the provider's send-to-existing-chat endpoint.
+///
+/// The body is `{"message":{"parts":[{"type":"text","value":"..."}]}}`;
+/// the API token goes in `Authorization` and is scrubbed from any
+/// transport error string returned here.
+pub fn imessage_send(
+    post: &dyn http::HttpTransport,
+    api_base: &str,
+    token: &str,
+    reply: &ChannelReply,
+) -> Result<(), String> {
+    let chat_id = imessage::parse_reply_route(&reply.route)
+        .ok_or_else(|| format!("route {:?} names no iMessage chat", reply.route))?;
+    let body = serde_json::json!({
+        "message": {
+            "parts": [
+                { "type": "text", "value": bound_imessage_text(&reply.text) }
+            ]
+        }
+    });
+    let url = format!(
+        "{}/v3/chats/{chat_id}/messages",
+        api_base.trim_end_matches('/')
+    );
+    let headers = [http::Header::new(
+        "Authorization",
+        format!("Bearer {token}"),
+    )];
+    let response = post
+        .post_json(&url, &headers, &body.to_string())
+        .map_err(|error| format!("imessage send failed: {}", redact_token(&error, token)))?;
+    if !response.ok() {
+        return Err(format!(
+            "imessage send refused with status {}",
             response.status
         ));
     }

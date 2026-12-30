@@ -26,9 +26,10 @@ You are a careful researcher. Cite files and line numbers.
 ```
 
 - The file stem names the specialist (lowercased, same
-  `[a-z0-9-_]{1,32}` rule as turn-marker agent names). Two files whose
-  stems collide case-insensitively are a duplicate declaration and are
-  refused rather than silently shadowed.
+  `[a-z0-9-_]{1,32}` rule as turn-marker agent names). Two declarations
+  that resolve to the same case-insensitive name are a duplicate
+  declaration and are refused with the reason named rather than
+  silently shadowed.
 - `description` is required: a nonempty single-line string of at most
   512 bytes. Missing or empty is refused with the reason named.
 - `model` is optional, exactly `<provider>/<model>`. The provider name
@@ -43,9 +44,11 @@ You are a careful researcher. Cite files and line numbers.
   declared, the child's discovered skill catalog is restricted to the
   listed skills; a declared skill the child cannot discover refuses
   the delegation.
-- The body after `---` is the specialist's own instructions, optional
-  and capped at `MAX_AGENT_BRIEF_BYTES` (8 KiB). It is prepended as the
-  child turn's first system message, never the parent's brief.
+- The body after `---` is the specialist's own instructions, capped at
+  `MAX_AGENT_BRIEF_BYTES` (8 KiB). It is prepended as the child turn's
+  first system message, never the parent's brief. The shared markdown
+  asset parser requires a non-empty body, so v0 has no
+  instructions-less specialist: an empty body is a malformed asset.
 - Unknown fields, duplicate JSON keys, wrong JSON types, a second
   `@specialist:` header, a file that also declares `@remote:` or
   `@tools:`, and an over-cap or unknown-named declaration are kept

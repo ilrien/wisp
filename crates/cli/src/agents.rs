@@ -305,7 +305,11 @@ impl AgentIndex {
         let mut collisions = Vec::new();
         for (key, def) in other.defs {
             match self.defs.entry(key) {
-                std::collections::btree_map::Entry::Occupied(_) => collisions.push(def.name),
+                std::collections::btree_map::Entry::Occupied(mut kept) => {
+                    collisions.push(def.name);
+                    kept.get_mut().duplicate = true;
+                    self.duplicates.insert(kept.key().clone());
+                }
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(def);
                 }
@@ -859,17 +863,30 @@ mod tests {
 
     #[test]
     fn duplicate_specialist_names_are_refused() {
-        let dir = testsupport::scratch::scratch("wisp-specialists-duplicate");
-        let scope = dir.as_path().join("agents");
-        write_specialist(&scope, "Reviewer", r#"{"description":"first"}"#, "One.");
-        write_specialist(&scope, "reviewer", r#"{"description":"second"}"#, "Two.");
-        let index = AgentIndex::from_directory(&scope);
+        let first = testsupport::scratch::scratch("wisp-specialists-duplicate-a");
+        let second = testsupport::scratch::scratch("wisp-specialists-duplicate-b");
+        write_specialist(
+            &first.as_path().join("agents"),
+            "researcher",
+            r#"{"description":"first"}"#,
+            "One.",
+        );
+        write_specialist(
+            &second.as_path().join("agents"),
+            "researcher",
+            r#"{"description":"second"}"#,
+            "Two.",
+        );
+        let mut index = AgentIndex::from_directory(&first.as_path().join("agents"));
+        let collisions =
+            index.merge_new(AgentIndex::from_directory(&second.as_path().join("agents")));
+        assert_eq!(collisions, vec!["researcher".to_string()]);
         assert!(
-            index.duplicates().contains("reviewer"),
+            index.duplicates().contains("researcher"),
             "the collision is recorded: {:?}",
             index.duplicates()
         );
-        let error = AgentIndex::validate(index.get("reviewer").expect("listed"))
+        let error = AgentIndex::validate(index.get("researcher").expect("listed"))
             .expect_err("duplicate refused");
         assert!(error.contains("duplicate declaration"), "{error}");
     }

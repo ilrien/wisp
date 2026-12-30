@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use channels::http::{Header, HttpTransport};
 use channels::{
-    ChatSdkChannel, DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel,
-    TelegramChannel, TwilioChannel,
+    ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel, SlackChannel,
+    TeamsChannel, TelegramChannel, TwilioChannel,
 };
 use common::{EnvGuard, RecordingTransport};
 use looplib::channel::{Channel, ChannelReply};
@@ -150,6 +150,26 @@ fn chatsdk(
         owner_id_env: "WISP_TEST_UNSET_CHATSDK_OWNER".to_string(),
         reply_url_env: reply_url_env.to_string(),
         reply_token_env: reply_token_env.to_string(),
+        sink: None,
+        post: Some(post),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn imessage(
+    api_key_env: &str,
+    api_base_env: &str,
+    post: Arc<dyn HttpTransport>,
+    api_base: Option<&str>,
+) -> ImessageChannel {
+    ImessageChannel {
+        webhook_secret_env: "WISP_TEST_UNSET_IMESSAGE_SECRET".to_string(),
+        owner_handle_env: "WISP_TEST_UNSET_IMESSAGE_OWNER".to_string(),
+        api_key_env: api_key_env.to_string(),
+        api_base_env: api_base_env.to_string(),
+        api_base: api_base.map(|base| base.to_string()),
         sink: None,
         post: Some(post),
         port: 0,
@@ -1067,6 +1087,156 @@ fn chatsdk_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
 }
 
 #[test]
+fn an_imessage_reply_posts_the_message_parts_json_to_the_chat_endpoint() {
+    let _token = EnvGuard::set("WISP_TEST_IMESSAGE_SEND_TOKEN", "imessage-token-value");
+    let _base = EnvGuard::set(
+        "WISP_TEST_IMESSAGE_SEND_BASE",
+        "https://api.linq.test/api/partner",
+    );
+    let post = RecordingTransport::answering(200, r#"{"id":"msg-reply"}"#);
+    let mut channel = imessage(
+        "WISP_TEST_IMESSAGE_SEND_TOKEN",
+        "WISP_TEST_IMESSAGE_SEND_BASE",
+        post.clone(),
+        None,
+    );
+    channel
+        .deliver(&reply("chat-1", "hello imessage"))
+        .expect("200 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0].url,
+        "https://api.linq.test/api/partner/v3/chats/chat-1/messages"
+    );
+    assert_eq!(sent[0].content_type, "application/json");
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|header| header.name == "Authorization"
+                && header.value == "Bearer imessage-token-value"),
+        "{:?}",
+        sent[0].headers
+    );
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json reply body");
+    assert_eq!(body["message"]["parts"][0]["type"], "text");
+    assert_eq!(body["message"]["parts"][0]["value"], "hello imessage");
+
+    let long = "x".repeat(9000);
+    channel
+        .deliver(&reply("chat-1", &long))
+        .expect("a long reply is clipped");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 2);
+    let body: serde_json::Value = serde_json::from_str(&sent[1].body).expect("json reply body");
+    let text = body["message"]["parts"][0]["value"].as_str().expect("text");
+    assert_eq!(text.len(), 8192);
+    assert!(text.ends_with("\n…[truncated]"), "{text:?}");
+
+    let _override_token = EnvGuard::set("WISP_TEST_IMESSAGE_IMPL_TOKEN", "imessage-token-value");
+    let override_post = RecordingTransport::answering(200, "{}");
+    let mut override_channel = imessage(
+        "WISP_TEST_IMESSAGE_IMPL_TOKEN",
+        "WISP_TEST_UNSET_IMESSAGE_BASE",
+        override_post.clone(),
+        Some("http://127.0.0.1:9999/api/partner"),
+    );
+    override_channel
+        .deliver(&reply("chat-2", "override"))
+        .expect("an explicit api base overrides the env and default");
+    let sent = override_post.recorded();
+    assert_eq!(
+        sent[0].url,
+        "http://127.0.0.1:9999/api/partner/v3/chats/chat-2/messages"
+    );
+
+    for bad in [
+        "",
+        "chat/../other",
+        "chat?x=1",
+        "chat#frag",
+        "chat\r\nX-Injected: 1",
+        "a b",
+    ] {
+        let error = channel
+            .deliver(&reply(bad, "hi"))
+            .expect_err("route refused");
+        assert!(error.contains("names no iMessage chat"), "{bad:?}: {error}");
+    }
+    assert_eq!(post.recorded().len(), 2, "refused routes send nothing");
+}
+
+#[test]
+fn imessage_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
+    let _token = EnvGuard::set("WISP_TEST_IMESSAGE_FAIL_TOKEN", "imessage-leak-token");
+    let _base = EnvGuard::set(
+        "WISP_TEST_IMESSAGE_FAIL_BASE",
+        "https://api.linq.test/api/partner",
+    );
+
+    let refused = RecordingTransport::answering(401, "{}");
+    let mut channel = imessage(
+        "WISP_TEST_IMESSAGE_FAIL_TOKEN",
+        "WISP_TEST_IMESSAGE_FAIL_BASE",
+        refused,
+        None,
+    );
+    let error = channel
+        .deliver(&reply("chat-1", "hi"))
+        .expect_err("401 is a refusal");
+    assert!(error.contains("401"), "{error}");
+    assert!(!error.contains("imessage-leak-token"), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut channel = imessage(
+        "WISP_TEST_IMESSAGE_FAIL_TOKEN",
+        "WISP_TEST_IMESSAGE_FAIL_BASE",
+        down,
+        None,
+    );
+    let error = channel
+        .deliver(&reply("chat-1", "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
+
+    let mut leaking = imessage(
+        "WISP_TEST_IMESSAGE_FAIL_TOKEN",
+        "WISP_TEST_IMESSAGE_FAIL_BASE",
+        Arc::new(LeakingTransport("imessage-leak-token")),
+        None,
+    );
+    let error = leaking
+        .deliver(&reply("chat-1", "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("imessage-leak-token"), "{error}");
+
+    let mut unset_token = imessage(
+        "WISP_TEST_UNSET_IMESSAGE_TOKEN",
+        "WISP_TEST_IMESSAGE_FAIL_BASE",
+        RecordingTransport::answering(200, "{}"),
+        None,
+    );
+    let error = unset_token
+        .deliver(&reply("chat-1", "hi"))
+        .expect_err("token unset");
+    assert!(error.contains("WISP_TEST_UNSET_IMESSAGE_TOKEN"), "{error}");
+
+    let _bad_base = EnvGuard::set("WISP_TEST_BAD_IMESSAGE_BASE", "ftp://api.linq.test");
+    let mut bad_base = imessage(
+        "WISP_TEST_IMESSAGE_FAIL_TOKEN",
+        "WISP_TEST_BAD_IMESSAGE_BASE",
+        RecordingTransport::answering(200, "{}"),
+        None,
+    );
+    let error = bad_base
+        .deliver(&reply("chat-1", "hi"))
+        .expect_err("bad api base");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
+}
+
+#[test]
 fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     let token = EnvGuard::set("WISP_TEST_START_DISCORD_TOKEN", "tok");
     let owner = EnvGuard::set("WISP_TEST_START_DISCORD_OWNER", "own");
@@ -1284,6 +1454,52 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     chat_channel.reply_url_env = "WISP_TEST_BAD_CHATSDK_URL".to_string();
     let error = chat_channel.start(stop).expect_err("bad url");
     assert!(error.contains("absolute http:// or https://"), "{error}");
+
+    let _im_secret = EnvGuard::set("WISP_TEST_START_IMESSAGE_SECRET", "whsec_c2VjcmV0");
+    let _im_owner = EnvGuard::set("WISP_TEST_START_IMESSAGE_OWNER", "+15550001111");
+    let _im_key = EnvGuard::set("WISP_TEST_START_IMESSAGE_KEY", "imessage-api-key");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut imessage_channel = ImessageChannel {
+        webhook_secret_env: "WISP_TEST_UNSET_IMESSAGE_SECRET_X".to_string(),
+        owner_handle_env: "WISP_TEST_START_IMESSAGE_OWNER".to_string(),
+        api_key_env: "WISP_TEST_START_IMESSAGE_KEY".to_string(),
+        api_base_env: "WISP_TEST_UNSET_IMESSAGE_BASE_X".to_string(),
+        api_base: None,
+        sink: None,
+        post: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = imessage_channel
+        .start(stop.clone())
+        .expect_err("secret unset");
+    assert!(error.contains("refuses unsigned requests"), "{error}");
+    let _bad_im_secret = EnvGuard::set("WISP_TEST_BAD_IMESSAGE_SECRET", "not-base64*");
+    imessage_channel.webhook_secret_env = "WISP_TEST_BAD_IMESSAGE_SECRET".to_string();
+    let error = imessage_channel
+        .start(stop.clone())
+        .expect_err("secret must decode");
+    assert!(error.contains("Standard Webhooks"), "{error}");
+    imessage_channel.webhook_secret_env = "WISP_TEST_START_IMESSAGE_SECRET".to_string();
+    let error = imessage_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+    imessage_channel.owner_handle_env = "WISP_TEST_UNSET_IMESSAGE_OWNER_X".to_string();
+    let error = imessage_channel
+        .start(stop.clone())
+        .expect_err("owner unset");
+    assert!(error.contains("owner gate"), "{error}");
+    imessage_channel.owner_handle_env = "WISP_TEST_START_IMESSAGE_OWNER".to_string();
+    imessage_channel.api_key_env = "WISP_TEST_UNSET_IMESSAGE_KEY_X".to_string();
+    let error = imessage_channel
+        .start(stop.clone())
+        .expect_err("api key unset");
+    assert!(error.contains("outbound Messages API"), "{error}");
+    imessage_channel.api_key_env = "WISP_TEST_START_IMESSAGE_KEY".to_string();
+    let _bad_im_base = EnvGuard::set("WISP_TEST_BAD_IMESSAGE_BASE_X", "ftp://api.linq.test");
+    imessage_channel.api_base_env = "WISP_TEST_BAD_IMESSAGE_BASE_X".to_string();
+    let error = imessage_channel.start(stop).expect_err("bad base");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
 }
 
 #[test]
@@ -1355,5 +1571,20 @@ fn describing_an_adapter_names_it_and_never_touches_the_network() {
     assert!(
         chatsdk_printed.contains("WISP_CHATSDK_REPLY_URL"),
         "{chatsdk_printed}"
+    );
+    let imessage_channel = ImessageChannel::new();
+    assert_eq!(Disposable::describe(&imessage_channel), "imessage");
+    assert_eq!(
+        Channel::describe(&imessage_channel),
+        "imessage webhook channel"
+    );
+    let imessage_printed = format!("{imessage_channel:?}");
+    assert!(
+        imessage_printed.contains("WISP_IMESSAGE_WEBHOOK_SECRET"),
+        "{imessage_printed}"
+    );
+    assert!(
+        imessage_printed.contains("WISP_IMESSAGE_API_KEY"),
+        "{imessage_printed}"
     );
 }

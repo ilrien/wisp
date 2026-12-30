@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LIST_USAGE: &str = "usage: wisp channels list";
-const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 struct Scratch(PathBuf);
 
@@ -251,8 +251,16 @@ fn rfc3339_now() -> String {
     )
 }
 
+fn unix_now() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        .to_string()
+}
+
 #[test]
-fn channels_list_prints_all_eight_adapters_with_env_state_and_never_a_value() {
+fn channels_list_prints_all_nine_adapters_with_env_state_and_never_a_value() {
     let output = listing(
         &[
             ("WISP_DISCORD_TOKEN", "super-secret-discord-value"),
@@ -263,6 +271,10 @@ fn channels_list_prints_all_eight_adapters_with_env_state_and_never_a_value() {
             ("WISP_TWILIO_AUTH_TOKEN", "super-secret-twilio-value"),
             ("WISP_TEAMS_SECRET", "super-secret-teams-value"),
             ("WISP_CHATSDK_SECRET", "super-secret-chatsdk-value"),
+            (
+                "WISP_IMESSAGE_WEBHOOK_SECRET",
+                "super-secret-imessage-value",
+            ),
         ],
         &["channels", "list"],
     );
@@ -274,7 +286,7 @@ fn channels_list_prints_all_eight_adapters_with_env_state_and_never_a_value() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 8, "{stdout}");
+    assert_eq!(lines.len(), 9, "{stdout}");
     assert!(
         lines[0].starts_with("discord discord gateway channel "),
         "{stdout}"
@@ -397,6 +409,26 @@ fn channels_list_prints_all_eight_adapters_with_env_state_and_never_a_value() {
     );
     assert!(
         lines[7].contains("reply_token=WISP_CHATSDK_REPLY_TOKEN:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[8].starts_with("imessage imessage webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[8].contains("webhook_secret=WISP_IMESSAGE_WEBHOOK_SECRET:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[8].contains("owner_handle=WISP_IMESSAGE_OWNER_HANDLE:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[8].contains("api_key=WISP_IMESSAGE_API_KEY:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[8].contains("api_base=WISP_IMESSAGE_API_BASE:unset"),
         "{stdout}"
     );
     assert!(!stdout.contains("super-secret"), "{stdout}");
@@ -644,6 +676,30 @@ fn serve_missing_environment_exits_2_naming_only_variables_and_creates_nothing()
         "a missing-env refusal never prints a value: {stderr}"
     );
     assert!(!channels_dir.exists());
+
+    let mut imessage_cmd = isolated_cmd(dir, &creds, &state);
+    imessage_cmd
+        .env("WISP_IMESSAGE_OWNER_HANDLE", "+15550001111")
+        .env(
+            "WISP_IMESSAGE_WEBHOOK_SECRET",
+            "whsec_imessage-secret-not-printed",
+        )
+        .args([
+            "channels",
+            "serve",
+            "imessage",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
+    let output = imessage_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_IMESSAGE_API_KEY"), "{stderr}");
+    assert!(
+        !stderr.contains("imessage-secret-not-printed"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
 }
 
 #[test]
@@ -664,7 +720,7 @@ fn serve_flag_and_adapter_refusals_exit_2_before_creating_anything() {
         (
             "discord port",
             &["discord", "--dir", channels_arg, "--port", "0"],
-            "--port applies only to slack, telegram, github, linear, twilio, teams, and chatsdk",
+            "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, and imessage",
         ),
         (
             "chatsdk api base",
@@ -1659,6 +1715,142 @@ fn serve_chatsdk_demo_receives_a_signed_envelope_and_posts_the_reply_over_loopba
 
     let key =
         ConversationKey::new(Adapter::ChatSdk, Scope::Channel, conversation).expect("chatsdk key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_imessage_demo_receives_a_signed_event_and_posts_the_reply_over_loopback_http() {
+    let scratch = Scratch::new("imessage-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api(r#"{"id":"msg-reply-1"}"#);
+    let api_partner_base = format!("{api_base}/api/partner");
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_IMESSAGE_OWNER_HANDLE", "+15550001111")
+        .env("WISP_IMESSAGE_WEBHOOK_SECRET", "whsec_c2VjcmV0")
+        .env("WISP_IMESSAGE_API_KEY", "imessage-api-key")
+        .env("WISP_IMESSAGE_API_BASE", &api_partner_base)
+        .args([
+            "channels",
+            "serve",
+            "imessage",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            "0",
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("iMessage receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "imessage/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
+
+    let conversation = "chat-cli-1";
+    let now = unix_now();
+    let body = format!(
+        "{{\"api_version\":\"v2\",\"created_at\":\"2026-12-30T00:00:00Z\",\"event_id\":\"evt-cli-1\",\"event_type\":\"message.received\",\"data\":{{\"id\":\"msg-cli-1\",\"direction\":\"inbound\",\"chat\":{{\"id\":\"{conversation}\",\"is_group\":false}},\"sender_handle\":{{\"id\":\"owner\",\"handle\":\"+15550001111\",\"is_me\":false}},\"parts\":[{{\"type\":\"text\",\"value\":\"hello imessage\"}}],\"sent_at\":\"2026-12-30T00:00:00Z\"}}}}"
+    );
+    let signature =
+        channels::sign::imessage_signature("whsec_c2VjcmV0", "evt-cli-1", &now, body.as_bytes())
+            .expect("the fixture secret decodes");
+    let request = format!(
+        "POST /imessage/webhook?version=2026-02-03 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nwebhook-id: evt-cli-1\r\nwebhook-timestamp: {now}\r\nwebhook-signature: v1,{signature}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("signed event writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("mock API hears the outbound reply")
+        .expect("mock API captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(
+        head.starts_with(&format!(
+            "POST /api/partner/v3/chats/{conversation}/messages HTTP/1.1\r\n"
+        )),
+        "{head}"
+    );
+    assert!(
+        head.split("\r\n")
+            .any(|line| line == "Authorization: Bearer imessage-api-key"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Content-Type: application/json\r\n"),
+        "{head}"
+    );
+    let parsed = parse_json(sent_body.as_bytes()).expect("json request body");
+    let value = parsed
+        .get("message")
+        .and_then(|message| message.get("parts"))
+        .and_then(|parts| parts.nth(0))
+        .and_then(|part| part.get("value"))
+        .and_then(JVal::as_str);
+    assert_eq!(value, Some("demo: echo: hello imessage (no model called)"));
+
+    let key =
+        ConversationKey::new(Adapter::Imessage, Scope::Dm, conversation).expect("imessage key");
     let session_root = channels_dir.join(key.session_id());
     assert!(
         session_root.is_dir(),

@@ -1540,13 +1540,15 @@ pub fn chatsdk_send(
         "conversation": conversation,
         "text": bound_chatsdk_text(&reply.text),
     });
-    let response = post.post_json(reply_url, &headers, &body.to_string()).map_err(|error| {
-        let scrubbed = match token {
-            Some(token) => redact_token(&error, token),
-            None => error,
-        };
-        format!("chatsdk send failed: {scrubbed}")
-    })?;
+    let response = post
+        .post_json(reply_url, &headers, &body.to_string())
+        .map_err(|error| {
+            let scrubbed = match token {
+                Some(token) => redact_token(&error, token),
+                None => error,
+            };
+            format!("chatsdk send failed: {scrubbed}")
+        })?;
     if !response.ok() {
         return Err(format!(
             "chatsdk send refused with status {}",

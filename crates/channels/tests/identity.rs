@@ -6,6 +6,7 @@
 mod common;
 
 use channels::address::{self, Adapter, ConversationKey, Scope};
+use channels::chatsdk;
 use channels::gateway;
 use channels::github;
 use channels::linear;
@@ -115,6 +116,35 @@ fn teams_activity(
         "conversation": {"id": conversation_id, "conversationType": kind},
         "text": text
     })
+}
+
+fn chatsdk_config() -> chatsdk::ReceiverConfig {
+    chatsdk::ReceiverConfig {
+        owner_id: "own".to_string(),
+        secret: "secret".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+    }
+}
+
+fn chatsdk_envelope(
+    conversation: &str,
+    scope: Option<&str>,
+    text: &str,
+    message_id: &str,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "id": message_id,
+        "conversation": conversation,
+        "author": "own",
+        "text": text,
+        "timestamp": "2023-11-14T22:13:20Z",
+    });
+    if let Some(scope) = scope {
+        value["scope"] = serde_json::json!(scope);
+    }
+    value
 }
 
 fn twilio_config() -> twilio::ReceiverConfig {
@@ -365,6 +395,7 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
         (Adapter::Linear, "234d1a4e-b617-4388-90fe-adc3633d6b72"),
         (Adapter::Twilio, "SM0123456789abcdef0123456789abcdef"),
         (Adapter::Teams, "act-1"),
+        (Adapter::ChatSdk, "msg-1"),
     ] {
         let first = address::receipt(adapter, id).expect("an id makes a receipt");
         let second = address::receipt(adapter, id).expect("an id makes a receipt");
@@ -383,10 +414,12 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
     assert_eq!(address::receipt(Adapter::Twilio, "a b"), None);
     assert_eq!(address::receipt(Adapter::Teams, ""), None);
     assert_eq!(address::receipt(Adapter::Teams, "a b"), None);
+    assert_eq!(address::receipt(Adapter::ChatSdk, ""), None);
+    assert_eq!(address::receipt(Adapter::ChatSdk, "a b"), None);
 }
 
 #[test]
-fn all_seven_adapters_share_the_key_session_and_digest_shape() {
+fn all_eight_adapters_share_the_key_session_and_digest_shape() {
     for (adapter, name) in [
         (Adapter::Discord, "discord"),
         (Adapter::Slack, "slack"),
@@ -395,6 +428,7 @@ fn all_seven_adapters_share_the_key_session_and_digest_shape() {
         (Adapter::Linear, "linear"),
         (Adapter::Twilio, "twilio"),
         (Adapter::Teams, "teams"),
+        (Adapter::ChatSdk, "chatsdk"),
     ] {
         let key = ConversationKey::new(adapter, Scope::Channel, "SAME").expect("key");
         assert_eq!(key.key(), format!("{name}:channel:SAME"));
@@ -453,7 +487,7 @@ fn telegram_and_github_structural_events_match_the_v0_derivation() {
 }
 
 #[test]
-fn all_seven_adapters_read_the_same_approval_grammar_and_drop_strangers() {
+fn all_eight_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     let approve = address::approval_custom_id("q-7", true).expect("a qid");
 
     let telegram_callback = serde_json::json!({
@@ -560,6 +594,21 @@ fn all_seven_adapters_read_the_same_approval_grammar_and_drop_strangers() {
         teams_activity("a:1personal@unq.gbl.spaces", "personal", &approve, "act-8");
     stranger_teams["from"]["aadObjectId"] = serde_json::json!("stranger-aad");
     assert!(teams::activity_decision(&stranger_teams, &teams_config()).is_none());
+
+    let chatsdk_reply = chatsdk_envelope("chat-1", None, &approve, "msg-7");
+    let decision = chatsdk::envelope_decision(&chatsdk_reply, &chatsdk_config())
+        .expect("an owner Chat SDK message is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert_eq!(decision.receipt, "chatsdk:msg-7");
+    assert!(
+        chatsdk::envelope_turn(&chatsdk_reply, &chatsdk_config()).is_none(),
+        "the approval grammar is never also a prompt"
+    );
+    let stranger_chatsdk = chatsdk_envelope("chat-1", None, &approve, "msg-8");
+    let mut stranger_chatsdk = stranger_chatsdk;
+    stranger_chatsdk["author"] = serde_json::json!("stranger");
+    assert!(chatsdk::envelope_decision(&stranger_chatsdk, &chatsdk_config()).is_none());
 }
 
 #[test]
@@ -597,6 +646,45 @@ fn teams_structural_events_match_the_v0_derivation() {
         channel_turn.session_id,
         ConversationKey::new(Adapter::Teams, Scope::Channel, "C-SAME")
             .expect("teams key")
+            .session_id()
+    );
+}
+
+#[test]
+fn chatsdk_structural_events_match_the_v0_derivation() {
+    let dm_turn = chatsdk::envelope_turn(
+        &chatsdk_envelope("1001", None, "hi", "msg-1"),
+        &chatsdk_config(),
+    )
+    .expect("a dm envelope is a turn");
+    let slack_dm = slack::event_turn(&slack_event("1001", "im", "hi", "Ev1"), &slack_config())
+        .expect("a slack dm is a turn");
+    assert_eq!(dm_turn.conversation, "chatsdk:dm:1001");
+    assert_eq!(slack_dm.conversation, "slack:dm:1001");
+    assert_eq!(dm_turn.receipt, "chatsdk:msg-1");
+    assert!(dm_turn.session_id.starts_with("chatsdk-dm-"));
+    assert_eq!(
+        dm_turn.session_id.len() - "chatsdk-dm-".len(),
+        slack_dm.session_id.len() - "slack-dm-".len()
+    );
+
+    let channel_turn = chatsdk::envelope_turn(
+        &chatsdk_envelope("C-SAME", Some("channel"), "hi", "msg-2"),
+        &chatsdk_config(),
+    )
+    .expect("a channel envelope is a turn");
+    let slack_channel = slack::event_turn(
+        &slack_event("C-SAME", "channel", "hi", "Ev2"),
+        &slack_config(),
+    )
+    .expect("a slack channel turn");
+    assert_eq!(channel_turn.conversation, "chatsdk:channel:C-SAME");
+    assert_eq!(slack_channel.conversation, "slack:channel:C-SAME");
+    assert_eq!(channel_turn.prompt, "hi");
+    assert_eq!(
+        channel_turn.session_id,
+        ConversationKey::new(Adapter::ChatSdk, Scope::Channel, "C-SAME")
+            .expect("chatsdk key")
             .session_id()
     );
 }

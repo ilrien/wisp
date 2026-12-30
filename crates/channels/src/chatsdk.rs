@@ -270,7 +270,9 @@ fn envelope_parts(
     if author != config.owner_id {
         return None;
     }
-    let conversation_id = payload.get("conversation").and_then(|value| value.as_str())?;
+    let conversation_id = payload
+        .get("conversation")
+        .and_then(|value| value.as_str())?;
     let scope = match payload.get("scope") {
         None => Scope::Dm,
         Some(value) => match value.as_str() {
@@ -296,10 +298,7 @@ fn envelope_parts(
 
 /// Maps one message envelope to a turn, or `None` when any gate drops it
 /// or the text is the approval grammar.
-pub fn envelope_turn(
-    payload: &serde_json::Value,
-    config: &ReceiverConfig,
-) -> Option<ChannelTurn> {
+pub fn envelope_turn(payload: &serde_json::Value, config: &ReceiverConfig) -> Option<ChannelTurn> {
     let (key, prompt, receipt) = envelope_parts(payload, config)?;
     if address::decision_from_custom_id(&prompt).is_some() {
         return None;

@@ -819,7 +819,10 @@ mod tests {
     #[test]
     fn chatsdk_signature_is_prefixed_hex_hmac_sha256_of_the_raw_body() {
         let signed = chatsdk_signature("secret", b"{}");
-        assert_eq!(signed, format!("sha256={}", hex(&hmac_sha256(b"secret", b"{}"))));
+        assert_eq!(
+            signed,
+            format!("sha256={}", hex(&hmac_sha256(b"secret", b"{}")))
+        );
         assert_eq!(
             signed,
             "sha256=77325902caca812dc259733aacd046b73817372c777b8d95b402647474516e13"

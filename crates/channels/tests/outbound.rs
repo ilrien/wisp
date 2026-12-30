@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use channels::http::{Header, HttpTransport};
 use channels::{
-    DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel, TelegramChannel,
-    TwilioChannel,
+    ChatSdkChannel, DiscordChannel, GithubChannel, LinearChannel, SlackChannel, TeamsChannel,
+    TelegramChannel, TwilioChannel,
 };
 use common::{EnvGuard, RecordingTransport};
 use looplib::channel::{Channel, ChannelReply};
@@ -134,6 +134,24 @@ fn teams(token_env: &str, post: Arc<dyn HttpTransport>, api_base: Option<&str>) 
         sink: None,
         post: Some(post),
         api_base: api_base.map(|base| base.to_string()),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn chatsdk(
+    reply_url_env: &str,
+    reply_token_env: &str,
+    post: Arc<dyn HttpTransport>,
+) -> ChatSdkChannel {
+    ChatSdkChannel {
+        secret_env: "WISP_TEST_UNSET_CHATSDK_SECRET".to_string(),
+        owner_id_env: "WISP_TEST_UNSET_CHATSDK_OWNER".to_string(),
+        reply_url_env: reply_url_env.to_string(),
+        reply_token_env: reply_token_env.to_string(),
+        sink: None,
+        post: Some(post),
         port: 0,
         log: None,
         bound_port: None,
@@ -912,6 +930,143 @@ fn teams_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
 }
 
 #[test]
+fn a_chatsdk_reply_posts_the_conversation_and_text_json() {
+    let _url = EnvGuard::set("WISP_TEST_CHATSDK_SEND_URL", "https://chat.test/reply");
+    let _token = EnvGuard::set("WISP_TEST_CHATSDK_SEND_TOKEN", "chat-token-value");
+    let post = RecordingTransport::answering(200, r#"{"ok":true}"#);
+    let mut channel = chatsdk(
+        "WISP_TEST_CHATSDK_SEND_URL",
+        "WISP_TEST_CHATSDK_SEND_TOKEN",
+        post.clone(),
+    );
+    channel
+        .deliver(&reply("room-1", "hello chat"))
+        .expect("200 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].url, "https://chat.test/reply");
+    assert_eq!(sent[0].content_type, "application/json");
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|header| header.name == "Authorization"
+                && header.value == "Bearer chat-token-value"),
+        "{:?}",
+        sent[0].headers
+    );
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json reply body");
+    assert_eq!(body["conversation"], "room-1");
+    assert_eq!(body["text"], "hello chat");
+
+    let long = "x".repeat(9000);
+    channel
+        .deliver(&reply("room-1", &long))
+        .expect("a long reply is clipped");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 2);
+    let body: serde_json::Value = serde_json::from_str(&sent[1].body).expect("json reply body");
+    let text = body["text"].as_str().expect("text");
+    assert_eq!(text.len(), 8192);
+    assert!(text.ends_with("\n…[truncated]"), "{text:?}");
+
+    for bad in [
+        "",
+        "room/../other",
+        "room?x=1",
+        "room#frag",
+        "room\r\nX-Injected: 1",
+        "a b",
+    ] {
+        let error = channel
+            .deliver(&reply(bad, "hi"))
+            .expect_err("route refused");
+        assert!(
+            error.contains("names no Chat SDK conversation"),
+            "{bad:?}: {error}"
+        );
+    }
+    assert_eq!(post.recorded().len(), 2, "refused routes send nothing");
+}
+
+#[test]
+fn a_chatsdk_reply_omits_the_authorization_header_without_a_token() {
+    let _url = EnvGuard::set("WISP_TEST_CHATSDK_NOAUTH_URL", "https://chat.test/reply");
+    let post = RecordingTransport::answering(200, r#"{"ok":true}"#);
+    let mut channel = chatsdk(
+        "WISP_TEST_CHATSDK_NOAUTH_URL",
+        "WISP_TEST_UNSET_CHATSDK_TOKEN",
+        post.clone(),
+    );
+    channel
+        .deliver(&reply("room-1", "hello"))
+        .expect("200 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .all(|header| header.name != "Authorization"),
+        "{:?}",
+        sent[0].headers
+    );
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json reply body");
+    assert_eq!(body["conversation"], "room-1");
+    assert_eq!(body["text"], "hello");
+}
+
+#[test]
+fn chatsdk_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
+    let _url = EnvGuard::set("WISP_TEST_CHATSDK_FAIL_URL", "https://chat.test/reply");
+    let _token = EnvGuard::set("WISP_TEST_CHATSDK_FAIL_TOKEN", "chat-leak-token");
+
+    let refused = RecordingTransport::answering(401, "{}");
+    let mut channel = chatsdk(
+        "WISP_TEST_CHATSDK_FAIL_URL",
+        "WISP_TEST_CHATSDK_FAIL_TOKEN",
+        refused,
+    );
+    let error = channel
+        .deliver(&reply("room-1", "hi"))
+        .expect_err("401 is a refusal");
+    assert!(error.contains("401"), "{error}");
+    assert!(!error.contains("chat-leak-token"), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut channel = chatsdk(
+        "WISP_TEST_CHATSDK_FAIL_URL",
+        "WISP_TEST_CHATSDK_FAIL_TOKEN",
+        down,
+    );
+    let error = channel
+        .deliver(&reply("room-1", "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
+
+    let mut leaking = chatsdk(
+        "WISP_TEST_CHATSDK_FAIL_URL",
+        "WISP_TEST_CHATSDK_FAIL_TOKEN",
+        Arc::new(LeakingTransport("chat-leak-token")),
+    );
+    let error = leaking
+        .deliver(&reply("room-1", "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("chat-leak-token"), "{error}");
+
+    let mut unset_url = chatsdk(
+        "WISP_TEST_UNSET_CHATSDK_URL",
+        "WISP_TEST_CHATSDK_FAIL_TOKEN",
+        RecordingTransport::answering(200, "{}"),
+    );
+    let error = unset_url
+        .deliver(&reply("room-1", "hi"))
+        .expect_err("reply URL unset");
+    assert!(error.contains("WISP_TEST_UNSET_CHATSDK_URL"), "{error}");
+}
+
+#[test]
 fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     let token = EnvGuard::set("WISP_TEST_START_DISCORD_TOKEN", "tok");
     let owner = EnvGuard::set("WISP_TEST_START_DISCORD_OWNER", "own");
@@ -1094,6 +1249,41 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     teams_channel.owner_id_env = "WISP_TEST_UNSET_TEAMS_OWNER_X".to_string();
     let error = teams_channel.start(stop).expect_err("owner unset");
     assert!(error.contains("owner gate"), "{error}");
+
+    let _chat_secret = EnvGuard::set("WISP_TEST_START_CHATSDK_SECRET", "shared-secret");
+    let _chat_owner = EnvGuard::set("WISP_TEST_START_CHATSDK_OWNER", "owner-1");
+    let _chat_url = EnvGuard::set("WISP_TEST_START_CHATSDK_URL", "https://chat.test/reply");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut chat_channel = ChatSdkChannel {
+        secret_env: "WISP_TEST_UNSET_CHATSDK_SECRET_X".to_string(),
+        owner_id_env: "WISP_TEST_START_CHATSDK_OWNER".to_string(),
+        reply_url_env: "WISP_TEST_START_CHATSDK_URL".to_string(),
+        reply_token_env: "WISP_TEST_UNSET_CHATSDK_TOKEN_X".to_string(),
+        sink: None,
+        post: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = chat_channel.start(stop.clone()).expect_err("secret unset");
+    assert!(error.contains("refuses unsigned requests"), "{error}");
+    chat_channel.secret_env = "WISP_TEST_START_CHATSDK_SECRET".to_string();
+    let error = chat_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+    chat_channel.owner_id_env = "WISP_TEST_UNSET_CHATSDK_OWNER_X".to_string();
+    let error = chat_channel.start(stop.clone()).expect_err("owner unset");
+    assert!(error.contains("owner gate"), "{error}");
+    chat_channel.owner_id_env = "WISP_TEST_START_CHATSDK_OWNER".to_string();
+    chat_channel.reply_url_env = "WISP_TEST_UNSET_CHATSDK_URL_X".to_string();
+    let error = chat_channel.start(stop.clone()).expect_err("url unset");
+    assert!(
+        error.contains("outbound replies have no endpoint"),
+        "{error}"
+    );
+    let _bad_chat_url = EnvGuard::set("WISP_TEST_BAD_CHATSDK_URL", "ftp://chat.test/reply");
+    chat_channel.reply_url_env = "WISP_TEST_BAD_CHATSDK_URL".to_string();
+    let error = chat_channel.start(stop).expect_err("bad url");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
 }
 
 #[test]
@@ -1150,5 +1340,20 @@ fn describing_an_adapter_names_it_and_never_touches_the_network() {
     assert!(
         teams_printed.contains("WISP_TEAMS_SECRET"),
         "{teams_printed}"
+    );
+    let chatsdk_channel = ChatSdkChannel::new();
+    assert_eq!(Disposable::describe(&chatsdk_channel), "chatsdk");
+    assert_eq!(
+        Channel::describe(&chatsdk_channel),
+        "chatsdk webhook channel"
+    );
+    let chatsdk_printed = format!("{chatsdk_channel:?}");
+    assert!(
+        chatsdk_printed.contains("WISP_CHATSDK_SECRET"),
+        "{chatsdk_printed}"
+    );
+    assert!(
+        chatsdk_printed.contains("WISP_CHATSDK_REPLY_URL"),
+        "{chatsdk_printed}"
     );
 }

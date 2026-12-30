@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LIST_USAGE: &str = "usage: wisp channels list";
-const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 struct Scratch(PathBuf);
 
@@ -252,7 +252,7 @@ fn rfc3339_now() -> String {
 }
 
 #[test]
-fn channels_list_prints_all_six_adapters_with_env_state_and_never_a_value() {
+fn channels_list_prints_all_eight_adapters_with_env_state_and_never_a_value() {
     let output = listing(
         &[
             ("WISP_DISCORD_TOKEN", "super-secret-discord-value"),
@@ -262,6 +262,7 @@ fn channels_list_prints_all_six_adapters_with_env_state_and_never_a_value() {
             ("WISP_LINEAR_WEBHOOK_SECRET", "super-secret-linear-value"),
             ("WISP_TWILIO_AUTH_TOKEN", "super-secret-twilio-value"),
             ("WISP_TEAMS_SECRET", "super-secret-teams-value"),
+            ("WISP_CHATSDK_SECRET", "super-secret-chatsdk-value"),
         ],
         &["channels", "list"],
     );
@@ -273,7 +274,7 @@ fn channels_list_prints_all_six_adapters_with_env_state_and_never_a_value() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 7, "{stdout}");
+    assert_eq!(lines.len(), 8, "{stdout}");
     assert!(
         lines[0].starts_with("discord discord gateway channel "),
         "{stdout}"
@@ -376,6 +377,26 @@ fn channels_list_prints_all_six_adapters_with_env_state_and_never_a_value() {
     );
     assert!(
         lines[6].contains("bot_name=WISP_TEAMS_BOT_NAME:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[7].starts_with("chatsdk chatsdk webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[7].contains("secret=WISP_CHATSDK_SECRET:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[7].contains("owner=WISP_CHATSDK_OWNER_ID:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[7].contains("reply_url=WISP_CHATSDK_REPLY_URL:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[7].contains("reply_token=WISP_CHATSDK_REPLY_TOKEN:unset"),
         "{stdout}"
     );
     assert!(!stdout.contains("super-secret"), "{stdout}");
@@ -602,6 +623,27 @@ fn serve_missing_environment_exits_2_naming_only_variables_and_creates_nothing()
         "a missing-env refusal never prints a value: {stderr}"
     );
     assert!(!channels_dir.exists());
+
+    let mut chatsdk_cmd = isolated_cmd(dir, &creds, &state);
+    chatsdk_cmd
+        .env("WISP_CHATSDK_OWNER_ID", "owner-1")
+        .env("WISP_CHATSDK_SECRET", "chatsdk-secret-not-printed")
+        .args([
+            "channels",
+            "serve",
+            "chatsdk",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
+    let output = chatsdk_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_CHATSDK_REPLY_URL"), "{stderr}");
+    assert!(
+        !stderr.contains("chatsdk-secret-not-printed"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
 }
 
 #[test]
@@ -622,7 +664,18 @@ fn serve_flag_and_adapter_refusals_exit_2_before_creating_anything() {
         (
             "discord port",
             &["discord", "--dir", channels_arg, "--port", "0"],
-            "--port applies only to slack, telegram, github, linear, twilio, and teams",
+            "--port applies only to slack, telegram, github, linear, twilio, teams, and chatsdk",
+        ),
+        (
+            "chatsdk api base",
+            &[
+                "chatsdk",
+                "--dir",
+                channels_arg,
+                "--api-base",
+                "http://127.0.0.1:9999",
+            ],
+            "--api-base does not apply to chatsdk",
         ),
         (
             "bad api base",
@@ -1476,6 +1529,136 @@ fn serve_teams_demo_receives_a_signed_activity_and_posts_a_connector_activity_ov
 
     let key =
         ConversationKey::new(Adapter::Teams, Scope::Channel, conversation).expect("teams key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_chatsdk_demo_receives_a_signed_envelope_and_posts_the_reply_over_loopback_http() {
+    let scratch = Scratch::new("chatsdk-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api(r#"{"ok":true}"#);
+    let reply_url = format!("{api_base}/reply");
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_CHATSDK_OWNER_ID", "owner-1")
+        .env("WISP_CHATSDK_SECRET", "chatsdk-shared-secret")
+        .env("WISP_CHATSDK_REPLY_URL", &reply_url)
+        .env("WISP_CHATSDK_REPLY_TOKEN", "chatsdk-reply-token")
+        .args([
+            "channels",
+            "serve",
+            "chatsdk",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            "0",
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("Chat SDK receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "chatsdk/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
+
+    let conversation = "room-1";
+    let body = format!(
+        "{{\"id\":\"msg-cli-1\",\"conversation\":\"{conversation}\",\"scope\":\"channel\",\"author\":\"owner-1\",\"text\":\"hello chatsdk\",\"timestamp\":\"{}\"}}",
+        rfc3339_now()
+    );
+    let signature = channels::sign::chatsdk_signature("chatsdk-shared-secret", body.as_bytes());
+    let request = format!(
+        "POST /chatsdk/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Wisp-Signature: {signature}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("signed envelope writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("reply URL hears the outbound reply")
+        .expect("reply URL captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(head.starts_with("POST /reply HTTP/1.1\r\n"), "{head}");
+    assert!(
+        head.split("\r\n")
+            .any(|line| line == "Authorization: Bearer chatsdk-reply-token"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Content-Type: application/json\r\n"),
+        "{head}"
+    );
+    let parsed = parse_json(sent_body.as_bytes()).expect("json request body");
+    assert_eq!(
+        parsed.get("conversation").and_then(JVal::as_str),
+        Some(conversation)
+    );
+    assert_eq!(
+        parsed.get("text").and_then(JVal::as_str),
+        Some("demo: echo: hello chatsdk (no model called)")
+    );
+
+    let key =
+        ConversationKey::new(Adapter::ChatSdk, Scope::Channel, conversation).expect("chatsdk key");
     let session_root = channels_dir.join(key.session_id());
     assert!(
         session_root.is_dir(),

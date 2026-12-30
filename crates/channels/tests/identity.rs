@@ -845,8 +845,11 @@ fn board_structural_events_match_the_v0_derivation() {
         slack_channel.session_id.len() - "slack-channel-".len()
     );
 
-    let reply_turn = board::event_turn(&board_event(Some("1001"), "hi again", "1002"), &board_config())
-        .expect("a reply is a turn in its root's thread");
+    let reply_turn = board::event_turn(
+        &board_event(Some("1001"), "hi again", "1002"),
+        &board_config(),
+    )
+    .expect("a reply is a turn in its root's thread");
     assert_eq!(reply_turn.conversation, "board:thread:1001");
     assert_eq!(reply_turn.session_id, root_turn.session_id);
     assert_eq!(reply_turn.receipt, "board:1002");

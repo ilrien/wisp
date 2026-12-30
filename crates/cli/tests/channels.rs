@@ -1920,7 +1920,8 @@ fn serve_board_demo_receives_a_signed_event_and_posts_the_reply_over_loopback_ht
     let creds = dir.join("no-credentials.env");
     let state = dir.join("state");
     let channels_dir = dir.join("channels");
-    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api(r#"{"message":{"id":"msg-reply-1"}}"#);
+    let (api_base, api_rx, api_stop, api_server) =
+        spawn_mock_api(r#"{"message":{"id":"msg-reply-1"}}"#);
     let board_base = format!("{api_base}/api/board");
 
     let mut cmd = isolated_cmd(dir, &creds, &state);
@@ -2008,17 +2009,13 @@ fn serve_board_demo_receives_a_signed_event_and_posts_the_reply_over_loopback_ht
         "{head}"
     );
     let parsed = parse_json(sent_body.as_bytes()).expect("json request body");
-    assert_eq!(
-        parsed.get("re").and_then(JVal::as_str),
-        Some("msg-root-1")
-    );
+    assert_eq!(parsed.get("re").and_then(JVal::as_str), Some("msg-root-1"));
     assert_eq!(
         parsed.get("text").and_then(JVal::as_str),
         Some("demo: echo: hello board (no model called)")
     );
 
-    let key =
-        ConversationKey::new(Adapter::Board, Scope::Thread, "msg-root-1").expect("board key");
+    let key = ConversationKey::new(Adapter::Board, Scope::Thread, "msg-root-1").expect("board key");
     let session_root = channels_dir.join(key.session_id());
     assert!(
         session_root.is_dir(),

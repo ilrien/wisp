@@ -314,7 +314,12 @@ fn stranger_empty_nul_oversized_and_other_event_types_are_acknowledged_and_dropp
     let empty = event("msg-31", None, OWNER, "");
     let blank = event("msg-32", None, OWNER, "   ");
     let nul = event("msg-33", None, OWNER, "a\u{0}b");
-    let oversized = event("msg-34", None, OWNER, &"x".repeat(board::MAX_PROMPT_BYTES + 1));
+    let oversized = event(
+        "msg-34",
+        None,
+        OWNER,
+        &"x".repeat(board::MAX_PROMPT_BYTES + 1),
+    );
     let mut missing_id = event("msg-35", None, OWNER, "hi");
     missing_id["message"]
         .as_object_mut()
@@ -390,11 +395,7 @@ fn an_owner_approval_grammar_is_a_decision_and_strangers_are_dropped() {
     let (status, _) = harness.post(board::WEBHOOK_PATH, &harness.signed(&body), &body);
     assert_eq!(status, 200);
     let malformed = root_message("msg-54", "wisp-approve:not a qid");
-    let (status, _) = harness.post(
-        board::WEBHOOK_PATH,
-        &harness.signed(&malformed),
-        &malformed,
-    );
+    let (status, _) = harness.post(board::WEBHOOK_PATH, &harness.signed(&malformed), &malformed);
     assert_eq!(status, 200);
     assert!(wait_until(|| harness.sink.recorded_decisions().len() == 2));
     let decisions = harness.sink.recorded_decisions();
@@ -503,7 +504,12 @@ fn reply_routes_and_api_bases_are_validated() {
     }
     assert!(board::is_api_base("https://api.vercel.com/v1/messageboard"));
     assert!(board::is_api_base("http://127.0.0.1:8080/api/board"));
-    for bad in ["", "ftp://board.test", "https://board.test?x=1", "https://a b"] {
+    for bad in [
+        "",
+        "ftp://board.test",
+        "https://board.test?x=1",
+        "https://a b",
+    ] {
         assert!(!board::is_api_base(bad), "{bad:?}");
     }
 }

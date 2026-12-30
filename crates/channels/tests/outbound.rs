@@ -1701,9 +1701,7 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
         log: None,
         bound_port: None,
     };
-    let error = board_channel
-        .start(stop.clone())
-        .expect_err("secret unset");
+    let error = board_channel.start(stop.clone()).expect_err("secret unset");
     assert!(error.contains("refuses unsigned requests"), "{error}");
     let _empty_board_secret = EnvGuard::set("WISP_TEST_EMPTY_BOARD_SECRET", "");
     board_channel.secret_env = "WISP_TEST_EMPTY_BOARD_SECRET".to_string();
@@ -1717,9 +1715,7 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     assert!(error.contains("owner gate"), "{error}");
     board_channel.owner_id_env = "WISP_TEST_START_BOARD_OWNER".to_string();
     board_channel.token_env = "WISP_TEST_UNSET_BOARD_TOKEN_X".to_string();
-    let error = board_channel
-        .start(stop.clone())
-        .expect_err("token unset");
+    let error = board_channel.start(stop.clone()).expect_err("token unset");
     assert!(error.contains("outbound Messages API"), "{error}");
     board_channel.token_env = "WISP_TEST_START_BOARD_TOKEN".to_string();
     let _bad_board_base = EnvGuard::set("WISP_TEST_BAD_BOARD_BASE_X", "ftp://api.vercel.test");

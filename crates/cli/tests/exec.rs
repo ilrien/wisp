@@ -485,7 +485,7 @@ fn exec_without_prompt_exits_two() {
 ///
 /// The message matters as much as the code, because the whole reason a
 /// bad name is refused rather than guessed is that the operator can be
-/// told what the three legal levels are.
+/// told what the legal levels are.
 #[test]
 fn a_bad_sandbox_name_or_unknown_flag_is_usage_not_a_guess() {
     let (dir, creds) = wisp();
@@ -533,7 +533,7 @@ fn a_bad_sandbox_name_or_unknown_flag_is_usage_not_a_guess() {
         "and it says so on stderr rather than exiting silently"
     );
 
-    // The control: the three legal names are not usage errors. `off` is
+    // The control: the legal names are not usage errors. `off` is
     // the default level and runs the turn.
     for level in ["off"] {
         let root = dir.join(format!("sess-{level}"));
@@ -678,6 +678,36 @@ fn exec_read_only_refuses_shell_before_dispatch() {
     assert!(
         !String::from_utf8_lossy(&out.stdout).contains("hi"),
         "the shell command never ran"
+    );
+}
+
+/// The opt-in Docker level fails closed without an image: it names
+/// both ways to configure one (the flag and the env var), never falls
+/// back to the host shell, and never prints the command's output.
+#[test]
+fn exec_docker_sandbox_fails_closed_without_an_image() {
+    let (dir, creds) = wisp();
+    let root = dir.join("sess");
+    let out = run(
+        &dir,
+        &creds,
+        &[
+            root.to_str().unwrap(),
+            "--sandbox",
+            "docker",
+            "--",
+            "!echo hi",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "refused escape exits 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--sandbox-image") && stderr.contains("WISP_SANDBOX_IMAGE"),
+        "the refusal names both configuration paths: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("hi"),
+        "the host shell never ran as a fallback"
     );
 }
 

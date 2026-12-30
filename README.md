@@ -250,6 +250,21 @@ live paid calls in the gates. The guards cover only these tools' requests
 and are not a sandbox: shell, plugins, and MCP servers keep ambient user
 authority.
 
+Wisp's default execution posture is unchanged: `--sandbox off` (the
+default) is no containment, and Wisp is not a sandbox — run untrusted
+repos in a container. Two opt-in ladder levels exist for `wisp exec`:
+`workspace` (host shell in a Linux private namespace, project mounted
+read-only) and `docker` (opt-in provider: host shell calls run in a
+per-session Docker container with `--network none`, the project
+bind-mounted at `/workspace`, only `HOME=/tmp` and a fixed `PATH` in the
+child environment, no host credentials, image from `--sandbox-image` or
+`WISP_SANDBOX_IMAGE`, no default image, no pull or build). Container
+lifecycle facts (`eve/sandbox-lifecycle-v0`) are journaled. Neither
+level contains loadout subprocess tools or plugins, and the docker
+provider ships no credential brokering, no network allow-lists, and no
+image building; the contract is in
+[`docs/design/docker-sandbox-v0.md`](docs/design/docker-sandbox-v0.md).
+
 OpenAPI connections are declared per project under
 `.wisp-chat/connections/<name>.json` (strict JSON: `description`, exactly
 one of `spec_path` or `spec_url`, optional `base_url`, env-named `auth`,

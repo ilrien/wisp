@@ -2,8 +2,8 @@
 
 ## `wisp exec`
 
-`wisp exec [session-root] [--sandbox off|workspace|read-only]
-[--] <prompt...>` runs one headless turn: no TUI, the reply
+`wisp exec [session-root] [--sandbox off|workspace|read-only|docker]
+[--sandbox-image <image>] [--] <prompt...>` runs one headless turn: no TUI, the reply
 prints on stdout, and the exit code says what happened.
 
 - Exit 0: the turn completed (reply on stdout)
@@ -31,7 +31,7 @@ prints on stdout, and the exit code says what happened.
   cheapest to get wrong silently — are now driven too: a bad sandbox
   name is refused rather than **defaulted to `off`**, which would hand an
   operator an unsandboxed turn while the command line they typed said
-  otherwise, and the refusal names the three legal levels
+  otherwise, and the refusal names the legal levels
   (`a_bad_sandbox_name_or_unknown_flag_is_usage_not_a_guess`, which also
   checks that a refused usage line writes no session root). The `workspace`
   path below has no automated coverage **by design** and that is not
@@ -174,3 +174,26 @@ The host edit resolver (`resolve_workspace_edit`) owns the path rows;
 the namespace rows stay verified by the existing `exec_workspace_*`
 fixtures plus the bind row above, which needs no privilege beyond what
 those already require.
+
+## Opt-in Docker sandbox provider (`docker`)
+
+`--sandbox docker` is a separate, opt-in provider: `tool/shell` and `!`
+escapes run inside a per-session Docker container created with
+`--network none` (deny-all network), the project bind-mounted at
+`/workspace`, and a minimal environment (`HOME=/tmp` plus a fixed
+`PATH`; no host env or host credentials). The image comes from
+`--sandbox-image <image>` or `WISP_SANDBOX_IMAGE`; there is no default
+image and no pull/build. Without an image, or if create/start/inspect
+fails, the shell call fails closed with a `sandbox docker:` error and
+never falls back to the host shell. Edits stay on the host resolver
+with the same path checks as `workspace`; loadout subprocesses remain
+ambient and are not contained. Container lifecycle facts
+(`eve/sandbox-lifecycle-v0`: `created`, `exec`, `settled`, `stopped`)
+are journaled in order. The default level stays `off`, the
+not-a-sandbox wording above is unchanged, and no credential brokering
+or network allow-lists ship. The contract is
+[docker-sandbox-v0.md](docker-sandbox-v0.md).
+
+The provider's gate coverage uses a scripted driver, so no test needs a
+Docker daemon; the real-daemon path is an `#[ignore]`d env-guarded
+smoke test and is not part of the default gate.

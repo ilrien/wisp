@@ -186,7 +186,7 @@ fn bash_completion_offers_flags_after_a_filled_positional() {
 }
 
 /// The generated bash script completes closed flag values:
-/// `wisp exec --sandbox <TAB>` offers the three levels.
+/// `wisp exec --sandbox <TAB>` offers every legal level.
 #[test]
 fn bash_completion_offers_a_flag_value() {
     if !have("bash") {
@@ -197,7 +197,7 @@ fn bash_completion_offers_a_flag_value() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = write_script(&dir, "bash");
     let candidates = bash_complete(&path, &["wisp", "exec", "--sandbox", ""], 3);
-    for level in ["off", "workspace", "read-only"] {
+    for level in ["off", "workspace", "read-only", "docker"] {
         assert!(
             candidates.iter().any(|word| word == level),
             "`wisp exec --sandbox ` offers {level}: {candidates:?}"

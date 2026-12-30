@@ -362,8 +362,11 @@ under "The adjustment: scale first, not ergonomics".
 - Model switcher fed by the EVE-52 catalog, project docs
   (`AGENTS.md`-style context files), checkpoint/restore of session
   state, non-interactive `exec` mode for CI (take: `codex exec`).
-- Optional future containment work may explore Linux namespaces or
-  containers; no shipped subprocess tool is sandboxed.
+- Containment is opt-in and contains only the host shell: `workspace`
+  uses a Linux namespace jail, and `docker` runs shell calls in a
+  per-session container with `--network none`, the project at
+  `/workspace`, and no host credentials. Loadout subprocess tools keep
+  ambient authority and are not sandboxed. [Docker sandbox](design/docker-sandbox-v0.md)
 
 ## Phase 3 — Orchestration depth vs Pi (EVE-63–EVE-70)
 
@@ -718,4 +721,5 @@ core is hardened (workspace lints, O_EXCL placement, bounded reads,
 No hosted marketplace or registry, no network distribution, no security
 certification claims, no silent auto-update, and no analytics/telemetry
 without explicit opt-in. Subprocess plugins retain ambient user
-authority and are not sandboxed.
+authority and are not sandboxed: the opt-in `docker` sandbox provider
+contains the host shell only and ships no credential brokering.

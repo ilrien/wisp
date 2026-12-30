@@ -156,11 +156,14 @@ consent, not containment.
   persist per canonical project path in `$HOME/.config/wisp/trust`
   (`WISP_TRUST_FILE` override), a decisions-only file created 0600 and
   written atomically; they contain no credentials.
-- **Sandbox modes:** `--sandbox off|workspace|read-only` retain their
-  fail-closed scoping for supported tools. `workspace` and `read-only`
-  still refuse out-of-root writes and mutating calls regardless of the deny
-  list; the flag scopes *where* a permitted call may act. It does not
-  sandbox subprocess plugins.
+- **Sandbox modes:** `--sandbox off|workspace|read-only|docker` retain
+  their fail-closed scoping for supported tools. `workspace` and
+  `read-only` still refuse out-of-root writes and mutating calls
+  regardless of the deny list; the flag scopes *where* a permitted call
+  may act. The opt-in `docker` provider runs host shell calls in a
+  per-session container with `--network none` and no host credentials
+  (`docs/design/docker-sandbox-v0.md`); the default level stays `off`.
+  No mode sandboxes subprocess plugins.
 - **No containment claim:** subprocess plugins run with ambient user
   authority and are not sandboxed. Conformance is a wire audit, not a
   security audit. Project trust is a prompt-injection speed bump, not

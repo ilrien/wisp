@@ -628,12 +628,15 @@ existing root, run `wisp exec --session-root <path> -- /policy allow`.
 Configured exact-name denials take precedence.
 [Tool approval contract](safety-yolo-v0.md)
 
-`--sandbox off|workspace|read-only` retains its existing fail-closed
-scoping for supported tools. It does not override a hard denial and does
-not sandbox subprocess plugins. Plugins run with ambient user authority;
-Wisp does not claim isolation or certification. Run untrusted repositories
-and plugins in a container or VM. Project trust and tool authorization are
-separate decisions.
+`--sandbox off|workspace|read-only|docker` retains its existing
+fail-closed scoping for supported tools. The opt-in `docker` level runs
+host shell calls in a per-session container with `--network none`, the
+project bound at `/workspace`, and a minimal environment
+(`docs/design/docker-sandbox-v0.md`); the default remains `off`. It does
+not override a hard denial and does not sandbox subprocess plugins.
+Plugins run with ambient user authority; Wisp does not claim isolation or
+certification. Run untrusted repositories and plugins in a container or
+VM. Project trust and tool authorization are separate decisions.
 
 ## Developer utilities (not session UX)
 

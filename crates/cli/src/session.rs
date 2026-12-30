@@ -47822,4 +47822,273 @@ pub(crate) mod tests {
             recorded[3]
         );
     }
+
+    /// `docker` parses as a level, an unknown level still names every
+    /// legal level, and the default stays `off`.
+    #[test]
+    fn docker_level_parses_and_off_stays_default() {
+        assert_eq!(
+            Sandbox::parse("docker").expect("docker is a legal level"),
+            SandboxLevel::Docker
+        );
+        let error = Sandbox::parse("jail").expect_err("jail is not a level");
+        for level in ["off", "workspace", "read-only", "docker"] {
+            assert!(error.contains(level), "the refusal names {level}: {error}");
+        }
+        let dir = scratch();
+        let chat = session(&dir, None);
+        assert_eq!(chat.sandbox.borrow().level, SandboxLevel::Off);
+    }
+
+    fn docker_scripted_session(
+        dir: &Path,
+        project: &Path,
+        replies: Vec<Result<crate::docker_sandbox::DockerRun, String>>,
+    ) -> (ChatSession, Rc<crate::docker_sandbox::ScriptedDockerDriver>) {
+        let scripted = Rc::new(crate::docker_sandbox::ScriptedDockerDriver::new(replies));
+        let driver: Rc<dyn crate::docker_sandbox::DockerDriver> = scripted.clone();
+        let mut chat = session(dir, None);
+        chat.apply_policy_rule(PolicyRule::Allow);
+        chat.project_dir = project.to_path_buf();
+        chat.set_sandbox(SandboxLevel::Docker);
+        chat.set_sandbox_image(Some("wisp-test:latest".to_string()));
+        chat.set_docker_driver(driver);
+        (chat, scripted)
+    }
+
+    fn docker_ok(code: i32, stdout: &str) -> Result<crate::docker_sandbox::DockerRun, String> {
+        Ok(crate::docker_sandbox::DockerRun {
+            code: Some(code),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        })
+    }
+
+    fn docker_lifecycle_payloads(dir: &Path) -> Vec<String> {
+        journal_facts(dir)
+            .into_iter()
+            .map(|(_, payload)| payload)
+            .filter(|payload| payload.starts_with("{\"v\":1,\"event\":"))
+            .collect()
+    }
+
+    fn assert_lifecycle_order(payloads: &[String], expected: &[&str]) {
+        let mut cursor = 0usize;
+        for needle in expected {
+            let found = payloads
+                .iter()
+                .enumerate()
+                .skip(cursor)
+                .find(|(_, payload)| payload.contains(needle))
+                .map(|(index, _)| index)
+                .unwrap_or_else(|| panic!("missing {needle} after {cursor}: {payloads:?}"));
+            cursor = found;
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_sandbox_shell_runs_in_container_and_journals_lifecycle() {
+        let dir = scratch();
+        let project = scratch();
+        let (mut chat, scripted) = docker_scripted_session(
+            &dir,
+            &project,
+            vec![
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+                docker_ok(0, "true\n"),
+                docker_ok(0, "hi\n"),
+            ],
+        );
+        type_line(&mut chat, "!echo hi");
+        assert!(
+            chat.view
+                .last_result_text(0)
+                .is_some_and(|text| text.contains("hi")),
+            "the container output reaches the transcript: {:?}",
+            chat.view.lines()
+        );
+        let calls = scripted.calls();
+        let verbs: Vec<&str> = calls
+            .iter()
+            .map(|argv| argv.get(1).map(String::as_str).unwrap_or(""))
+            .collect();
+        assert_eq!(
+            verbs,
+            vec!["create", "start", "inspect", "exec"],
+            "{calls:?}"
+        );
+        let create = &calls[0];
+        assert!(
+            create
+                .windows(2)
+                .any(|pair| pair[0] == "--network" && pair[1] == "none"),
+            "network none: {create:?}"
+        );
+        let bind = format!("{}:/workspace", project.display());
+        assert!(
+            create.iter().any(|arg| *arg == bind),
+            "the project is bound at /workspace: {create:?}"
+        );
+        let exec = &calls[3];
+        assert!(
+            exec.windows(2)
+                .any(|pair| pair[0] == "--workdir" && pair[1] == "/workspace"),
+            "{exec:?}"
+        );
+        let env_values: Vec<&String> = exec
+            .windows(2)
+            .filter(|pair| pair[0] == "--env")
+            .map(|pair| &pair[1])
+            .collect();
+        assert_eq!(env_values.len(), 2, "only HOME and PATH: {exec:?}");
+        let payloads = docker_lifecycle_payloads(&dir);
+        assert_lifecycle_order(
+            &payloads,
+            &[
+                "\"event\":\"created\"",
+                "\"event\":\"exec\"",
+                "\"event\":\"settled\"",
+            ],
+        );
+        assert!(
+            payloads
+                .iter()
+                .any(|payload| payload.contains("\"network\":\"none\"")),
+            "the created fact records the deny-all network: {payloads:?}"
+        );
+        chat.shutdown_docker_sandbox();
+        let calls = scripted.calls();
+        let last = calls.last().expect("the rm call is recorded");
+        assert_eq!(last[1], "rm");
+        assert_eq!(last[2], "--force");
+        let payloads = docker_lifecycle_payloads(&dir);
+        assert!(
+            payloads.iter().any(|payload| {
+                payload.contains("\"event\":\"stopped\"") && payload.contains("\"removed\":true")
+            }),
+            "the stopped fact is journaled: {payloads:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_sandbox_create_failure_fails_closed_without_host_fallback() {
+        let dir = scratch();
+        let project = scratch();
+        let failed = Ok(crate::docker_sandbox::DockerRun {
+            code: Some(1),
+            stdout: Vec::new(),
+            stderr: b"Cannot connect to the Docker daemon".to_vec(),
+        });
+        let (mut chat, scripted) = docker_scripted_session(&dir, &project, vec![failed]);
+        type_line(&mut chat, "!echo hi");
+        let banner = banner_text(&chat);
+        assert!(
+            banner.contains("sandbox docker: container create failed"),
+            "{banner}"
+        );
+        assert!(
+            banner.contains("Cannot connect to the Docker daemon"),
+            "{banner}"
+        );
+        let calls = scripted.calls();
+        assert_eq!(calls.len(), 1, "only the create attempt ran: {calls:?}");
+        assert!(
+            docker_lifecycle_payloads(&dir).is_empty(),
+            "no lifecycle fact claims a container that never existed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_sandbox_without_image_fails_closed() {
+        let dir = scratch();
+        let project = scratch();
+        let scripted = Rc::new(crate::docker_sandbox::ScriptedDockerDriver::new(Vec::new()));
+        let driver: Rc<dyn crate::docker_sandbox::DockerDriver> = scripted.clone();
+        let mut chat = session(&dir, None);
+        chat.apply_policy_rule(PolicyRule::Allow);
+        chat.project_dir = project;
+        chat.set_sandbox(SandboxLevel::Docker);
+        chat.set_docker_driver(driver);
+        type_line(&mut chat, "!echo hi");
+        let banner = banner_text(&chat);
+        assert!(banner.contains("--sandbox-image"), "{banner}");
+        assert!(banner.contains("WISP_SANDBOX_IMAGE"), "{banner}");
+        assert!(
+            scripted.calls().is_empty(),
+            "no docker command runs without an image"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_sandbox_cleanup_runs_on_cancel_and_on_drop() {
+        let dir = scratch();
+        let project = scratch();
+        let (mut chat, scripted) = docker_scripted_session(
+            &dir,
+            &project,
+            vec![
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+                docker_ok(0, "true\n"),
+                Err("cancelled".to_string()),
+            ],
+        );
+        type_line(&mut chat, "!echo hi");
+        let banner = banner_text(&chat);
+        assert!(
+            banner.contains("cancelled"),
+            "the cancel is visible: {banner}"
+        );
+        chat.shutdown_docker_sandbox();
+        let calls = scripted.calls();
+        assert_eq!(
+            calls.last().map(|argv| argv[1].as_str()),
+            Some("rm"),
+            "{calls:?}"
+        );
+        assert!(
+            docker_lifecycle_payloads(&dir)
+                .iter()
+                .any(|payload| payload.contains("\"event\":\"stopped\"")),
+            "a stopped fact follows the cancelled exec"
+        );
+        drop(chat);
+        assert_eq!(
+            scripted.calls().len(),
+            calls.len(),
+            "drop does not remove a second time"
+        );
+
+        let dir2 = scratch();
+        let project2 = scratch();
+        let (mut chat2, scripted2) = docker_scripted_session(
+            &dir2,
+            &project2,
+            vec![
+                docker_ok(0, ""),
+                docker_ok(0, ""),
+                docker_ok(0, "true\n"),
+                docker_ok(0, "ok\n"),
+            ],
+        );
+        type_line(&mut chat2, "!echo ok");
+        drop(chat2);
+        let calls2 = scripted2.calls();
+        assert_eq!(
+            calls2.last().map(|argv| argv[1].as_str()),
+            Some("rm"),
+            "drop removes the container: {calls2:?}"
+        );
+        assert!(
+            docker_lifecycle_payloads(&dir2)
+                .iter()
+                .any(|payload| payload.contains("\"event\":\"stopped\"")),
+            "drop journals the stopped fact"
+        );
+    }
 }

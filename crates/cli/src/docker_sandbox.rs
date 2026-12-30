@@ -79,11 +79,13 @@ impl DockerDriver for ProcessDockerDriver {
 /// Scripted driver for the offline gates: records every argv and pops
 /// one scripted reply per call (a default success when the queue is
 /// empty).
+#[cfg(test)]
 pub(crate) struct ScriptedDockerDriver {
     calls: RefCell<Vec<Vec<String>>>,
     replies: RefCell<VecDeque<Result<DockerRun, String>>>,
 }
 
+#[cfg(test)]
 impl ScriptedDockerDriver {
     pub(crate) fn new(replies: Vec<Result<DockerRun, String>>) -> Self {
         Self {
@@ -97,6 +99,7 @@ impl ScriptedDockerDriver {
     }
 }
 
+#[cfg(test)]
 impl DockerDriver for ScriptedDockerDriver {
     fn run(
         &self,
@@ -224,6 +227,7 @@ impl DockerSandbox {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn with_driver(driver: Rc<dyn DockerDriver>) -> Self {
         Self {
             driver,
@@ -239,6 +243,7 @@ impl DockerSandbox {
             .filter(|value| !value.is_empty());
     }
 
+    #[cfg(test)]
     pub(crate) fn set_driver(&mut self, driver: Rc<dyn DockerDriver>) {
         self.driver = driver;
     }

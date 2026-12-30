@@ -5,6 +5,8 @@
 //! that each adapter works, but that they cannot drift apart.
 mod common;
 
+use std::sync::Arc;
+
 use channels::address::{self, Adapter, ConversationKey, Scope};
 use channels::board;
 use channels::chatsdk;
@@ -12,6 +14,7 @@ use channels::gateway;
 use channels::github;
 use channels::imessage;
 use channels::linear;
+use channels::recall;
 use channels::sign;
 use channels::slack;
 use channels::teams;
@@ -206,6 +209,51 @@ fn board_event(root: Option<&str>, text: &str, message_id: &str) -> serde_json::
         "createdAt": "2023-11-14T22:13:20Z",
         "message": message,
         "actor": {"id": "own", "kind": "agent", "handle": "owner/agent", "name": "agent"}
+    })
+}
+
+fn recall_config() -> recall::ReceiverConfig {
+    recall::ReceiverConfig {
+        owner_id: "42".to_string(),
+        secret: "whsec_c2VjcmV0".to_string(),
+        sink: common::RecordingSink::new(),
+        log: None,
+        now: None,
+        dedupe: Arc::new(recall::Dedupe::new()),
+    }
+}
+
+fn recall_transcript_event(bot: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "event": "transcript.data",
+        "data": {
+            "data": {
+                "words": [{
+                    "text": text,
+                    "start_timestamp": { "relative": 1.0 },
+                    "end_timestamp": null
+                }],
+                "language_code": "en",
+                "participant": { "id": 42, "name": "Ada", "is_host": true }
+            },
+            "transcript": { "id": "transcript-1" },
+            "bot": { "id": bot }
+        }
+    })
+}
+
+fn recall_chat_event(bot: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "event": "participant_events.chat_message",
+        "data": {
+            "data": {
+                "participant": { "id": 42, "name": "Ada", "is_host": true },
+                "timestamp": { "absolute": "2026-12-31T09:00:00Z", "relative": 10.0 },
+                "data": { "text": text, "to": "everyone" }
+            },
+            "participant_events": { "id": "pe-1" },
+            "bot": { "id": bot }
+        }
     })
 }
 
@@ -460,6 +508,7 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
         (Adapter::ChatSdk, "msg-1"),
         (Adapter::Imessage, "msg-1"),
         (Adapter::Board, "msg-1"),
+        (Adapter::Recall, "seg-0000000000000000"),
     ] {
         let first = address::receipt(adapter, id).expect("an id makes a receipt");
         let second = address::receipt(adapter, id).expect("an id makes a receipt");
@@ -484,10 +533,12 @@ fn receipts_are_adapter_scoped_for_every_event_kind() {
     assert_eq!(address::receipt(Adapter::Imessage, "a b"), None);
     assert_eq!(address::receipt(Adapter::Board, ""), None);
     assert_eq!(address::receipt(Adapter::Board, "a b"), None);
+    assert_eq!(address::receipt(Adapter::Recall, ""), None);
+    assert_eq!(address::receipt(Adapter::Recall, "a b"), None);
 }
 
 #[test]
-fn all_ten_adapters_share_the_key_session_and_digest_shape() {
+fn all_eleven_adapters_share_the_key_session_and_digest_shape() {
     for (adapter, name) in [
         (Adapter::Discord, "discord"),
         (Adapter::Slack, "slack"),
@@ -499,6 +550,7 @@ fn all_ten_adapters_share_the_key_session_and_digest_shape() {
         (Adapter::ChatSdk, "chatsdk"),
         (Adapter::Imessage, "imessage"),
         (Adapter::Board, "board"),
+        (Adapter::Recall, "recall"),
     ] {
         let key = ConversationKey::new(adapter, Scope::Channel, "SAME").expect("key");
         assert_eq!(key.key(), format!("{name}:channel:SAME"));
@@ -557,7 +609,7 @@ fn telegram_and_github_structural_events_match_the_v0_derivation() {
 }
 
 #[test]
-fn all_ten_adapters_read_the_same_approval_grammar_and_drop_strangers() {
+fn all_eleven_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     let approve = address::approval_custom_id("q-7", true).expect("a qid");
 
     let telegram_callback = serde_json::json!({
@@ -708,6 +760,20 @@ fn all_ten_adapters_read_the_same_approval_grammar_and_drop_strangers() {
     let mut stranger_board = stranger_board;
     stranger_board["actor"]["id"] = serde_json::json!("stranger");
     assert!(board::event_decision(&stranger_board, &board_config()).is_none());
+
+    let recall_reply = recall_chat_event("bot-1", &approve);
+    let decision = recall::event_decision(&recall_reply, &recall_config())
+        .expect("an owner Recall chat message is a decision");
+    assert_eq!(decision.qid, "q-7");
+    assert!(decision.allow);
+    assert!(decision.receipt.starts_with("recall:chat-"));
+    assert!(
+        recall::event_turn(&recall_reply, &recall_config()).is_none(),
+        "the approval grammar is never also a prompt"
+    );
+    let mut stranger_recall = recall_chat_event("bot-1", &approve);
+    stranger_recall["data"]["data"]["participant"]["id"] = serde_json::json!(99);
+    assert!(recall::event_decision(&stranger_recall, &recall_config()).is_none());
 }
 
 #[test]
@@ -858,6 +924,37 @@ fn board_structural_events_match_the_v0_derivation() {
         root_turn.session_id,
         ConversationKey::new(Adapter::Board, Scope::Thread, "1001")
             .expect("board key")
+            .session_id()
+    );
+}
+
+#[test]
+fn recall_structural_events_match_the_v0_derivation() {
+    let turn = recall::event_turn(&recall_transcript_event("bot-1", "hi"), &recall_config())
+        .expect("an owner transcript is a turn");
+    let slack_channel = slack::event_turn(
+        &slack_event("bot-1", "channel", "hi", "Ev1"),
+        &slack_config(),
+    )
+    .expect("a slack channel turn");
+    assert_eq!(turn.conversation, "recall:meeting:bot-1");
+    assert_eq!(slack_channel.conversation, "slack:channel:bot-1");
+    assert!(turn.receipt.starts_with("recall:seg-"));
+    assert!(turn.session_id.starts_with("recall-meeting-"));
+    assert_eq!(
+        turn.session_id.len() - "recall-meeting-".len(),
+        slack_channel.session_id.len() - "slack-channel-".len()
+    );
+    assert_eq!(turn.prompt, "hi");
+    let chat = recall::event_turn(&recall_chat_event("bot-1", "hi chat"), &recall_config())
+        .expect("an owner chat message is a turn in the same meeting");
+    assert_eq!(chat.conversation, turn.conversation);
+    assert_eq!(chat.session_id, turn.session_id);
+    assert!(chat.receipt.starts_with("recall:chat-"));
+    assert_eq!(
+        turn.session_id,
+        ConversationKey::new(Adapter::Recall, Scope::Meeting, "bot-1")
+            .expect("recall key")
             .session_id()
     );
 }

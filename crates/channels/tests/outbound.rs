@@ -11,7 +11,7 @@ use std::sync::Arc;
 use channels::http::{Header, HttpTransport};
 use channels::{
     BoardChannel, ChatSdkChannel, DiscordChannel, GithubChannel, ImessageChannel, LinearChannel,
-    SlackChannel, TeamsChannel, TelegramChannel, TwilioChannel,
+    RecallChannel, SlackChannel, TeamsChannel, TelegramChannel, TwilioChannel,
 };
 use common::{EnvGuard, RecordingTransport};
 use looplib::channel::{Channel, ChannelReply};
@@ -188,6 +188,26 @@ fn board(
         secret_env: "WISP_TEST_UNSET_BOARD_SECRET".to_string(),
         owner_id_env: "WISP_TEST_UNSET_BOARD_OWNER".to_string(),
         token_env: token_env.to_string(),
+        api_base_env: api_base_env.to_string(),
+        api_base: api_base.map(|base| base.to_string()),
+        sink: None,
+        post: Some(post),
+        port: 0,
+        log: None,
+        bound_port: None,
+    }
+}
+
+fn recall(
+    api_key_env: &str,
+    api_base_env: &str,
+    post: Arc<dyn HttpTransport>,
+    api_base: Option<&str>,
+) -> RecallChannel {
+    RecallChannel {
+        verification_secret_env: "WISP_TEST_UNSET_RECALL_SECRET".to_string(),
+        owner_id_env: "WISP_TEST_UNSET_RECALL_OWNER".to_string(),
+        api_key_env: api_key_env.to_string(),
         api_base_env: api_base_env.to_string(),
         api_base: api_base.map(|base| base.to_string()),
         sink: None,
@@ -1421,6 +1441,171 @@ fn board_refusals_and_transport_failures_are_distinct_and_scrub_the_token() {
 }
 
 #[test]
+fn a_recall_reply_posts_the_message_json_to_send_chat_message() {
+    let _key = EnvGuard::set("WISP_TEST_RECALL_SEND_KEY", "recall-api-key");
+    let _base = EnvGuard::set(
+        "WISP_TEST_RECALL_SEND_BASE",
+        "https://us-east-1.recall.test/api/v1",
+    );
+    let post = RecordingTransport::answering(200, "{}");
+    let mut channel = recall(
+        "WISP_TEST_RECALL_SEND_KEY",
+        "WISP_TEST_RECALL_SEND_BASE",
+        post.clone(),
+        None,
+    );
+    channel
+        .deliver(&reply("bot-1", "hello meeting"))
+        .expect("200 is delivered");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0].url,
+        "https://us-east-1.recall.test/api/v1/bot/bot-1/send_chat_message/"
+    );
+    assert_eq!(sent[0].content_type, "application/json");
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|header| header.name == "Authorization" && header.value == "recall-api-key"),
+        "{:?}",
+        sent[0].headers
+    );
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).expect("json reply body");
+    assert_eq!(body["message"], "hello meeting");
+
+    let long = "x".repeat(5000);
+    channel
+        .deliver(&reply("bot-1", &long))
+        .expect("a long reply is clipped");
+    let sent = post.recorded();
+    assert_eq!(sent.len(), 2);
+    let body: serde_json::Value = serde_json::from_str(&sent[1].body).expect("json reply body");
+    let text = body["message"].as_str().expect("message");
+    assert_eq!(text.len(), 4096);
+    assert!(text.ends_with("\n…[truncated]"), "{text:?}");
+
+    let _override_key = EnvGuard::set("WISP_TEST_RECALL_IMPL_KEY", "recall-api-key");
+    let override_post = RecordingTransport::answering(200, "{}");
+    let mut override_channel = recall(
+        "WISP_TEST_RECALL_IMPL_KEY",
+        "WISP_TEST_UNSET_RECALL_BASE",
+        override_post.clone(),
+        Some("http://127.0.0.1:9999/api/v1"),
+    );
+    override_channel
+        .deliver(&reply("bot-2", "override"))
+        .expect("an explicit api base overrides the env and default");
+    let sent = override_post.recorded();
+    assert_eq!(
+        sent[0].url,
+        "http://127.0.0.1:9999/api/v1/bot/bot-2/send_chat_message/"
+    );
+
+    let _default_key = EnvGuard::set("WISP_TEST_RECALL_DEFAULT_KEY", "recall-api-key");
+    let default_post = RecordingTransport::answering(200, "{}");
+    let mut default_channel = recall(
+        "WISP_TEST_RECALL_DEFAULT_KEY",
+        "WISP_TEST_UNSET_RECALL_BASE_X",
+        default_post.clone(),
+        None,
+    );
+    default_channel
+        .deliver(&reply("bot-3", "default base"))
+        .expect("the documented default base is used");
+    let sent = default_post.recorded();
+    assert_eq!(
+        sent[0].url,
+        "https://us-east-1.recall.ai/api/v1/bot/bot-3/send_chat_message/"
+    );
+
+    for bad in [
+        "",
+        "bot/../other",
+        "bot?x=1",
+        "bot#frag",
+        "bot\r\nX-Injected: 1",
+        "a b",
+    ] {
+        let error = channel
+            .deliver(&reply(bad, "hi"))
+            .expect_err("route refused");
+        assert!(error.contains("names no Recall bot"), "{bad:?}: {error}");
+    }
+    assert_eq!(post.recorded().len(), 2, "refused routes send nothing");
+}
+
+#[test]
+fn recall_refusals_and_transport_failures_are_distinct_and_scrub_the_key() {
+    let _key = EnvGuard::set("WISP_TEST_RECALL_FAIL_KEY", "recall-leak-key");
+    let _base = EnvGuard::set(
+        "WISP_TEST_RECALL_FAIL_BASE",
+        "https://us-east-1.recall.test/api/v1",
+    );
+
+    let refused = RecordingTransport::answering(403, "{}");
+    let mut channel = recall(
+        "WISP_TEST_RECALL_FAIL_KEY",
+        "WISP_TEST_RECALL_FAIL_BASE",
+        refused,
+        None,
+    );
+    let error = channel
+        .deliver(&reply("bot-1", "hi"))
+        .expect_err("403 is a refusal");
+    assert!(error.contains("403"), "{error}");
+    assert!(!error.contains("recall-leak-key"), "{error}");
+
+    let down = RecordingTransport::failing();
+    let mut channel = recall(
+        "WISP_TEST_RECALL_FAIL_KEY",
+        "WISP_TEST_RECALL_FAIL_BASE",
+        down,
+        None,
+    );
+    let error = channel
+        .deliver(&reply("bot-1", "hi"))
+        .expect_err("transport error");
+    assert!(error.contains("connect refused"), "{error}");
+
+    let mut leaking = recall(
+        "WISP_TEST_RECALL_FAIL_KEY",
+        "WISP_TEST_RECALL_FAIL_BASE",
+        Arc::new(LeakingTransport("recall-leak-key")),
+        None,
+    );
+    let error = leaking
+        .deliver(&reply("bot-1", "hi"))
+        .expect_err("transport error is scrubbed");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains("recall-leak-key"), "{error}");
+
+    let mut unset_key = recall(
+        "WISP_TEST_UNSET_RECALL_KEY",
+        "WISP_TEST_RECALL_FAIL_BASE",
+        RecordingTransport::answering(200, "{}"),
+        None,
+    );
+    let error = unset_key
+        .deliver(&reply("bot-1", "hi"))
+        .expect_err("key unset");
+    assert!(error.contains("WISP_TEST_UNSET_RECALL_KEY"), "{error}");
+
+    let _bad_base = EnvGuard::set("WISP_TEST_BAD_RECALL_BASE", "ftp://us-east-1.recall.test");
+    let mut bad_base = recall(
+        "WISP_TEST_RECALL_FAIL_KEY",
+        "WISP_TEST_BAD_RECALL_BASE",
+        RecordingTransport::answering(200, "{}"),
+        None,
+    );
+    let error = bad_base
+        .deliver(&reply("bot-1", "hi"))
+        .expect_err("bad api base");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
+}
+
+#[test]
 fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     let token = EnvGuard::set("WISP_TEST_START_DISCORD_TOKEN", "tok");
     let owner = EnvGuard::set("WISP_TEST_START_DISCORD_OWNER", "own");
@@ -1718,6 +1903,52 @@ fn the_adapters_refuse_to_start_without_an_owner_gate_secret_or_sink() {
     board_channel.api_base_env = "WISP_TEST_BAD_BOARD_BASE_X".to_string();
     let error = board_channel.start(stop).expect_err("bad base");
     assert!(error.contains("absolute http:// or https://"), "{error}");
+
+    let _recall_secret = EnvGuard::set(
+        "WISP_TEST_START_RECALL_SECRET",
+        &format!("whsec_{}", channels::sign::base64_encode(b"recall-secret")),
+    );
+    let _recall_owner = EnvGuard::set("WISP_TEST_START_RECALL_OWNER", "42");
+    let _recall_key = EnvGuard::set("WISP_TEST_START_RECALL_KEY", "recall-api-key");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut recall_channel = RecallChannel {
+        verification_secret_env: "WISP_TEST_UNSET_RECALL_SECRET_X".to_string(),
+        owner_id_env: "WISP_TEST_START_RECALL_OWNER".to_string(),
+        api_key_env: "WISP_TEST_START_RECALL_KEY".to_string(),
+        api_base_env: "WISP_TEST_UNSET_RECALL_BASE_X".to_string(),
+        api_base: None,
+        sink: None,
+        post: None,
+        port: 0,
+        log: None,
+        bound_port: None,
+    };
+    let error = recall_channel
+        .start(stop.clone())
+        .expect_err("secret unset");
+    assert!(error.contains("refuses unsigned requests"), "{error}");
+    recall_channel.verification_secret_env = "WISP_TEST_START_RECALL_SECRET".to_string();
+    let error = recall_channel.start(stop.clone()).expect_err("no sink");
+    assert!(error.contains("no session sink"), "{error}");
+    recall_channel.owner_id_env = "WISP_TEST_UNSET_RECALL_OWNER_X".to_string();
+    let error = recall_channel.start(stop.clone()).expect_err("owner unset");
+    assert!(error.contains("owner gate"), "{error}");
+    recall_channel.owner_id_env = "WISP_TEST_START_RECALL_OWNER".to_string();
+    recall_channel.api_key_env = "WISP_TEST_UNSET_RECALL_KEY_X".to_string();
+    let error = recall_channel
+        .start(stop.clone())
+        .expect_err("api key unset");
+    assert!(error.contains("outbound Send Chat Message"), "{error}");
+    recall_channel.api_key_env = "WISP_TEST_START_RECALL_KEY".to_string();
+    let _bad_recall_base = EnvGuard::set("WISP_TEST_BAD_RECALL_BASE_X", "ftp://recall.test");
+    recall_channel.api_base_env = "WISP_TEST_BAD_RECALL_BASE_X".to_string();
+    let error = recall_channel.start(stop.clone()).expect_err("bad base");
+    assert!(error.contains("absolute http:// or https://"), "{error}");
+    let _plain_recall_secret = EnvGuard::set("WISP_TEST_PLAIN_RECALL_SECRET", "not-base64*");
+    recall_channel.api_base_env = "WISP_TEST_UNSET_RECALL_BASE_X".to_string();
+    recall_channel.verification_secret_env = "WISP_TEST_PLAIN_RECALL_SECRET".to_string();
+    let error = recall_channel.start(stop).expect_err("secret must decode");
+    assert!(error.contains("whsec_ Base64"), "{error}");
 }
 
 #[test]
@@ -1820,5 +2051,21 @@ fn describing_an_adapter_names_it_and_never_touches_the_network() {
     assert!(
         board_printed.contains("WISP_BOARD_OWNER_ID"),
         "{board_printed}"
+    );
+    let recall_channel = RecallChannel::new();
+    assert_eq!(Disposable::describe(&recall_channel), "recall");
+    assert_eq!(Channel::describe(&recall_channel), "recall webhook channel");
+    let recall_printed = format!("{recall_channel:?}");
+    assert!(
+        recall_printed.contains("WISP_RECALL_VERIFICATION_SECRET"),
+        "{recall_printed}"
+    );
+    assert!(
+        recall_printed.contains("WISP_RECALL_API_KEY"),
+        "{recall_printed}"
+    );
+    assert!(
+        recall_printed.contains("WISP_RECALL_OWNER_ID"),
+        "{recall_printed}"
     );
 }

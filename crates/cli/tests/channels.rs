@@ -8,8 +8,8 @@
 //! opens an internet socket.
 use channels::address::{Adapter, ConversationKey, Scope};
 use channels::sign::{
-    base64_encode, github_signature, linear_signature, slack_signature, teams_signature,
-    twilio_signature,
+    base64_encode, github_signature, linear_signature, recall_signature, slack_signature,
+    teams_signature, twilio_signature,
 };
 use provider::{parse_json, JVal};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LIST_USAGE: &str = "usage: wisp channels list";
-const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
+const SERVE_USAGE: &str = "usage: wisp channels serve <discord|slack|telegram|github|linear|twilio|teams|chatsdk|imessage|board|recall> --dir <channels-dir> [--api-base <url>] [--port <port>] [--demo]";
 
 struct Scratch(PathBuf);
 
@@ -260,7 +260,7 @@ fn unix_now() -> String {
 }
 
 #[test]
-fn channels_list_prints_all_ten_adapters_with_env_state_and_never_a_value() {
+fn channels_list_prints_all_eleven_adapters_with_env_state_and_never_a_value() {
     let output = listing(
         &[
             ("WISP_DISCORD_TOKEN", "super-secret-discord-value"),
@@ -276,6 +276,10 @@ fn channels_list_prints_all_ten_adapters_with_env_state_and_never_a_value() {
                 "super-secret-imessage-value",
             ),
             ("WISP_BOARD_SECRET", "super-secret-board-value"),
+            (
+                "WISP_RECALL_VERIFICATION_SECRET",
+                "super-secret-recall-value",
+            ),
         ],
         &["channels", "list"],
     );
@@ -287,7 +291,7 @@ fn channels_list_prints_all_ten_adapters_with_env_state_and_never_a_value() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 10, "{stdout}");
+    assert_eq!(lines.len(), 11, "{stdout}");
     assert!(
         lines[0].starts_with("discord discord gateway channel "),
         "{stdout}"
@@ -450,6 +454,26 @@ fn channels_list_prints_all_ten_adapters_with_env_state_and_never_a_value() {
     );
     assert!(
         lines[9].contains("api_base=WISP_BOARD_API_BASE:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[10].starts_with("recall recall webhook channel "),
+        "{stdout}"
+    );
+    assert!(
+        lines[10].contains("verification_secret=WISP_RECALL_VERIFICATION_SECRET:set"),
+        "{stdout}"
+    );
+    assert!(
+        lines[10].contains("owner=WISP_RECALL_OWNER_ID:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[10].contains("api_key=WISP_RECALL_API_KEY:unset"),
+        "{stdout}"
+    );
+    assert!(
+        lines[10].contains("api_base=WISP_RECALL_API_BASE:unset"),
         "{stdout}"
     );
     assert!(!stdout.contains("super-secret"), "{stdout}");
@@ -742,6 +766,30 @@ fn serve_missing_environment_exits_2_naming_only_variables_and_creates_nothing()
         "a missing-env refusal never prints a value: {stderr}"
     );
     assert!(!channels_dir.exists());
+
+    let mut recall_cmd = isolated_cmd(dir, &creds, &state);
+    recall_cmd
+        .env("WISP_RECALL_OWNER_ID", "42")
+        .env(
+            "WISP_RECALL_VERIFICATION_SECRET",
+            "whsec_recall-secret-not-printed",
+        )
+        .args([
+            "channels",
+            "serve",
+            "recall",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+        ]);
+    let output = recall_cmd.output().expect("wisp runs");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WISP_RECALL_API_KEY"), "{stderr}");
+    assert!(
+        !stderr.contains("recall-secret-not-printed"),
+        "a missing-env refusal never prints a value: {stderr}"
+    );
+    assert!(!channels_dir.exists());
 }
 
 #[test]
@@ -762,7 +810,7 @@ fn serve_flag_and_adapter_refusals_exit_2_before_creating_anything() {
         (
             "discord port",
             &["discord", "--dir", channels_arg, "--port", "0"],
-            "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, imessage, and board",
+            "--port applies only to slack, telegram, github, linear, twilio, teams, chatsdk, imessage, board, and recall",
         ),
         (
             "chatsdk api base",
@@ -2022,6 +2070,134 @@ fn serve_board_demo_receives_a_signed_event_and_posts_the_reply_over_loopback_ht
     );
 
     let key = ConversationKey::new(Adapter::Board, Scope::Thread, "msg-root-1").expect("board key");
+    let session_root = channels_dir.join(key.session_id());
+    assert!(
+        session_root.is_dir(),
+        "the derived session root exists: {}",
+        session_root.display()
+    );
+    assert!(
+        session_root.join("segments").is_dir(),
+        "the demo turn journalled under the derived root: {}",
+        session_root.display()
+    );
+
+    let pid = guard.child.as_ref().expect("child held").id().to_string();
+    let killed = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "SIGINT delivered to {pid}");
+    let status = guard.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "SIGINT ends the foreground host cleanly"
+    );
+}
+
+#[test]
+fn serve_recall_demo_receives_a_signed_transcript_and_posts_the_reply_over_loopback_http() {
+    let scratch = Scratch::new("recall-e2e");
+    let dir = scratch.path();
+    let creds = dir.join("no-credentials.env");
+    let state = dir.join("state");
+    let channels_dir = dir.join("channels");
+    let (api_base, api_rx, api_stop, api_server) = spawn_mock_api(r#"{}"#);
+    let recall_base = format!("{api_base}/api/v1");
+    let secret = format!("whsec_{}", base64_encode(b"recall-secret-not-printed"));
+
+    let mut cmd = isolated_cmd(dir, &creds, &state);
+    cmd.env("WISP_RECALL_OWNER_ID", "42")
+        .env("WISP_RECALL_VERIFICATION_SECRET", &secret)
+        .env("WISP_RECALL_API_KEY", "recall-key-not-printed")
+        .env("WISP_RECALL_API_BASE", &recall_base)
+        .args([
+            "channels",
+            "serve",
+            "recall",
+            "--dir",
+            channels_dir.to_str().expect("utf-8"),
+            "--port",
+            "0",
+            "--demo",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let child = cmd.spawn().expect("wisp channels serve starts");
+    let mut guard = ChildGuard::new(child);
+    let stdout = guard
+        .child
+        .as_mut()
+        .expect("child held")
+        .stdout
+        .take()
+        .expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut listen_line = String::new();
+    reader
+        .read_line(&mut listen_line)
+        .expect("listening line arrives");
+    let rest = listen_line
+        .trim()
+        .strip_prefix("Recall receiver listening at http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected startup line: {listen_line:?}"));
+    let (port, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("startup line has no path: {listen_line:?}"));
+    assert_eq!(path, "recall/webhook", "{listen_line:?}");
+    let port: u16 = port.parse().expect("bound port");
+    assert!(port > 0, "an ephemeral port was chosen: {listen_line:?}");
+
+    let timestamp = unix_now();
+    let body = "{\"event\":\"transcript.data\",\"data\":{\"data\":{\"words\":[{\"text\":\"hello\",\"start_timestamp\":{\"relative\":1.0},\"end_timestamp\":null}],\"language_code\":\"en\",\"participant\":{\"id\":42,\"name\":\"Ada\",\"is_host\":true}},\"transcript\":{\"id\":\"t-1\"},\"bot\":{\"id\":\"bot-demo-1\"}}}";
+    let signature = recall_signature(&secret, "msg-e2e-1", &timestamp, body.as_bytes())
+        .expect("verification secret decodes");
+    let request = format!(
+        "POST /recall/webhook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nwebhook-id: msg-e2e-1\r\nwebhook-timestamp: {timestamp}\r\nwebhook-signature: v1,{signature}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("receiver accepts loopback");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    stream
+        .write_all(request.as_bytes())
+        .expect("signed event writes");
+    stream.flush().expect("flush");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
+
+    let received = api_rx.recv_timeout(Duration::from_secs(20));
+    api_stop.store(true, Ordering::SeqCst);
+    let _ = api_server.join();
+    let raw_request = received
+        .expect("mock API hears the outbound reply")
+        .expect("mock API captured a request");
+    let text = String::from_utf8_lossy(&raw_request);
+    let (head, sent_body) = text.split_once("\r\n\r\n").expect("head split");
+    assert!(
+        head.starts_with("POST /api/v1/bot/bot-demo-1/send_chat_message/ HTTP/1.1\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.split("\r\n")
+            .any(|line| line == "Authorization: recall-key-not-printed"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Content-Type: application/json\r\n"),
+        "{head}"
+    );
+    let parsed = parse_json(sent_body.as_bytes()).expect("json request body");
+    assert_eq!(
+        parsed.get("message").and_then(JVal::as_str),
+        Some("demo: echo: hello (no model called)")
+    );
+
+    let key =
+        ConversationKey::new(Adapter::Recall, Scope::Meeting, "bot-demo-1").expect("recall key");
     let session_root = channels_dir.join(key.session_id());
     assert!(
         session_root.is_dir(),

@@ -92,6 +92,15 @@ pub const SLEEP_PARK_SCHEMA: &str = "eve/sleep-park-v0";
 /// is the tool's own JSON settle record; the pair (park, settle) and the
 /// journaled call frames dedupe a resumed park.
 pub const SLEEP_SETTLE_SCHEMA: &str = "eve/sleep-settle-v0";
+/// Journal/wire schema tag for a started `tool/code` script. The
+/// payload is the tool's own JSON start record (outer call id, optional
+/// label, step count); it rides the existing `Custom` envelope and is
+/// committed before the first step dispatches.
+pub const CODE_START_SCHEMA: &str = "eve/code-start-v0";
+/// Journal/wire schema tag for a finished `tool/code` script. The
+/// payload is the tool's own JSON terminal record (outer call id,
+/// outcome word, executed step count).
+pub const CODE_TERMINAL_SCHEMA: &str = "eve/code-terminal-v0";
 
 /// Journal/wire schema tag for a **run fact**: one settled call, or
 /// one approval the gate decided.
@@ -2281,6 +2290,12 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
         self.gate.needs_prompt(tool, args, caller_present)
     }
 
+    /// Whether the gate refuses this call before any approval shape or
+    /// prompt is consulted. Records nothing and admits nothing.
+    pub fn approval_blocked(&mut self, tool: &str, args: &[u8]) -> bool {
+        self.gate.blocked(tool, args)
+    }
+
     /// Drives the provider stream to a terminal event. Each turn ends
     /// with a journaled marker plus `commit()`; only committed turns
     /// are acknowledged.
@@ -3070,6 +3085,22 @@ impl<P: Provider, E: ToolExecutor> AgentLoop<P, E> {
     /// Appends and commits one settled `tool/sleep` park fact.
     pub fn append_sleep_settle(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
         let sequence = self.append_custom(SLEEP_SETTLE_SCHEMA, payload.to_vec())?;
+        self.writer.commit()?;
+        Ok(sequence)
+    }
+
+    /// Appends and commits one started `tool/code` script fact. The
+    /// commit is its own: the start must be durable before the first
+    /// step dispatches.
+    pub fn append_code_start(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
+        let sequence = self.append_custom(CODE_START_SCHEMA, payload.to_vec())?;
+        self.writer.commit()?;
+        Ok(sequence)
+    }
+
+    /// Appends and commits one finished `tool/code` script fact.
+    pub fn append_code_terminal(&mut self, payload: &[u8]) -> Result<Sequence, WriterError> {
+        let sequence = self.append_custom(CODE_TERMINAL_SCHEMA, payload.to_vec())?;
         self.writer.commit()?;
         Ok(sequence)
     }

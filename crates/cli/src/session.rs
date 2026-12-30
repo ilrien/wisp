@@ -93,6 +93,7 @@ pub(crate) struct BuiltinFlags {
     pub(crate) schedule: bool,
     pub(crate) agent: bool,
     pub(crate) sleep: bool,
+    pub(crate) code: bool,
     pub(crate) sleep_max_seconds: u64,
     pub(crate) web: config::WebSettings,
 }
@@ -107,6 +108,7 @@ impl BuiltinFlags {
             schedule: setting.schedule,
             agent: setting.agent,
             sleep: setting.sleep,
+            code: setting.code,
             sleep_max_seconds: if setting.sleep_max_seconds == 0 {
                 config::DEFAULT_SLEEP_MAX_SECONDS
             } else {
@@ -633,6 +635,11 @@ pub(crate) struct ChatExecutor {
     /// call dispatched, so the executor arm returns the elapsed result
     /// as the ordinary journaled tool output.
     sleep_outcomes: BTreeMap<String, crate::sleep_tool::SleepOutcome>,
+    /// Staged results for finished `tool/code` scripts, keyed by the
+    /// outer tool call id. The session stages the result before it
+    /// dispatches the outer call so the executor arm returns it as the
+    /// ordinary journaled tool output.
+    code_outcomes: BTreeMap<String, String>,
     /// Tool stubs from the session server's `WISP_SESSION_STUBS` launch
     /// seam: an admitted call naming a stubbed tool returns the stub
     /// output verbatim and never reaches a dispatch arm.
@@ -937,6 +944,7 @@ impl ChatExecutor {
                 | crate::diagnostics::DIAGNOSTICS_TOOL
                 | crate::ask_question::ASK_QUESTION_TOOL
                 | crate::sleep_tool::TOOL
+                | crate::code_mode::TOOL
                 | crate::web_fetch::WEB_FETCH_TOOL
                 | crate::web_search::WEB_SEARCH_TOOL
                 | crate::schedule_tool::TOOL
@@ -1093,6 +1101,19 @@ impl ChatExecutor {
                     crate::sleep_tool::cancelled_result(request.seconds, elapsed_seconds)
                 }
                 None => crate::sleep_tool::unavailable_result(),
+            }
+        } else if name == crate::code_mode::TOOL {
+            if !self.builtins.code {
+                return Err(looplib::ToolError::Unavailable(
+                    "optional built-in code is not enabled in the user config (tools.builtins)",
+                ));
+            }
+            match ctx
+                .call()
+                .and_then(|call| self.code_outcomes.remove(call.as_str()))
+            {
+                Some(result) => result,
+                None => crate::code_mode::unavailable_result(),
             }
         } else if name == crate::web_fetch::WEB_FETCH_TOOL {
             if !self.builtins.web_fetch {
@@ -1887,6 +1908,48 @@ struct PendingTool {
     /// dispatching; denying dispatches the refusal so the gate records
     /// the denial and nothing parks.
     sleep: Option<PendingSleep>,
+    /// When the pending call is `tool/code` (its own approval or one
+    /// step's approval), the parked script state to resume after the
+    /// answer.
+    code: Option<PendingCode>,
+}
+
+/// One in-flight `tool/code` script: parsed steps, the next step index,
+/// bound variables, and the outer call that carries the result.
+struct CodeRun {
+    call: String,
+    args: Vec<u8>,
+    name: Option<String>,
+    steps: Vec<crate::code_mode::Step>,
+    index: usize,
+    executed: usize,
+    vars: BTreeMap<String, provider::JVal>,
+    /// True when the outer call already passed an approval prompt; its
+    /// dispatch re-seeds the one-shot approval answer.
+    outer_approved: bool,
+    started: std::time::Instant,
+}
+
+/// A parked `tool/code` approval: the outer call or one script step.
+enum PendingCode {
+    /// The outer `tool/code` call waits for its own approval prompt.
+    Start { id: String, args: Vec<u8> },
+    /// A script step waits for its approval prompt; the run resumes at
+    /// `run.index`.
+    Step {
+        run: CodeRun,
+        step_call: String,
+        step_name: String,
+        step_args: Vec<u8>,
+    },
+}
+
+/// What one executed script step reports back.
+enum CodeStepOutcome {
+    Ok(String),
+    Denied(String),
+    Failed(String),
+    Aborted,
 }
 
 /// One `tool/sleep` call waiting for its approval prompt or running its
@@ -5634,6 +5697,7 @@ impl ChatSession {
             builtins.schedule,
             builtins.agent,
             builtins.sleep,
+            builtins.code,
         )
         .merge(
             &active_loadout
@@ -7426,6 +7490,7 @@ impl ChatSession {
         }
         let mut released = false;
         if let Some(pending) = self.pending_tool.take() {
+            self.cancel_pending_code(&pending);
             self.view.clear_permission();
             self.retract_proposal_diff(pending.diff_base);
             self.pending_model_calls.clear();
@@ -8796,6 +8861,7 @@ impl ChatSession {
             builtins.schedule,
             builtins.agent,
             builtins.sleep,
+            builtins.code,
         )
         .merge(&loadout_catalog)
         .map_err(|error| format!("chat/loadout catalog merge failed: {error}"))?
@@ -8884,6 +8950,7 @@ impl ChatSession {
                 web,
                 question_answers: BTreeMap::new(),
                 sleep_outcomes: BTreeMap::new(),
+                code_outcomes: BTreeMap::new(),
                 stubs,
             },
             QueueProvider {
@@ -11031,6 +11098,50 @@ impl ChatSession {
             self.process_next_model_call(draw, pump);
             return false;
         }
+        if plan.name == crate::code_mode::TOOL && self.builtins.code {
+            let blocked = self.agent_loop.approval_blocked(&plan.name, &plan.args)
+                || self.agent_loop.approval_rule(&plan.name) == PolicyRule::Deny;
+            if !blocked {
+                let needs_prompt = self.agent_loop.approval_needs_prompt(
+                    &plan.name,
+                    &plan.args,
+                    self.caller_present,
+                );
+                if needs_prompt {
+                    self.update_status("tool", "awaiting-approval");
+                    let detail = model_call_detail(&plan.args);
+                    self.pending_tool = Some(PendingTool {
+                        name: plan.name.clone(),
+                        args: plan.args.clone(),
+                        id: Some(plan.id.clone()),
+                        model_origin: true,
+                        diff_base: None,
+                        question: None,
+                        sleep: None,
+                        code: Some(PendingCode::Start {
+                            id: plan.id,
+                            args: plan.args,
+                        }),
+                    });
+                    let pending = self.pending_tool.as_ref().expect("pending tool");
+                    let name = pending.name.clone();
+                    self.view.set_tool_detail(
+                        &name,
+                        ToolStatus::Pending,
+                        &crate::callargs::subject(&name, &pending.args),
+                        "",
+                    );
+                    self.view.show_permission(
+                        &name,
+                        &detail,
+                        false,
+                        is_destructive_tool_name(&name),
+                    );
+                    return false;
+                }
+                return self.run_code_script(plan.id, plan.args, false, draw, pump);
+            }
+        }
         let detail = model_call_detail(&plan.args);
         // Every catalogued tool follows the same approval resolution,
         // including contributed tools whose side effects the host
@@ -11066,6 +11177,7 @@ impl ChatSession {
                 diff_base,
                 question,
                 sleep,
+                code: None,
             });
             let pending = self.pending_tool.as_ref().expect("pending tool");
             let destructive = is_destructive_tool_name(&pending.name);
@@ -11626,6 +11738,429 @@ impl ChatSession {
         }
     }
 
+    /// Runs one parsed `tool/code` script: appends the start fact, then
+    /// executes each step as an ordinary tool call through the session's
+    /// gate/journal path (`docs/design/code-mode-v0.md`).
+    fn run_code_script(
+        &mut self,
+        call: String,
+        args: Vec<u8>,
+        outer_approved: bool,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        let request = match crate::code_mode::parse_request(&args) {
+            Ok(request) => request,
+            Err(reason) => {
+                return self.finish_code_error(call, args, outer_approved, &reason, draw, pump);
+            }
+        };
+        let steps = match crate::code_mode::parse_script(&request.script) {
+            Ok(steps) => steps,
+            Err(reason) => {
+                return self.finish_code_error(call, args, outer_approved, &reason, draw, pump);
+            }
+        };
+        let start = crate::code_mode::CodeStart {
+            call: call.clone(),
+            name: request.name.clone(),
+            steps: steps.len(),
+        };
+        if let Err(error) = self.agent_loop.append_code_start(start.encode().as_bytes()) {
+            self.view
+                .show_error(&format!("code start fact not journaled: {error}"));
+            self.pending_model_calls.clear();
+            self.end_chain();
+            return false;
+        }
+        let run = CodeRun {
+            call,
+            args,
+            name: request.name,
+            steps,
+            index: 0,
+            executed: 0,
+            vars: BTreeMap::new(),
+            outer_approved,
+            started: std::time::Instant::now(),
+        };
+        self.continue_code_run(run, draw, pump)
+    }
+
+    /// Returns a grammar or request error as the outer call's ordinary
+    /// journaled result; no step runs and no code fact is written.
+    fn finish_code_error(
+        &mut self,
+        call: String,
+        args: Vec<u8>,
+        outer_approved: bool,
+        reason: &str,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        let result = crate::code_mode::error_result(reason);
+        let committed = self.dispatch_code_result(&call, &args, result, outer_approved, draw, pump);
+        self.code_after_dispatch(committed, draw, pump)
+    }
+
+    /// Continues a running script from its next step. Returns false
+    /// when the script parked for a step approval, was cancelled, or a
+    /// commit failed; true when the outer call and queue completed.
+    fn continue_code_run(
+        &mut self,
+        mut run: CodeRun,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        loop {
+            if self.turn_cancel.is_cancelled() {
+                return self.cancel_code_run(run);
+            }
+            let Some(step) = run.steps.get(run.index).cloned() else {
+                let result =
+                    crate::code_mode::ok_result(run.name.as_deref(), run.executed, &run.vars);
+                return self.finish_code_run(run, result, "ok", draw, pump);
+            };
+            let step_no = run.index + 1;
+            if run.started.elapsed().as_secs() >= crate::code_mode::MAX_SCRIPT_SECONDS {
+                let result = crate::code_mode::time_bound_result(
+                    run.name.as_deref(),
+                    step_no,
+                    run.executed,
+                    &run.vars,
+                );
+                return self.finish_code_run(run, result, "time_bound", draw, pump);
+            }
+            let resolved = match crate::code_mode::resolve_args(&step.args, &run.vars) {
+                Ok(resolved) => resolved,
+                Err(reason) => {
+                    let result = crate::code_mode::step_failed_result(
+                        run.name.as_deref(),
+                        step_no,
+                        &step.tool,
+                        &reason,
+                        run.executed,
+                        &run.vars,
+                    );
+                    return self.finish_code_run(run, result, "step_failed", draw, pump);
+                }
+            };
+            let step_args = crate::code_mode::encode_json(&resolved).into_bytes();
+            if step_args.len() > crate::code_mode::MAX_STEP_ARGS_BYTES {
+                let reason = format!(
+                    "resolved arguments exceed {} bytes",
+                    crate::code_mode::MAX_STEP_ARGS_BYTES
+                );
+                let result = crate::code_mode::step_failed_result(
+                    run.name.as_deref(),
+                    step_no,
+                    &step.tool,
+                    &reason,
+                    run.executed,
+                    &run.vars,
+                );
+                return self.finish_code_run(run, result, "step_failed", draw, pump);
+            }
+            let step_call = crate::code_mode::step_call_id(&run.call, step_no);
+            if !self.model_call_ids.insert(step_call.clone()) {
+                let reason = format!("step call id {step_call:?} was already used in this session");
+                let result = crate::code_mode::step_failed_result(
+                    run.name.as_deref(),
+                    step_no,
+                    &step.tool,
+                    &reason,
+                    run.executed,
+                    &run.vars,
+                );
+                return self.finish_code_run(run, result, "step_failed", draw, pump);
+            }
+            if let Err(reason) = self.check_tool_sandbox(&step.tool, &step_args) {
+                let result = crate::code_mode::step_failed_result(
+                    run.name.as_deref(),
+                    step_no,
+                    &step.tool,
+                    &reason,
+                    run.executed,
+                    &run.vars,
+                );
+                return self.finish_code_run(run, result, "step_failed", draw, pump);
+            }
+            if self
+                .agent_loop
+                .approval_needs_prompt(&step.tool, &step_args, self.caller_present)
+            {
+                self.update_status("tool", "awaiting-approval");
+                let detail = model_call_detail(&step_args);
+                let destructive = is_destructive_tool_name(&step.tool);
+                self.view.set_tool_detail(
+                    &step.tool,
+                    ToolStatus::Pending,
+                    &crate::callargs::subject(&step.tool, &step_args),
+                    "",
+                );
+                self.view
+                    .show_permission(&step.tool, &detail, false, destructive);
+                self.pending_tool = Some(PendingTool {
+                    name: step.tool.clone(),
+                    args: step_args.clone(),
+                    id: Some(step_call.clone()),
+                    model_origin: true,
+                    diff_base: None,
+                    question: None,
+                    sleep: None,
+                    code: Some(PendingCode::Step {
+                        run,
+                        step_call,
+                        step_name: step.tool,
+                        step_args,
+                    }),
+                });
+                return false;
+            }
+            match self.dispatch_code_step(&step_call, &step.tool, &step_args, draw, pump) {
+                CodeStepOutcome::Ok(output) => {
+                    run.executed += 1;
+                    if let Some(var) = &step.var {
+                        run.vars
+                            .insert(var.clone(), crate::code_mode::bind_output(&output));
+                    }
+                    run.index += 1;
+                }
+                CodeStepOutcome::Denied(reason) => {
+                    let result = crate::code_mode::denied_result(
+                        run.name.as_deref(),
+                        step_no,
+                        &step.tool,
+                        &reason,
+                        run.executed,
+                        &run.vars,
+                    );
+                    return self.finish_code_run(run, result, "denied", draw, pump);
+                }
+                CodeStepOutcome::Failed(reason) => {
+                    let result = crate::code_mode::step_failed_result(
+                        run.name.as_deref(),
+                        step_no,
+                        &step.tool,
+                        &reason,
+                        run.executed,
+                        &run.vars,
+                    );
+                    return self.finish_code_run(run, result, "step_failed", draw, pump);
+                }
+                CodeStepOutcome::Aborted => return self.cancel_code_run(run),
+            }
+        }
+    }
+
+    /// Resumes a script paused on one step's approval prompt.
+    #[allow(clippy::too_many_arguments)]
+    fn resume_code_step(
+        &mut self,
+        mut run: CodeRun,
+        step_call: &str,
+        step_name: &str,
+        step_args: &[u8],
+        allowed: bool,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        self.agent_loop.set_approver(Box::new(OneShot::new(
+            step_name.to_string(),
+            step_args.to_vec(),
+            Some(allowed),
+        )));
+        let outcome = self.dispatch_code_step(step_call, step_name, step_args, draw, pump);
+        self.agent_loop.clear_approver();
+        let step_no = run.index + 1;
+        match outcome {
+            CodeStepOutcome::Ok(output) => {
+                run.executed += 1;
+                if let Some(step) = run.steps.get(run.index).cloned() {
+                    if let Some(var) = step.var {
+                        run.vars.insert(var, crate::code_mode::bind_output(&output));
+                    }
+                }
+                run.index += 1;
+                self.continue_code_run(run, draw, pump)
+            }
+            CodeStepOutcome::Denied(reason) => {
+                let result = crate::code_mode::denied_result(
+                    run.name.as_deref(),
+                    step_no,
+                    step_name,
+                    &reason,
+                    run.executed,
+                    &run.vars,
+                );
+                self.finish_code_run(run, result, "denied", draw, pump)
+            }
+            CodeStepOutcome::Failed(reason) => {
+                let result = crate::code_mode::step_failed_result(
+                    run.name.as_deref(),
+                    step_no,
+                    step_name,
+                    &reason,
+                    run.executed,
+                    &run.vars,
+                );
+                self.finish_code_run(run, result, "step_failed", draw, pump)
+            }
+            CodeStepOutcome::Aborted => self.cancel_code_run(run),
+        }
+    }
+
+    /// Dispatches one script step through the ordinary loop path and
+    /// classifies what settled. No per-step tool result reaches the
+    /// model; the step's own call frames are the journal record.
+    fn dispatch_code_step(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        args: &[u8],
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> CodeStepOutcome {
+        let calls_start = self.calls.borrow().len();
+        let approvals_start = self.agent_loop.approval_log().len();
+        if !self.dispatch_tool_with_id(call_id, name, args, draw, pump) {
+            return CodeStepOutcome::Aborted;
+        }
+        let verdict = self.calls.borrow().get(calls_start).cloned();
+        let output = self.shell_output.borrow().clone();
+        let record = self.agent_loop.approval_log().get(approvals_start).cloned();
+        let reason = self.last_failure.borrow_mut().take();
+        let (success, text) =
+            Self::plan_result(name, &output, verdict, record.clone(), reason.as_deref());
+        if success {
+            CodeStepOutcome::Ok(text)
+        } else if record
+            .as_ref()
+            .is_some_and(|record| !record.decision.is_grant())
+        {
+            CodeStepOutcome::Denied(text)
+        } else {
+            CodeStepOutcome::Failed(text)
+        }
+    }
+
+    /// Appends the terminal fact, stages the result, and dispatches the
+    /// outer `tool/code` call through its ordinary gate/journal path.
+    fn finish_code_run(
+        &mut self,
+        run: CodeRun,
+        result: String,
+        outcome: &str,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        let terminal = crate::code_mode::CodeTerminal {
+            call: run.call.clone(),
+            outcome: outcome.to_string(),
+            steps_executed: run.executed,
+        };
+        if let Err(error) = self
+            .agent_loop
+            .append_code_terminal(terminal.encode().as_bytes())
+        {
+            self.view
+                .push_system(&format!("code terminal fact not journaled: {error}"));
+        }
+        let committed =
+            self.dispatch_code_result(&run.call, &run.args, result, run.outer_approved, draw, pump);
+        self.code_after_dispatch(committed, draw, pump)
+    }
+
+    /// Stages one outer `tool/code` result for the executor and
+    /// dispatches the outer call, re-seeding the one-shot approval when
+    /// the outer call already passed its prompt.
+    fn dispatch_code_result(
+        &mut self,
+        call: &str,
+        args: &[u8],
+        result: String,
+        outer_approved: bool,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        self.agent_loop
+            .executor_mut()
+            .code_outcomes
+            .insert(call.to_string(), result);
+        if outer_approved {
+            self.agent_loop.set_approver(Box::new(OneShot::new(
+                crate::code_mode::TOOL.to_string(),
+                args.to_vec(),
+                Some(true),
+            )));
+        }
+        let committed =
+            self.dispatch_model_plan(call, crate::code_mode::TOOL, args, draw, pump, true);
+        if outer_approved {
+            self.agent_loop.clear_approver();
+        }
+        committed
+    }
+
+    /// Continues the chain after the outer `tool/code` call dispatched.
+    fn code_after_dispatch(
+        &mut self,
+        committed: bool,
+        draw: &mut dyn FnMut(&ChatView),
+        pump: &mut dyn TurnPump,
+    ) -> bool {
+        if committed {
+            if self.process_next_model_call(draw, pump) {
+                self.update_status("journal", "committed");
+            }
+        } else {
+            self.pending_model_calls.clear();
+            self.update_status("tool", "failed");
+            self.end_chain();
+        }
+        committed
+    }
+
+    /// Ends a cancelled script: journals the terminal fact and drops the
+    /// undelivered outer plan.
+    fn cancel_code_run(&mut self, run: CodeRun) -> bool {
+        let terminal = crate::code_mode::CodeTerminal {
+            call: run.call.clone(),
+            outcome: "cancelled".to_string(),
+            steps_executed: run.executed,
+        };
+        if let Err(error) = self
+            .agent_loop
+            .append_code_terminal(terminal.encode().as_bytes())
+        {
+            self.view
+                .push_system(&format!("code terminal fact not journaled: {error}"));
+        }
+        self.pending_model_calls.clear();
+        self.end_chain();
+        false
+    }
+
+    /// Journals the cancelled terminal fact when a parked `tool/code`
+    /// step approval is abandoned; the outer call itself was never
+    /// dispatched, so nothing else is journaled for it.
+    fn cancel_pending_code(&mut self, pending: &PendingTool) {
+        if let Some(PendingCode::Step { run, .. }) = pending.code.as_ref() {
+            let terminal = crate::code_mode::CodeTerminal {
+                call: run.call.clone(),
+                outcome: "cancelled".to_string(),
+                steps_executed: run.executed,
+            };
+            if let Err(error) = self
+                .agent_loop
+                .append_code_terminal(terminal.encode().as_bytes())
+            {
+                self.view
+                    .push_system(&format!("code terminal fact not journaled: {error}"));
+            }
+        }
+    }
+
     /// Settles one parked question: stages its outcome for the
     /// executor, dispatches the original model plan through the same
     /// gate/journal path as every tool call, and resumes the chain.
@@ -11724,6 +12259,7 @@ impl ChatSession {
                 diff_base,
                 question: None,
                 sleep: None,
+                code: None,
             });
             let destructive = is_destructive_tool_name(name);
             self.view.show_permission(name, &detail, false, destructive);
@@ -11759,6 +12295,56 @@ impl ChatSession {
                     let allowed = answer == 'y';
                     if pending.model_origin || pending.name == "fs/edit" || !allowed {
                         self.retract_proposal_diff(pending.diff_base);
+                    }
+                    if let Some(code) = pending.code {
+                        match code {
+                            PendingCode::Start { id, args } => {
+                                if allowed {
+                                    self.run_code_script(id, args, true, draw, pump);
+                                } else {
+                                    let mut approver = OneShot::new(
+                                        crate::code_mode::TOOL.to_string(),
+                                        args.clone(),
+                                        Some(false),
+                                    );
+                                    if self.answer_from_supervisor {
+                                        approver = approver.supervised();
+                                    }
+                                    self.agent_loop.set_approver(Box::new(approver));
+                                    let committed = self.dispatch_model_plan(
+                                        &id,
+                                        crate::code_mode::TOOL,
+                                        &args,
+                                        draw,
+                                        pump,
+                                        true,
+                                    );
+                                    self.agent_loop.clear_approver();
+                                    if committed {
+                                        if self.process_next_model_call(draw, pump) {
+                                            self.update_status("journal", "committed");
+                                        }
+                                    } else {
+                                        self.pending_model_calls.clear();
+                                        self.update_status("tool", "failed");
+                                        self.end_chain();
+                                    }
+                                }
+                            }
+                            PendingCode::Step {
+                                run,
+                                step_call,
+                                step_name,
+                                step_args,
+                            } => {
+                                self.resume_code_step(
+                                    run, &step_call, &step_name, &step_args, allowed, draw, pump,
+                                );
+                            }
+                        }
+                        self.maybe_follow_up_with_pump(draw, pump);
+                        self.persist_ui_state();
+                        return self.settle_turn(draw, pump);
                     }
                     if allowed {
                         if let Some(mut question) = pending.question {
@@ -11816,15 +12402,12 @@ impl ChatSession {
                 }
             }
             InputKey::Esc => {
-                let was_model = self
-                    .pending_tool
-                    .as_ref()
-                    .is_some_and(|pending| pending.model_origin);
-                let diff_base = self
-                    .pending_tool
-                    .as_ref()
-                    .and_then(|pending| pending.diff_base);
-                self.pending_tool = None;
+                let pending = self.pending_tool.take();
+                if let Some(pending) = pending.as_ref() {
+                    self.cancel_pending_code(pending);
+                }
+                let was_model = pending.as_ref().is_some_and(|pending| pending.model_origin);
+                let diff_base = pending.as_ref().and_then(|pending| pending.diff_base);
                 self.view.clear_permission();
                 // Backing out is a refusal to look at, not just to
                 // run: the unapplied proposal leaves with the prompt.
@@ -36745,6 +37328,7 @@ pub(crate) mod tests {
             web: crate::web_tools::inert_for_tests(&dir),
             question_answers: BTreeMap::new(),
             sleep_outcomes: BTreeMap::new(),
+            code_outcomes: BTreeMap::new(),
             stubs: Vec::new(),
         };
         let ctx = looplib::ExecutorCtx::for_tests();

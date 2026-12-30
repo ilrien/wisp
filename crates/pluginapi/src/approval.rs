@@ -1373,6 +1373,20 @@ impl ApprovalGate {
         }
     }
 
+    /// Whether the gate refuses this call before any approval shape or
+    /// prompt is consulted (unknown tool, hard deny, invalid schema, or
+    /// outside the selected agent's allowlist). Records nothing and
+    /// admits nothing.
+    pub fn blocked(&self, tool: &str, args: &[u8]) -> bool {
+        if self.hard_denied.contains(tool) || self.outside_tool_allowlist(tool) {
+            return true;
+        }
+        let Some(entry) = self.catalog.get(tool) else {
+            return true;
+        };
+        validate_args(entry, args).is_err()
+    }
+
     /// Full resolution without recording or admitting anything: the
     /// host asks this before deciding whether to park a call for a
     /// person. Classifier evaluation is cached for the matching

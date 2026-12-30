@@ -321,6 +321,75 @@ The full re-ranking, with the conversations' own numbers, is in
 [`docs/reviews/pi-gap-tasklist.md`](../reviews/pi-gap-tasklist.md)
 under "The adjustment: scale first, not ergonomics".
 
+## Eve.dev parity status (audit 2026-12-30, HEAD `1e68c938`)
+
+Re-check of the 2026-12-27 eve.dev roadmap (`WISP-27`) area rows against the
+tree. Status is `have` (contract shipped and wired), `partial` (a v0 slice
+ships, named gaps remain), or `missing`. Every claim below cites a path in
+this checkout; the evidence is the shipped contract and code, not a promise.
+
+| Area | Status | Evidence in tree | What remains |
+|---|---|---|---|
+| Durable execution / sessions / steps / parked work | have (strong) | `crates/corelib/src/journal.rs`, `docs/design/session-journal-v0.md`, `docs/design/session-http-api-v0.md`, `docs/design/sleep-tool-v0.md` | step-granular checkpoint replay inside a turn, `modelCallsPerStep` batching, session idle expiry (`sessionTimeoutMs`), general workflow-tool waits (webhook, multi-wait) |
+| Base channel (session HTTP API + NDJSON stream) | have (v0) | `wisp serve`, `docs/design/session-http-api-v0.md`, `crates/cli/src/serve.rs` | control surface beyond create/send/cancel/compact/clear/end/reset/answer/stubs/stream, eve's `x-eve-stream-version: 27` wire, remote-subagent proxy/connection-callback routes |
+| Messaging adapters | partial | Discord, Slack, Telegram, GitHub, Linear, Twilio, Teams; `docs/design/channels-v0..v3.md`, `channels-host-v0.md`, `crates/channels`, `crates/cli/src/channel_host.rs`; delivery receipts `eve/channel-delivery-v0` (`crates/cli/src/channel_delivery.rs`) | iMessage/Recall/Board/Chat SDK adapters, channel semantics (audience, spaces, `principal match\|retain`, sign-in credential posting), outbound delivery queue/backoff, outbound streaming, approval cards, slash commands, attachments, Bot Framework JWT validation |
+| Publish-side channels (A2A, MCP server, ACP) | have (v0) | `docs/design/a2a-server-v0.md`, `mcp-server-v0.md`, `acp-server-v0.md`; `crates/cli/src/{a2a,mcp_server,acp}.rs` | A2A streaming/push/history/extended card; MCP `oauthResource()`/RFC 9728, forwarded principals, `traceparent`, resources/prompts, sessions/SSE; ACP `--url`/OIDC, session load/resume, `session/request_permission`, non-text content |
+| Dynamic capabilities | missing | none | runtime `defineDynamic`, `ctx.memo` |
+| Skills | partial | `crates/skills`, `docs/design/skills-v0.md`; catalog discovery `eve__search`/`eve__skill` (`crates/cli/src/catalog_tools.rs`, `docs/design/catalog-tools-v0.md`) | Agent Skills standard interop proof, MCP SEP-2640 skill discovery, custom-skills extension |
+| Tools + approval gating | have (v0) | approval shapes/`ask_question` (`docs/design/tool-approval-shapes-v0.md`, `crates/cli/src/ask_question.rs`), result shaping (`tool-result-shaping-v0.md`, `crates/cli/src/tool_result.rs`), `web_fetch`/`web_search` (`web-tools-v0.md`, `crates/cli/src/ssrf.rs`), `catalog-tools-v0.md`, `sleep-tool-v0.md`, `crates/pluginapi/src/approval.rs` | root-copy `agent` tool (specialist delegation ships instead), `eve__subscribe`/`eve__subscription_stop`, `glob`/`grep` built-ins, read_file image/PDF cap parity unverified |
+| Code mode | missing | none | a JS or Rust-native plan/script tool composing tools across pauses; owner decision (Rust-native vs WASM EVE-82 tier) |
+| Connections MCP/OpenAPI | partial | MCP client `crates/mcps` (`wisp mcp probe`); OpenAPI connections `docs/design/openapi-connections-v0.md`, `crates/mcps`, `crates/cli/src/connections.rs` | per-connection OAuth / async-of-ctx tenant credentials, connection events, SEP-2640 skills, YAML/Swagger 2.0, response mapping, `nextCursor` pagination parity |
+| Sandbox | partial (opt-in) | ladder + Docker provider `docs/design/exec-sandbox-v0.md`, `docker-sandbox-v0.md`, `crates/cli/src/docker_sandbox.rs`, journaled lifecycles `eve/sandbox-lifecycle-v0` | idle stop, `prepare` templates, delete/onSessionEnd, network policy and credential brokering, Vercel/just-bash/host providers, `eve build` prep; a deny-by-default carve-out needs an owner decision |
+| Memory | have (v0) | `docs/design/memory-v0.md`, `crates/memory`, `crates/cli/src/memory_slots.rs`; provenance receipts and OTel spans | function-valued tenant `scope(ctx)`, hosted providers, out-of-process custom providers |
+| Subagents + remote agents | have (v0) | `docs/design/subagents-v0.md`, `subagent-specialists-v0.md`, `remote-agents-v0.md`; `crates/subagents`, `crates/cli/src/{agent_tool,remote_agents}.rs` | per-specialist sandbox/connections/hooks/extensions/channels, `taskId` resume, root-copy `agent` tool, remote OIDC/principal forwarding/tool passthrough |
+| Schedules + dynamic schedules | have (v0) | `docs/design/schedules-v0.md`, `dynamic-schedules-v0.md`; `crates/schedules`, `crates/cli/src/{schedules_cli,schedule_tool}.rs` | hosted or distributed scheduling, per-caller principals |
+| Hooks | have | `docs/design/hooks-v1.md`, `hooks-wiring-v0.md`, `hook-receipts-v0.md`; `crates/hooks`, `crates/cli/src/hooks_cli.rs` | authored-code hook context / server-side active-turn inspection |
+| Durable state (`defineState`) | missing | named checkpoints and goal ledger only | typed per-session slot API declared once at module scope |
+| Session context / session views | missing | none | authored `ctx` object and cross-surface session views/selectors |
+| Evals | have (three layers) | `docs/design/evals-v0.md`, `behavioral-evals-v0.md`, `replay-diff-evals-v0.md`; `wisp eval run\|behavior\|diff` | LLM judge, datasets, external reporters, `mockModel`, live per-model comparison (stays behind an opt-in live workflow) |
+| Identity / OIDC / route auth | partial | provider auth and loopback per-process bearer token (`session-http-api-v0.md`) | route auth verifiers (`vercelOidc`, `oidc`, `httpBasic`, `localDev`, `placeholderAuth`), sign-in-with-Vercel, forwarded principals |
+| Deployment | partial | native self-host install/release lane, OTel trace export `docs/design/otel-instrumentation-v0.md` (`crates/observe`, `crates/cli/src/otel.rs`) | workflow worlds (SQLite/Postgres replicas, multi-deployment routing), upgrade-stranding recovery; hosted managed stays a standing non-goal |
+| Frontend SDK / useEveAgent / framework integrations | partial | browser companion `docs/design/web-companion-v0.md`, host contract `frontend-host-v0.md`, `crates/frontend` | React/Vue/Svelte/Solid hook, Next/Nuxt/SvelteKit/Vite integrations, typed client SDK over `wisp serve` |
+| TUI | have | `docs/design/tui-return-v0.md`, `crates/tuilib` | `/deploy`, `/traces`, `/loglevel`, `/login` server controls; remote TUI connect |
+| Templates | partial | plugin templates `templates/`, `crates/templates` | agent-project template gallery and use-case starter agents |
+| Official coding-agent skill / agents.md page | missing | none | a published wisp project-authoring skill and public agent guidance |
+| Benchmarks | missing | none (research comparison only) | published harness/authoring tables; live runs cannot go in offline gates |
+| Multi-tenant patterns | missing | design only (`docs/design/web-hosted-boundary-v0.md` §3) | tenant memory scope fn, tenant outbound auth, tenant approvals adapter |
+| Integrate: extensions + ACP + catalog | partial | extensions mount `docs/design/extensions-v0.md`, ACP `acp-server-v0.md`, signed local catalog share `crates/share` | npm/monorepo extension install, executable extension payloads, bundled stock extensions, embeddable `createAgent()`; registry stays a standing non-goal |
+| Agent config / instructions / filesystem-first | partial | project docs, named-agent briefs, skills, extension `instructions.md` fragments | `defineAgent`/`agent.ts` config convention and whole-agent instruction modes |
+| Responsible use | have | `docs/design/safety-yolo-v0.md`, README posture | none |
+
+### Rows still open — what each would take
+
+- **Code mode** — needs an owner decision first: a Rust-native bounded
+  plan/script tool (keeps the std-only tree) or the WASM authoring tier
+  (EVE-82). No JavaScript runtime is embedded.
+- **Dynamic capabilities, durable state, session context** — authored-code
+  contracts (`defineDynamic`, `defineState`, `ctx`) wait on the same
+  TS-vs-Rust direction decision recorded for the roadmap; nothing in the
+  plugin ABI v0 can carry them today without a new versioned contract.
+- **UCP profile** — optional commerce protocol (JWK keys, signed responses);
+  an owner decision whether the product targets it at all.
+- **Client SDK / `useEveAgent` hook / framework integrations** — no
+  architectural fork needed: `wisp serve` already exposes the session HTTP
+  API; this is client and adapter code plus offline loopback tests.
+- **Workflow worlds and hosted deployment** — standing non-goal; opening it
+  needs an owner decision and the hosted-boundary contract implemented.
+- **Multi-tenant patterns** — blocked on function-valued memory scope and
+  route-auth verifiers; opening tenant hosting is an owner decision tied to
+  the hosted boundary.
+- **Route auth verifiers** — the local shapes (`httpBasic`, issuer JWT,
+  placeholder fail-closed) are offline-testable; they also unblock remote
+  agent OIDC. No owner decision is needed unless hosted service is targeted.
+- **Benchmarks** — published per-model tables would need paid live runs
+  outside the offline gates; needs an opt-in workflow and owner sign-off on
+  paid calls.
+- **Remaining adapters (iMessage, Recall, Board, Chat SDK) and channel
+  semantics** — per-adapter slices on the same seam; audience/space/principal
+  rules depend on route-level identity for callers.
+- **Official coding-agent skill / template gallery** — documentation and
+  template work, no owner decision.
+
 ## Phase 1 — Providers are real (EVE-53–EVE-55, EVE-52 done)
 
 - **EVE-52 (done): provider auth + model catalog.** Key storage

@@ -896,10 +896,19 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    #[derive(Debug, Default)]
+    #[derive(Debug)]
     struct FakePoster {
         posts: RefCell<Vec<(String, Vec<(String, String)>, String)>>,
         status: u16,
+    }
+
+    impl Default for FakePoster {
+        fn default() -> Self {
+            Self {
+                posts: RefCell::new(Vec::new()),
+                status: 200,
+            }
+        }
     }
 
     impl Poster for FakePoster {

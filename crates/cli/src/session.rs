@@ -6397,18 +6397,20 @@ impl ChatSession {
                 self.journal_dynamic_resolution(&payload);
                 None
             }
-            crate::dynamics::Decision::Matched(rule) => match self.apply_dynamic_rule(&rule) {
-                Ok(instruction) => {
-                    let payload = crate::dynamics::fact_matched(&rule);
-                    self.journal_dynamic_resolution(&payload);
-                    instruction
+            crate::dynamics::Decision::Matched(rule) => {
+                match self.apply_dynamic_rule(rule.as_ref()) {
+                    Ok(instruction) => {
+                        let payload = crate::dynamics::fact_matched(rule.as_ref());
+                        self.journal_dynamic_resolution(&payload);
+                        instruction
+                    }
+                    Err(reason) => {
+                        let payload = crate::dynamics::fact_error(&reason);
+                        self.journal_dynamic_resolution(&payload);
+                        None
+                    }
                 }
-                Err(reason) => {
-                    let payload = crate::dynamics::fact_error(&reason);
-                    self.journal_dynamic_resolution(&payload);
-                    None
-                }
-            },
+            }
         }
     }
 

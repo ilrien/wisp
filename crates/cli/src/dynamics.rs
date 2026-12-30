@@ -172,7 +172,7 @@ impl ResolutionInputs<'_> {
 /// The result of resolving the rule set for one model call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    Matched(DynamicRule),
+    Matched(Box<DynamicRule>),
     NoMatch,
     Error(String),
 }
@@ -226,7 +226,7 @@ pub fn resolve(
             .iter()
             .all(|condition| condition.matches(inputs))
         {
-            return Decision::Matched(rule.clone());
+            return Decision::Matched(Box::new(rule.clone()));
         }
     }
     Decision::NoMatch
@@ -877,7 +877,7 @@ mod tests {
         );
         assert_eq!(
             resolve(std::slice::from_ref(&rule), &[], &context),
-            Decision::Matched(rule.clone())
+            Decision::Matched(Box::new(rule.clone()))
         );
         let wrong_session = inputs(text, "tenant-b", "mock", "base-model", "slack:channel:eng");
         assert_eq!(
